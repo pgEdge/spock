@@ -169,6 +169,22 @@ ok(psql_ok(1, "SET lolor.node=1; SELECT lo_from_bytea(0, '\\xfeedface')"),
 ok(wait_for_scalar(3, "SELECT count(*) FROM lolor.pg_largeobject WHERE encode(data, 'hex') = 'feedface'", '1'),
    'post-join large object streamed to n3');
 
+# --- The other direction: n3's lolor tables are in the same set as on n1 ----
+#
+# CREATE EXTENSION lolor puts the lolor tables in no replication set, so a
+# large object created on n3 leaves it only because add_node copied n1's
+# replication sets.
+
+is(scalar_query(3, "SELECT string_agg(set_name || ':' || relname, ',' ORDER BY relname) "
+                 . "FROM spock.tables WHERE nspname = 'lolor' AND set_name IS NOT NULL "
+                 . "AND relname IN ('pg_largeobject', 'pg_largeobject_metadata')"),
+   'default:pg_largeobject,default:pg_largeobject_metadata',
+   'lolor tables are in the default set on n3');
+ok(psql_ok(3, "SET lolor.node=3; SELECT lo_from_bytea(0, '\\xc0ffee')"),
+   'large object created on n3 after the join');
+ok(wait_for_scalar(1, "SELECT count(*) FROM lolor.pg_largeobject WHERE encode(data, 'hex') = 'c0ffee'", '1'),
+   'large object from n3 reached n1');
+
 destroy_cluster('Destroy zodan lolor test cluster');
 
 done_testing();

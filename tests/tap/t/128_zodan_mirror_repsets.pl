@@ -1,0 +1,175 @@
+use strict;
+use warnings;
+use Test::More;
+use lib '.';
+use lib 't';
+use SpockTest qw(create_cluster destroy_cluster system_or_bail system_maybe
+                 get_test_config cross_wire scalar_query);
+
+# Z0DAN add_node must give the new node the source node's replication sets:
+# the set definitions, which tables are in which set, and each table's row
+# filter.  The structure sync alone puts every restored table in a built-in
+# set, so before add_node copied the sets:
+#   - a table only in a user-created set was neither copied nor replicated
+#     to the new node,
+#   - a table in no set on the source was replicated out of the new node,
+#   - row filters were lost.
+
+my $cfg  = get_test_config();
+my $PG   = $cfg->{pg_bin};
+my $DB   = $cfg->{db_name};
+my $USER = $cfg->{db_user};
+my $PASS = $cfg->{db_password};
+my $HOST = $cfg->{host};
+
+sub psql_ok {
+    my ($node, $sql) = @_;
+    my $port = $cfg->{node_ports}[$node - 1];
+    return system_maybe("$PG/psql", '-X', '-p', $port, '-d', $DB,
+                        '-v', 'ON_ERROR_STOP=1', '-c', $sql);
+}
+
+# Run SQL without a shell; returns (exit code, combined output).
+sub psql_capture {
+    my ($node, $sql) = @_;
+    my $port = $cfg->{node_ports}[$node - 1];
+    my $pid = open(my $fh, '-|');
+    die "fork failed: $!" unless defined $pid;
+    if ($pid == 0) {
+        open(STDERR, '>&', \*STDOUT) or die "cannot dup STDERR: $!";
+        exec("$PG/psql", '-X', '-p', $port, '-d', $DB,
+             '-v', 'ON_ERROR_STOP=1', '-c', $sql);
+        exit 127;
+    }
+    my $out = do { local $/; <$fh> } // '';
+    close($fh);
+    return ($? >> 8, $out);
+}
+
+sub wait_for_scalar {
+    my ($node, $sql, $expected, $timeout) = @_;
+    $timeout //= 60;
+    for (1 .. $timeout) {
+        my $v = scalar_query($node, $sql);
+        return 1 if defined $v && $v eq $expected;
+        sleep(1);
+    }
+    return 0;
+}
+
+sub dsn {
+    my ($node) = @_;
+    my $port = $cfg->{node_ports}[$node - 1];
+    return "host=$HOST dbname=$DB port=$port user=$USER password=$PASS";
+}
+
+# The table memberships of a node, one line per set and table, with the
+# row filter.
+sub memberships {
+    my ($node) = @_;
+    return scalar_query($node,
+        "SELECT string_agg(rs.set_name || ':' || c.relname || ':' || "
+        . "coalesce(pg_get_expr(rst.set_row_filter, rst.set_reloid), ''), ',' "
+        . "ORDER BY rs.set_name, c.relname) "
+        . "FROM spock.replication_set_table rst "
+        . "JOIN spock.replication_set rs ON rs.set_id = rst.set_id "
+        . "JOIN spock.local_node ln ON rs.set_nodeid = ln.node_id "
+        . "JOIN pg_class c ON c.oid = rst.set_reloid "
+        . "WHERE c.relname LIKE 'mr\\_%'");
+}
+
+# --- Cluster: n1 and n2 cross-wired, n3 a blank node for add_node ------------
+
+create_cluster(3, 'Create 3 instances for the replication set mirroring test');
+cross_wire(2, ['n1', 'n2'], 'Cross-wire nodes n1 and n2');
+
+ok(psql_ok(3, "SELECT spock.node_drop('n3')"), 'n3 spock node registration dropped');
+ok(psql_ok(3, "CREATE EXTENSION IF NOT EXISTS dblink"), 'dblink installed on n3');
+
+# The tables are created through AutoDDL, which puts each in default on n1
+# and n2.  On n1, the source, they are then moved:
+#   mr_default   stays in default
+#   mr_custom    only in the user-created set mr_set
+#   mr_excluded  in no set
+#   mr_filtered  in default with a row filter
+for my $t (qw(mr_default mr_custom mr_excluded mr_filtered)) {
+    ok(psql_ok(1, "CREATE TABLE public.$t (id int PRIMARY KEY, v text)"),
+       "$t created on n1");
+}
+ok(wait_for_scalar(2, "SELECT count(*) FROM pg_class WHERE relname LIKE 'mr\\_%' AND relkind = 'r'", '4'),
+   'the tables reached n2');
+
+ok(psql_ok(1, "SELECT spock.repset_create('mr_set')"), 'mr_set created on n1');
+ok(psql_ok(1, "SELECT spock.repset_remove_table('default', 'public.mr_custom')"
+             . "; SELECT spock.repset_add_table('mr_set', 'public.mr_custom')"),
+   'mr_custom moved to mr_set on n1');
+ok(psql_ok(1, "SELECT spock.repset_remove_table('default', 'public.mr_excluded')"),
+   'mr_excluded taken out of default on n1');
+ok(psql_ok(1, "SELECT spock.repset_remove_table('default', 'public.mr_filtered')"
+             . "; SELECT spock.repset_add_table('default', 'public.mr_filtered', "
+             . "row_filter := 'id < 100')"),
+   'mr_filtered in default with a row filter on n1');
+
+for my $t (qw(mr_default mr_custom mr_excluded mr_filtered)) {
+    ok(psql_ok(1, "INSERT INTO public.$t VALUES (1, 'before'), (200, 'before')"),
+       "rows in $t on n1 before the join");
+}
+
+my $n1_sets = memberships(1);
+is($n1_sets,
+   'default:mr_default:,default:mr_filtered:(id<100),mr_set:mr_custom:',
+   'n1 memberships as set up');
+
+# --- The join ----------------------------------------------------------------
+
+system_or_bail("$PG/psql", '-X', '-p', $cfg->{node_ports}[2], '-d', $DB,
+               '-v', 'ON_ERROR_STOP=1', '-f', '../../samples/Z0DAN/zodan.sql');
+pass('Z0DAN procedures loaded on n3');
+
+my ($rc, $out) = psql_capture(3,
+    "CALL spock.add_node('n1', '" . dsn(1) . "', 'n3', '" . dsn(3) . "', "
+    . "true, 'CA', 'USA', '{}'::jsonb)");
+is($rc, 0, 'add_node of n3 succeeded') or diag($out);
+like($out, qr/Replication sets on n3 match n1/, 'add_node reports that the sets match');
+
+# --- The sets on n3 ------------------------------------------------------------
+
+is(memberships(3), $n1_sets, 'n3 has the same memberships and row filter as n1');
+is(scalar_query(3, "SELECT count(*) FROM spock.repset_diff('" . dsn(1) . "', '" . dsn(3) . "')"),
+   '0', 'repset_diff finds no difference between n1 and n3');
+
+# --- The initial copy follows the sets -----------------------------------------
+
+is(scalar_query(3, "SELECT count(*) FROM public.mr_custom"), '2',
+   'mr_custom, only in mr_set, was copied to n3');
+is(scalar_query(3, "SELECT count(*) FROM public.mr_excluded"), '0',
+   'mr_excluded, in no set, was not copied to n3');
+
+# --- Replication after the join ----------------------------------------------
+
+ok(psql_ok(1, "INSERT INTO public.mr_custom VALUES (2, 'after')"),
+   'row added to mr_custom on n1 after the join');
+ok(wait_for_scalar(3, "SELECT count(*) FROM public.mr_custom WHERE id = 2", '1'),
+   'mr_custom row from n1 reached n3');
+
+ok(psql_ok(3, "INSERT INTO public.mr_excluded VALUES (3, 'from n3')"),
+   'row added to mr_excluded on n3');
+ok(psql_ok(3, "INSERT INTO public.mr_filtered VALUES (3, 'from n3'), (300, 'from n3')"),
+   'rows added to mr_filtered on n3, one past the filter');
+ok(psql_ok(3, "INSERT INTO public.mr_custom VALUES (3, 'from n3')"),
+   'row added to mr_custom on n3');
+
+# n3 sends its changes in commit order, so once this last row has arrived
+# on n1 the earlier ones have too, or were never sent.
+ok(wait_for_scalar(1, "SELECT count(*) FROM public.mr_custom WHERE id = 3", '1'),
+   'mr_custom row from n3 reached n1');
+ok(wait_for_scalar(1, "SELECT count(*) FROM public.mr_filtered WHERE id = 3", '1'),
+   'mr_filtered row inside the filter reached n1');
+is(scalar_query(1, "SELECT count(*) FROM public.mr_filtered WHERE id = 300"), '0',
+   'mr_filtered row outside the filter did not reach n1');
+is(scalar_query(1, "SELECT count(*) FROM public.mr_excluded WHERE id = 3"), '0',
+   'mr_excluded row did not leave n3');
+
+destroy_cluster('Destroy replication set mirroring test cluster');
+
+done_testing();
