@@ -159,6 +159,12 @@ static uint64 apply_replay_bytes = 0;
 static bool apply_replay_mode = false;	/* true when replaying */
 static BufFile *apply_replay_spill_file = NULL;
 static bool apply_replay_spilling = false;
+
+/*
+ * Set by handle_startup(); the main loop then drops the STARTUP entry from the
+ * replay queue, since replaying it later misparses it.
+ */
+static bool apply_replay_queue_reset_pending = false;
 static int	apply_replay_spill_count = 0;
 static int	apply_replay_spill_read = 0;
 
@@ -2495,6 +2501,12 @@ handle_startup(StringInfo s)
 
 	/* Register callback for cleaning up */
 	before_shmem_exit(spock_apply_worker_shmem_exit, 0);
+
+	/*
+	 * Don't let the replay queue keep this message; the main loop resets the
+	 * queue once the message is fully processed.
+	 */
+	apply_replay_queue_reset_pending = true;
 }
 
 /*
@@ -4187,6 +4199,13 @@ stream_replay:
 
 					if (need_free)
 						apply_replay_entry_free(entry);
+
+					/* Deferred from handle_startup(); entry/msg are done. */
+					if (apply_replay_queue_reset_pending)
+					{
+						apply_replay_queue_reset();
+						apply_replay_queue_reset_pending = false;
+					}
 				}
 				else if (c == 'k')
 				{
