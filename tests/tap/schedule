@@ -61,3 +61,4 @@ test: 119_standby_holdback_quorum
 test: 120_failover_slot_idle_primary
 test: 123_failover_slot_receive_behind
 test: 124_sync_standby_feedback_hold
+test: 125_add_node_progress_snapshot
