@@ -3,10 +3,10 @@
  * spock_toast_util.c
  *		Helpers shared by the TOAST divergence code
  *
- * Helpers the detection and verify code share: running one step in a
- * subtransaction, so an error settles only that step (run_in_subxact()),
- * this node's id (cached_local_nodeid()), and running a statement on a user
- * table as its owner (owner_enter() and owner_leave()).
+ * Helpers the detection, verify and repair code share: running one step in a
+ * subtransaction, so an error settles only that step (run_in_subxact()), this
+ * node's id (cached_local_nodeid()), and reading and writing a user table as
+ * its owner (spi_execute_as_owner()).
  * It also holds the text-output settings pinned wherever values are
  * compared across nodes (toast_pinned_output).
  *
@@ -138,9 +138,9 @@ subxact_run(void (*fn) (void *arg), void *arg, char **errmsg,
 }
 
 /*
- * This node's Spock node id, for mapping origin 0 in a local stamp.  Read
- * once per process; 0 until a local node exists.  Needs a transaction the
- * first time.
+ * This node's Spock node id: for mapping origin 0 in a local stamp, and for
+ * the repair worker's origin decisions.  Read once per process; 0
+ * until a local node exists.  Needs a transaction the first time.
  */
 uint32
 cached_local_nodeid(void)
@@ -158,10 +158,11 @@ cached_local_nodeid(void)
 }
 
 /*
- * The owner of relid.  Reads of a user table run as that user, as the apply
- * worker's writes do, so code they run (casts and operators of the key and
- * column types, domain constraints) does not run as the caller, typically a
- * superuser.
+ * The owner of relid.  Repair reads and writes of a user table run as that
+ * user, as the apply worker's writes do, so code they run (casts and
+ * operators of the key and column types, domain constraints, triggers
+ * enabled ALWAYS or REPLICA, CHECK constraints, index expressions,
+ * generated columns) does not run as the superuser the worker connects as.
  */
 Oid
 table_owner(Oid relid)
@@ -184,9 +185,9 @@ table_owner(Oid relid)
  *
  * SwitchToUntrustedUser() opens a nest level only for an owner who cannot
  * SET ROLE back to this user.  For one who can, such as any superuser, a
- * SET in a function the statement runs would otherwise outlast it, and a
- * SET search_path would replace TOAST_SEARCH_PATH for every later statement
- * in the session.
+ * SET in a trigger or function the statement runs would otherwise outlast
+ * it, and a SET search_path would replace TOAST_SEARCH_PATH for every later
+ * statement in the session.
  */
 int
 owner_enter(Oid owner, UserContext *ucxt)
@@ -202,4 +203,18 @@ owner_leave(UserContext *ucxt, int nestlevel)
 {
 	RestoreUserContext(ucxt);
 	AtEOXact_GUC(false, nestlevel);
+}
+
+/* SPI_execute() as the owner of relid (owner_enter()). */
+int
+spi_execute_as_owner(Oid relid, const char *sql, long count)
+{
+	UserContext ucxt;
+	int			nestlevel;
+	int			ret;
+
+	nestlevel = owner_enter(table_owner(relid), &ucxt);
+	ret = SPI_execute(sql, false, count);
+	owner_leave(&ucxt, nestlevel);
+	return ret;
 }

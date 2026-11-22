@@ -9,6 +9,13 @@ SHOW spock.toast_divergence_detection;
 SELECT boot_val FROM pg_settings WHERE name = 'spock.toast_divergence_detection';
 SHOW spock.toast_divergence_max_suspects;
 SHOW spock.toast_divergence_stamps;
+SHOW spock.toast_divergence_repair;
+SHOW spock.toast_divergence_interval;
+SHOW spock.toast_divergence_retry_interval;
+SHOW spock.toast_divergence_conn_lifetime;
+SHOW spock.toast_divergence_lock_timeout;
+SHOW spock.toast_divergence_batch;
+SHOW spock.toast_divergence_fetch_bytes;
 
 SELECT column_name, data_type, is_nullable
   FROM information_schema.columns
