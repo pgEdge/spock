@@ -6,14 +6,18 @@
 
 * **TOAST divergence detection.** Rows whose out-of-line TOAST columns may have
   diverged after a conflict on a `REPLICA IDENTITY DEFAULT` table are recorded
-  as they happen, with `spock.toast_divergence_detection` on. Detection is
-  forward-only: rows that diverged before upgrading are not found. See
-  *Detecting TOAST Divergence*.
+  as they happen, with `spock.toast_divergence_detection` on. Providers send a
+  version stamp with each unchanged TOAST column (protocol 6,
+  `spock.toast_divergence_stamps`), so only rows whose version actually differs
+  are recorded. Detection is forward-only: rows that diverged before upgrading
+  are not found. See *Detecting TOAST Divergence*.
 
 ### New GUCs
 
 * `spock.toast_divergence_detection` (bool, default `off`, `USERSET`):
   record rows whose TOAST columns may have diverged after a conflict.
+* `spock.toast_divergence_stamps` (bool, default `on`, `SIGHUP`): send
+  the version stamp of each unchanged TOAST column.
 * `spock.toast_divergence_max_suspects` (int, default `100000`, `SIGHUP`):
   cap on `spock.toast_suspect`; `0` removes it.
 
@@ -21,6 +25,7 @@
 
 * `spock.toast_divergence_clear(relation regclass, pkey jsonb)`: remove one
   entry after an out-of-band repair.
+* `spock.toast_stamp(value "any")`: the version stamp of a column value.
 * `spock.toast_suspect` table and `spock.toast_divergence` view. Local to
   each node, never replicated.
 
@@ -28,6 +33,10 @@
 
 * The Spock manager updates the extension from 6.0.0 at startup, running
   `spock--6.0.0--6.1.0.sql`, which adds the objects above.
+* Providers read stamps whenever `spock.toast_divergence_stamps` is on,
+  whether or not any subscriber has detection on.  A provider whose
+  subscribers all leave `spock.toast_divergence_detection` off can turn
+  stamps off to save their cost.
 * A node still on 6.0.0-beta.1 must finish the beta 2 update (below) on
   beta 2 or 6.0.0 binaries before it runs 6.1.0: there is no update path
   from the beta 1 catalog, and the manager would label it 6.1.0 at
