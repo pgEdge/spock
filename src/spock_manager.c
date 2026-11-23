@@ -35,6 +35,22 @@
 PGDLLEXPORT void spock_manager_main(Datum main_arg);
 
 /*
+ * What the manager needs to know about an apply worker slot.  It is copied
+ * while the lock is held: once the lock is released the slot can be given to
+ * another worker, of another subscription or of another type.
+ */
+typedef struct ListedWorker
+{
+	int			slot;			/* index into SpockCtx->workers */
+	uint16		generation;
+	Oid			subid;
+	bool		running;
+	bool		matched;		/* belongs to an enabled subscription */
+	TimestampTz terminated_at;
+	int			restart_delay;
+} ListedWorker;
+
+/*
  * Manage the apply workers - start new ones, kill old ones.
  */
 static long
@@ -47,11 +63,31 @@ manage_apply_workers(void)
 	ListCell   *slc,
 			   *wlc;
 	long		ret = restart_delay_default;
+	ListedWorker *listed;
+	int			nlisted = 0;
+	int			i;
 
-	/* Get list of existing workers. */
+	/*
+	 * Get list of existing workers.  The subscriptions are read without the
+	 * lock, so they are matched against this copy and not against the slots.
+	 */
 	LWLockAcquire(SpockCtx->lock, LW_EXCLUSIVE);
 	workers = spock_apply_find_all(MySpockWorker->dboid);
+	listed = palloc0(sizeof(ListedWorker) * Max(list_length(workers), 1));
+	foreach(wlc, workers)
+	{
+		SpockWorker *worker = (SpockWorker *) lfirst(wlc);
+		ListedWorker *lw = &listed[nlisted++];
+
+		lw->slot = worker - &SpockCtx->workers[0];
+		lw->generation = worker->generation;
+		lw->subid = worker->worker.apply.subid;
+		lw->running = spock_worker_running(worker);
+		lw->terminated_at = worker->terminated_at;
+		lw->restart_delay = worker->restart_delay;
+	}
 	LWLockRelease(SpockCtx->lock);
+	list_free(workers);
 
 	StartTransactionCommand();
 
@@ -64,85 +100,76 @@ manage_apply_workers(void)
 	subscriptions = get_node_subscriptions(node->node->id, false);
 
 	/* Check for active workers for each subscription. */
-	foreach (slc, subscriptions)
+	foreach(slc, subscriptions)
 	{
-		SpockSubscription  *sub = (SpockSubscription *) lfirst(slc);
-		SpockWorker		   *apply = NULL;
+		SpockSubscription *sub = (SpockSubscription *) lfirst(slc);
+		ListedWorker *apply = NULL;
 
 		/*
-		 * Skip if subscription not enabled.
-		 * This must be called before the following search loop because
-		 * we want to kill any workers for disabled subscription.
+		 * Skip if subscription not enabled. This must be called before the
+		 * following search loop because we want to kill any workers for
+		 * disabled subscription.
 		 */
 		if (!sub->enabled)
 			continue;
 
 		/* Check if the subscription already has registered worker. */
-		foreach(wlc, workers)
+		for (i = 0; i < nlisted; i++)
 		{
-			apply = (SpockWorker *) lfirst(wlc);
-
-
-			if (apply->worker.apply.subid == sub->id)
+			if (!listed[i].matched && listed[i].subid == sub->id)
 			{
-				workers = foreach_delete_current(workers, wlc);
+				apply = &listed[i];
+				apply->matched = true;
 				break;
 			}
 		}
 
-		/* If the subscription does not have a registered worker */
-		if (!wlc)
-			apply = NULL;
-
-		/* Skip if the worker was alrady registered. */
-		if (spock_worker_running(apply))
+		/* Skip if the worker was already registered. */
+		if (apply && apply->running)
 			continue;
 
 		/*
-		 * Check if this is a terminated worker and if we want to restart
-		 * it now.
+		 * Check if this is a terminated worker and if we want to restart it
+		 * now.
 		 */
-		if (apply)
+		if (apply && apply->terminated_at != 0)
 		{
-			if (apply->terminated_at != 0)
+			TimestampTz restart_time;
+			TimestampTz now = GetCurrentTimestamp();
+
+			/*
+			 * The requested restart time is restart_delay ms after the
+			 * apply-worker had terminated.
+			 */
+			restart_time = TimestampTzPlusMilliseconds(apply->terminated_at,
+													   apply->restart_delay);
+
+			/*
+			 * If it is not time to restart this apply-worker yet then skip
+			 * it, but adjust the return value to the lowest ms when this
+			 * function needs to be called again.
+			 */
+			if (restart_time >= now)
 			{
-				TimestampTz	restart_time;
-				TimestampTz now = GetCurrentTimestamp();
+				long		delay;
 
-				/*
-				 * The requested restart time is restart_delay ms after
-				 * the apply-worker had terminated.
-				 */
-				restart_time = TimestampTzPlusMilliseconds(apply->terminated_at,
-														   apply->restart_delay);
+				delay = TimestampDifferenceMilliseconds(now,
+														restart_time);
 
-				/*
-				 * If it is not time to restart this apply-worker yet
-				 * then skip it, but adjust the return value to the
-				 * lowest ms when this function needs to be called again.
-				 */
-				if (restart_time >= now)
-				{
-					long delay;
+				if (delay < ret)
+					ret = delay;
 
-					delay = TimestampDifferenceMilliseconds(now,
-															restart_time);
-
-					if (delay < ret)
-						ret = delay;
-
-					continue;
-				}
+				continue;
 			}
 		}
 
 		subs_to_start = lappend(subs_to_start, sub);
 	}
 
-	foreach (slc, subs_to_start)
+	foreach(slc, subs_to_start)
 	{
-		SpockSubscription  *sub = (SpockSubscription *) lfirst(slc);
-		SpockWorker			apply;
+		SpockSubscription *sub = (SpockSubscription *) lfirst(slc);
+		SpockWorker apply;
 
 		memset(&apply, 0, sizeof(SpockWorker));
 		apply.worker_type = SPOCK_WORKER_APPLY;
@@ -158,25 +185,38 @@ manage_apply_workers(void)
 
 	/* Kill any remaining running workers that should not be running. */
 	LWLockAcquire(SpockCtx->lock, LW_EXCLUSIVE);
-	foreach (wlc, workers)
+	for (i = 0; i < nlisted; i++)
 	{
-		SpockWorker *worker = (SpockWorker *) lfirst(wlc);
+		SpockWorker *worker = &SpockCtx->workers[listed[i].slot];
+
+		if (listed[i].matched)
+			continue;
+
+		/*
+		 * The slot was registered again since the list was made: by the apply
+		 * worker started above, or by a table sync worker.  It is not the
+		 * worker that was found to be left over.
+		 */
+		if (worker->worker_type != SPOCK_WORKER_APPLY ||
+			worker->generation != listed[i].generation)
+			continue;
+
 		spock_worker_kill(worker);
 
 		/* Cleanup old info about crashed apply workers. */
-		if (worker && worker->terminated_at != 0)
+		if (worker->terminated_at != 0)
 		{
-			elog(DEBUG2, "cleaning spock worker slot %zu",
-			     (worker - &SpockCtx->workers[0]));
+			elog(DEBUG2, "cleaning spock worker slot %d", listed[i].slot);
 			worker->worker_type = SPOCK_WORKER_NONE;
 			worker->terminated_at = 0;
 		}
 	}
 	LWLockRelease(SpockCtx->lock);
+	pfree(listed);
 
 	/*
-	 * Let's guard against a zero restart delay so that an
-	 * external latch would have some timeout.
+	 * Let's guard against a zero restart delay so that an external latch
+	 * would have some timeout.
 	 */
 	return Max(ret, SPOCK_RESTART_MIN_DELAY);
 }

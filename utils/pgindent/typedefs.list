@@ -1500,6 +1500,7 @@ List
 ListCell
 ListDictionary
 ListParsedLex
+ListedWorker
 ListenAction
 ListenActionKind
 ListenStmt
