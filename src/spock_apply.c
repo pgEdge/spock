@@ -4960,10 +4960,11 @@ process_syncing_tables(XLogRecPtr end_lsn)
 				 * TODO: What if the SYNC worker has gone? It may be any
 				 * trivial ERROR - memory allocation, or network connection,
 				 * for example. We need to restart syncing process from the
-				 * scratch. For now, suppose that it should be always exist in
-				 * testing environment.
+				 * scratch.  Until that is done, the loop at the end of this
+				 * function starts a new sync worker for the table.  That
+				 * worker finds a status other than INIT and marks the table
+				 * FAILED, so the table needs a manual resync.
 				 */
-				Assert(spock_worker_running(worker));
 
 				if (spock_worker_running(worker) &&
 					replorigin_session_origin_lsn >= worker->worker.apply.replay_stop_lsn)

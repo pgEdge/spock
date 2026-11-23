@@ -1914,6 +1914,7 @@ List
 list_sort_comparator
 ListCell
 ListDictionary
+ListedWorker
 ListenAction
 ListenActionKind
 ListenerEntry
