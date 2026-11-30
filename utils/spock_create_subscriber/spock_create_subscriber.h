@@ -41,26 +41,30 @@ typedef struct PeerNodeInfo
 									 * source */
 } PeerNodeInfo;
 
-typedef struct BidirectionalState
+/*
+ * How far the join of one database has got; recorded in the manifest so a
+ * later version can resume the databases that did not finish.
+ */
+typedef enum BidirStage
 {
-	bool		enabled;
+	BIDIR_STAGE_NONE = 0,
+	BIDIR_STAGE_SLOT_CREATED,	/* source slot exists */
+	BIDIR_STAGE_CATCHUP_DONE,	/* caught up to the restore point */
+	BIDIR_STAGE_PEERS_ENABLED,	/* peer subscriptions enabled */
+	BIDIR_STAGE_REVERSE_DONE,	/* reverse subscriptions replicating */
+	BIDIR_STAGE_VERIFIED		/* data flow verified both ways */
+} BidirStage;
+
+/* Join state that belongs to one database. */
+typedef struct BidirDbState
+{
+	char	   *dbname;
 	int			num_peers;
 	PeerNodeInfo *peers;
-	int			stall_timeout;	/* default 1800s */
-	int			max_wait;		/* default 0 = unbounded */
 	char	   *source_slot_name;
-	char	   *source_restore_lsn; /* recovery target LSN; consumed by the
-									 * disabled-first catchup sub_create.
-									 * Written to the manifest as a diagnostic
-									 * record of what was used, but never read
-									 * back on a --cleanup reload -- nothing
-									 * needs it restored into memory there */
 	char	   *node_dsn;		/* DSN registered via spock.node_create(); the
 								 * address peers use to connect back to this
 								 * node.  Derived from --subscriber-dsn. */
-	char	   *node_sysid;		/* n3's system_identifier; lets --cleanup
-								 * confirm node_dsn still reaches this node
-								 * before dropping subscriptions there. */
 	bool		source_reverse_sub_created; /* sub_<source>_<n3> created on
 											 * the source -- must be
 											 * persisted, unlike the peer
@@ -70,6 +74,24 @@ typedef struct BidirectionalState
 											 * on a node that also has other,
 											 * unrelated, legitimate
 											 * subscriptions */
+	BidirStage	stage;
+} BidirDbState;
+
+/* Join state that is shared by every database. */
+typedef struct BidirectionalState
+{
+	bool		enabled;
+	int			stall_timeout;	/* default 1800s */
+	int			max_wait;		/* default 0 = unbounded */
+	char	   *source_restore_lsn; /* recovery target LSN; consumed by the
+									 * disabled-first catchup sub_create.
+									 * Written to the manifest as a diagnostic
+									 * record of what was used, but never read
+									 * back on a --cleanup reload -- nothing
+									 * needs it restored into memory there */
+	char	   *node_sysid;		/* n3's system_identifier; lets --cleanup
+								 * confirm node_dsn still reaches this node
+								 * before dropping subscriptions there. */
 	char	   *exception_behaviour_orig;	/* spock.exception_behaviour of
 											 * the new node before the join
 											 * set it to sub_disable; NULL
@@ -86,6 +108,8 @@ typedef struct BidirectionalState
 								 * member */
 	bool		cleanup_mode;
 	char	   *manifest_path;
+	int			num_dbs;
+	BidirDbState *dbs;
 } BidirectionalState;
 
 /* spock_create_subscriber.c */
@@ -139,10 +163,9 @@ extern void maybe_test_fail_after(const char *step_name);
 
 /* manifest.c */
 extern void write_manifest(BidirectionalState *state, const char *subscriber_name,
-						   const char *dbname, const char *source_dsn);
+						   const char *source_dsn);
 extern bool read_manifest(const char *manifest_path, BidirectionalState *state,
-						  char **subscriber_name_out, char **dbname_out,
-						  char **source_dsn_out);
+						  char **subscriber_name_out, char **source_dsn_out);
 extern void discard_inherited_manifest(const char *dir);
 extern void refuse_leftover_join_records(const char *manifest_path,
 										 const char *pending_path);

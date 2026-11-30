@@ -1416,6 +1416,44 @@ system_or_bail "$pg_bin/psql", '-q', '-p', $node_ports->[1], '-d', $dbname, '-c'
     "SELECT spock.repset_remove_table('default', 'public.sp_t'); " .
     "DROP TABLE public.sp_t";
 
+# Scenario 26: --cleanup reads the manifest, so one it does not understand must
+# stop it before it touches anything: an older format, a stage it does not
+# know, or a layout it does not expect.  (A manifest the tool wrote is read
+# back by the join and cleanup tests elsewhere.)
+note("Scenario 26: unreadable manifests are refused by --cleanup");
+sub manifest_json {
+    my ($version, $stage, $databases) = @_;
+    $databases //= qq([{"dbname": "$dbname", "node_dsn": "", )
+                 . qq("source_slot_name": "", "source_reverse_sub_created": false, )
+                 . qq("stage": "$stage", "peers": []}]);
+    return qq({"version": $version, "status": "in_progress", )
+         . qq("subscriber_name": "n3", "source_dsn": "$n1_dsn", )
+         . qq("databases": $databases}\n);
+}
+for my $case (
+    [ 'an older version',   manifest_json(2, 'verified') ],
+    [ 'an unknown stage',   manifest_json(3, 'bogus') ],
+    [ 'databases as an object', manifest_json(3, 'verified', qq({"dbname": "$dbname"})) ],
+    [ 'peers as an object', manifest_json(3, 'verified',
+          qq([{"dbname": "$dbname", "stage": "verified", "peers": {"node_name": "n2"}}])) ],
+    [ 'an unexpected nested field', manifest_json(3, 'verified',
+          qq([{"dbname": "$dbname", "stage": "verified", "extra": [1], "peers": []}])) ],
+) {
+    my ($what, $json) = @$case;
+    my $dir26 = fresh_datadir();
+    mkdir $dir26 or BAIL_OUT("cannot create $dir26");
+    my $mf = "$dir26/spock_bidirectional_manifest.json";
+    open my $fh, '>', $mf or BAIL_OUT("cannot write $mf");
+    print $fh $json;
+    close $fh;
+    $before = log_size();
+    ok(!system_maybe($SCS_BIN, '--bidirectional', '--cleanup',
+                     '--pgdata', $dir26),
+       "--cleanup refuses a manifest with $what");
+    ok(-f $mf && -d $dir26, "the manifest and directory are left alone ($what)");
+    remove_tree($dir26);
+}
+
 # =============================================================================
 # CLEANUP
 # =============================================================================

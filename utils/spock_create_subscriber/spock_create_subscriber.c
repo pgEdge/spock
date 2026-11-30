@@ -342,7 +342,7 @@ static void check_new_node_config(PGconn *source_conn, SubscriberCreateContext *
 static void check_replication_set_equivalence(PGconn *source_conn,
 											  PeerNodeInfo *peers, int num_peers);
 static bool cleanup_partial_state(BidirectionalState *state, const char *subscriber_name,
-								  const char *dbname, const char *source_dsn);
+								  const char *source_dsn);
 static void stop_postgres_in_data_dir(void);
 static bool check_sysid_matches(PGconn *conn, const char *expected_sysid);
 static void maybe_test_pause_before(const char *step_name);
@@ -366,7 +366,7 @@ static void wait_for_origin_progress(PGconn *conn, const char *origin_name,
 static void wait_for_catchup(PGconn *subscriber_conn, const char *source_sub_name,
 							 const char *source_slot_name, const char *target_lsn,
 							 int stall_timeout, int max_wait);
-static void establish_peer_coverage_barrier(BidirectionalState *state, PGconn *n3_conn,
+static void establish_peer_coverage_barrier(BidirectionalState *state, BidirDbState *db, PGconn *n3_conn,
 											const char *prov_connstr, const char *source_node_name,
 											const char *source_sub_name, const char *source_slot_name,
 											const char *subscriber_name, const char *dbname,
@@ -383,11 +383,12 @@ static void enable_peer_subs(PGconn *n3_conn, PeerNodeInfo *peers, int num_peers
 static void create_subscription_on_conn(PGconn *conn, const char *sub_name,
 										const char *provider_dsn, const char *repsets,
 										const char *conn_label);
-static void create_reverse_subscriptions(BidirectionalState *state, const char *subscriber_name,
+static void create_reverse_subscriptions(BidirectionalState *state, BidirDbState *db,
+										 const char *subscriber_name,
 										 const char *n3_dsn, const char *replication_sets,
 										 const char *source_dsn, const char *source_node_name,
 										 const char *dbname, const char *base_prov_connstr);
-static void wait_for_reverse_subs_ready(BidirectionalState *state, PGconn *n3_conn,
+static void wait_for_reverse_subs_ready(BidirDbState *db, PGconn *n3_conn,
 										const char *source_dsn, const char *source_node_name,
 										const char *subscriber_name, int stall_timeout, int max_wait);
 static void verify_dataflow_from_n3(PGconn *remote_conn, const char *remote_node_name,
@@ -396,13 +397,12 @@ static void verify_dataflow_from_n3(PGconn *remote_conn, const char *remote_node
 static void verify_dataflow_to_n3(PGconn *n3_conn, const char *remote_node_name,
 								  const char *remote_marker, const char *slot_name,
 								  const char *sub_name, int stall_timeout, int max_wait);
-static void verify_bidirectional_dataflow(BidirectionalState *state, PGconn *n3_conn,
+static void verify_bidirectional_dataflow(BidirDbState *db, PGconn *n3_conn,
 										  const char *source_dsn, const char *source_node_name,
 										  const char *source_sub_name, const char *subscriber_name,
 										  int stall_timeout, int max_wait);
 static void set_spock_readonly(PGconn *conn, const char *value);
-static void force_sub_disable_during_catchup(SubscriberCreateContext *ctx,
-											 const char *db);
+static void force_sub_disable_during_catchup(SubscriberCreateContext *ctx);
 static bool restore_exception_behaviour(PGconn *conn, BidirectionalState *state,
 										bool fatal);
 static Oid	get_local_node_id(PGconn *conn);
@@ -800,7 +800,8 @@ new_node_setting(PGconn *conn, SubscriberCreateContext *ctx, const char *name)
 static void
 check_new_node_config(PGconn *source_conn, SubscriberCreateContext *ctx)
 {
-	int			needed = ctx->bidir.num_peers + 1;
+	BidirDbState *bdb = &ctx->bidir.dbs[0];
+	int			needed = bdb->num_peers + 1;
 	char	   *val;
 	int			port;
 	char	   *sub_dsn;
@@ -1187,13 +1188,13 @@ drop_reverse_sub(PGconn *conn, const char *node_name, const char *subscriber_nam
  * peer is unreachable.
  */
 static bool
-peer_slot_not_ours(BidirectionalState *state, const char *sub_name)
+peer_slot_not_ours(BidirDbState *db, const char *sub_name)
 {
 	int			i;
 
-	for (i = 0; i < state->num_peers; i++)
+	for (i = 0; i < db->num_peers; i++)
 	{
-		PeerNodeInfo *peer = &state->peers[i];
+		PeerNodeInfo *peer = &db->peers[i];
 		PQExpBuffer query;
 		PGconn	   *conn;
 		PGresult   *res;
@@ -1239,7 +1240,8 @@ peer_slot_not_ours(BidirectionalState *state, const char *sub_name)
  * elsewhere.
  */
 static bool
-cleanup_verified_subscriber_node(BidirectionalState *state, const char *subscriber_name)
+cleanup_verified_subscriber_node(BidirectionalState *state, BidirDbState *db,
+								 const char *subscriber_name)
 {
 	PGconn	   *n3_conn;
 	PGresult   *res;
@@ -1247,10 +1249,10 @@ cleanup_verified_subscriber_node(BidirectionalState *state, const char *subscrib
 	int			i;
 	bool		fully_cleaned = true;
 
-	if (!state->node_dsn || !state->node_dsn[0])
+	if (!db->node_dsn || !db->node_dsn[0])
 		return true;
 
-	n3_conn = PQconnectdb(state->node_dsn);
+	n3_conn = PQconnectdb(db->node_dsn);
 	if (PQstatus(n3_conn) != CONNECTION_OK)
 	{
 		print_msg(VERBOSITY_NORMAL,
@@ -1283,7 +1285,7 @@ cleanup_verified_subscriber_node(BidirectionalState *state, const char *subscrib
 			char	   *sub_name = PQgetvalue(res, i, 0);
 			PGresult   *drop_res;
 
-			if (peer_slot_not_ours(state, sub_name))
+			if (peer_slot_not_ours(db, sub_name))
 			{
 				print_msg(VERBOSITY_NORMAL,
 						  _("warning: left subscriber subscription %s in place: its "
@@ -1358,7 +1360,7 @@ cleanup_verified_subscriber_node(BidirectionalState *state, const char *subscrib
  * dropping everything found.
  */
 static bool
-cleanup_upstream_node_resources(BidirectionalState *state, const char *subscriber_name,
+cleanup_upstream_node_resources(BidirDbState *db, const char *subscriber_name,
 								const char *source_dsn)
 {
 	PGconn	   *source_conn;
@@ -1369,12 +1371,12 @@ cleanup_upstream_node_resources(BidirectionalState *state, const char *subscribe
 	source_conn = PQconnectdb(source_dsn);
 	if (PQstatus(source_conn) != CONNECTION_OK)
 	{
-		if (state->source_slot_name && state->source_slot_name[0])
+		if (db->source_slot_name && db->source_slot_name[0])
 		{
 			print_msg(VERBOSITY_NORMAL,
 					  _("warning: cannot connect to source node; slot %s "
 						"may still exist: %s\n"),
-					  state->source_slot_name, PQerrorMessage(source_conn));
+					  db->source_slot_name, PQerrorMessage(source_conn));
 			fully_cleaned = false;
 		}
 		PQfinish(source_conn);
@@ -1382,9 +1384,9 @@ cleanup_upstream_node_resources(BidirectionalState *state, const char *subscribe
 	}
 
 	/* Drop source replication slot if it was created */
-	if (source_conn && state->source_slot_name && state->source_slot_name[0])
+	if (source_conn && db->source_slot_name && db->source_slot_name[0])
 	{
-		if (drop_logical_slot_if_exists(source_conn, state->source_slot_name,
+		if (drop_logical_slot_if_exists(source_conn, db->source_slot_name,
 										"the source") == CLEANUP_DROP_FAILED)
 			fully_cleaned = false;
 	}
@@ -1397,7 +1399,7 @@ cleanup_upstream_node_resources(BidirectionalState *state, const char *subscribe
 	 * this is gated by the flag and targets the specific reverse subscription
 	 * by name.
 	 */
-	if (source_conn && state->source_reverse_sub_created)
+	if (source_conn && db->source_reverse_sub_created)
 	{
 		res = debug_exec(source_conn, "SELECT node_name FROM spock.node_info()");
 		if (PQresultStatus(res) != PGRES_TUPLES_OK || PQntuples(res) != 1)
@@ -1422,9 +1424,9 @@ cleanup_upstream_node_resources(BidirectionalState *state, const char *subscribe
 	}
 
 	/* Per-peer: drop slot and any reverse subscription */
-	for (i = 0; i < state->num_peers; i++)
+	for (i = 0; i < db->num_peers; i++)
 	{
-		PeerNodeInfo *peer = &state->peers[i];
+		PeerNodeInfo *peer = &db->peers[i];
 		PGconn	   *peer_conn;
 
 		bool		recorded;
@@ -1503,16 +1505,16 @@ cleanup_upstream_node_resources(BidirectionalState *state, const char *subscribe
  * node_dsn, no initialized data_dir, or n3 already answers.
  */
 static void
-ensure_subscriber_running_for_cleanup(BidirectionalState *state)
+ensure_subscriber_running_for_cleanup(BidirDbState *db)
 {
 	PGconn	   *conn;
 	char		version_file[MAXPGPATH];
 
-	if (!state->node_dsn || !state->node_dsn[0] ||
+	if (!db->node_dsn || !db->node_dsn[0] ||
 		data_dir == NULL || !data_dir[0])
 		return;
 
-	conn = PQconnectdb(state->node_dsn);
+	conn = PQconnectdb(db->node_dsn);
 	if (PQstatus(conn) == CONNECTION_OK)
 	{
 		PQfinish(conn);
@@ -1545,20 +1547,36 @@ ensure_subscriber_running_for_cleanup(BidirectionalState *state)
  */
 static bool
 cleanup_partial_state(BidirectionalState *state, const char *subscriber_name,
-					  const char *dbname, const char *source_dsn)
+					  const char *source_dsn)
 {
 	bool		fully_cleaned = true;
+	int			d;
 
 	print_msg(VERBOSITY_NORMAL,
 			  _("Cleaning up partial bidirectional join state ...\n"));
 
-	ensure_subscriber_running_for_cleanup(state);
+	/* One postmaster serves every database; any database's DSN reaches it. */
+	ensure_subscriber_running_for_cleanup(&state->dbs[0]);
 
-	if (!cleanup_verified_subscriber_node(state, subscriber_name))
-		fully_cleaned = false;
+	/*
+	 * Every database is cleaned up even when an earlier one could not be, so
+	 * one unreachable peer does not leave the other databases' slots behind.
+	 */
+	for (d = 0; d < state->num_dbs; d++)
+	{
+		BidirDbState *db = &state->dbs[d];
+		char	   *db_source_dsn = get_connstr(pg_strdup(source_dsn), db->dbname);
 
-	if (!cleanup_upstream_node_resources(state, subscriber_name, source_dsn))
-		fully_cleaned = false;
+		if (state->num_dbs > 1)
+			print_msg(VERBOSITY_NORMAL,
+					  _("  cleaning up database \"%s\" ...\n"), db->dbname);
+		if (!cleanup_verified_subscriber_node(state, db, subscriber_name))
+			fully_cleaned = false;
+
+		if (!cleanup_upstream_node_resources(db, subscriber_name, db_source_dsn))
+			fully_cleaned = false;
+		pg_free(db_source_dsn);
+	}
 
 	/*
 	 * Stop n3's postmaster.  check_data_dir() and
@@ -1874,7 +1892,6 @@ static void
 run_cleanup_mode_if_requested(SubscriberCreateContext *ctx)
 {
 	char	   *sub_name = NULL;
-	char	   *db = NULL;
 	char	   *src_dsn = NULL;
 
 	if (!ctx->bidir.cleanup_mode)
@@ -1892,15 +1909,14 @@ run_cleanup_mode_if_requested(SubscriberCreateContext *ctx)
 		BidirectionalState scratch_p;
 		char	   *m_name = NULL;
 		char	   *p_name = NULL;
-		char	   *ignored_db = NULL;
 		char	   *ignored_dsn = NULL;
 
 		memset(&scratch_m, 0, sizeof(scratch_m));
 		memset(&scratch_p, 0, sizeof(scratch_p));
 		if (read_manifest(ctx->bidir.manifest_path, &scratch_m, &m_name,
-						  &ignored_db, &ignored_dsn) &&
+						  &ignored_dsn) &&
 			read_manifest(ctx->bidir_pending_path, &scratch_p, &p_name,
-						  &ignored_db, &ignored_dsn) &&
+						  &ignored_dsn) &&
 			strcmp(m_name, p_name) != 0)
 			die(_("manifest %s belongs to node \"%s\" but the pending record "
 				  "%s belongs to \"%s\"; the manifest was probably copied "
@@ -1910,7 +1926,7 @@ run_cleanup_mode_if_requested(SubscriberCreateContext *ctx)
 				ctx->bidir_pending_path, p_name);
 	}
 
-	if (read_manifest(ctx->bidir.manifest_path, &ctx->bidir, &sub_name, &db, &src_dsn))
+	if (read_manifest(ctx->bidir.manifest_path, &ctx->bidir, &sub_name, &src_dsn))
 	{
 		if (ctx->subscriber_name != NULL &&
 			strcmp(ctx->subscriber_name, sub_name) != 0)
@@ -1937,7 +1953,7 @@ run_cleanup_mode_if_requested(SubscriberCreateContext *ctx)
 					ctx->bidir.manifest_path, sub_name);
 			exit(1);
 		}
-		exit(cleanup_partial_state(&ctx->bidir, sub_name, db, src_dsn) ? 0 : 1);
+		exit(cleanup_partial_state(&ctx->bidir, sub_name, src_dsn) ? 0 : 1);
 	}
 
 	/*
@@ -1946,7 +1962,7 @@ run_cleanup_mode_if_requested(SubscriberCreateContext *ctx)
 	 * so a slot orphaned by a failed/interrupted backup is still reachable by
 	 * --cleanup.
 	 */
-	if (read_manifest(ctx->bidir_pending_path, &ctx->bidir, &sub_name, &db, &src_dsn))
+	if (read_manifest(ctx->bidir_pending_path, &ctx->bidir, &sub_name, &src_dsn))
 	{
 		if (ctx->subscriber_name != NULL &&
 			strcmp(ctx->subscriber_name, sub_name) != 0)
@@ -1955,7 +1971,7 @@ run_cleanup_mode_if_requested(SubscriberCreateContext *ctx)
 				ctx->bidir_pending_path, sub_name, ctx->subscriber_name);
 
 		/* cleanup_partial_state() removes the sidecar itself on success. */
-		exit(cleanup_partial_state(&ctx->bidir, sub_name, db, src_dsn) ? 0 : 1);
+		exit(cleanup_partial_state(&ctx->bidir, sub_name, src_dsn) ? 0 : 1);
 	}
 
 	/*
@@ -2007,6 +2023,16 @@ resolve_database_targets(SubscriberCreateContext *ctx)
 		die(_("--bidirectional supports a single database only; "
 			  "%d were named via --databases/--provider-dsn.\n"),
 			ctx->n_databases);
+
+	if (ctx->bidir.enabled)
+	{
+		int			i;
+
+		ctx->bidir.num_dbs = ctx->n_databases;
+		ctx->bidir.dbs = pg_malloc0(ctx->n_databases * sizeof(BidirDbState));
+		for (i = 0; i < ctx->n_databases; i++)
+			ctx->bidir.dbs[i].dbname = pg_strdup(ctx->database_list[i]);
+	}
 
 	ctx->slot_names = palloc(ctx->n_databases * sizeof(char *));
 }
@@ -2060,7 +2086,7 @@ check_sidecar_dir_writable(const char *sidecar_path)
  * base backup is taken, or the data directory is touched.  The backup can be
  * huge and stops being reusable once the copy is promoted, so a problem that
  * can be found here must not first cost a backup.  Leaves ctx->remote_info,
- * ctx->replication_sets, ctx->bidir.peers and ctx->use_existing_data_dir set
+ * ctx->replication_sets, bdb->peers and ctx->use_existing_data_dir set
  * for the phases that follow.
  *
  * What cannot be checked here is whether the existing nodes can connect back
@@ -2069,6 +2095,7 @@ check_sidecar_dir_writable(const char *sidecar_path)
 static void
 bidir_preflight(SubscriberCreateContext *ctx)
 {
+	BidirDbState *bdb = &ctx->bidir.dbs[0];
 	char	   *db = ctx->database_list[0];
 
 	if (!ctx->bidir.enabled)
@@ -2093,19 +2120,19 @@ bidir_preflight(SubscriberCreateContext *ctx)
 			  _("Replication sets inherited from the existing "
 				"cluster: %s\n"), ctx->replication_sets);
 
-	ctx->bidir.num_peers = discover_peer_nodes(provider_conn,
-											   ctx->remote_info->node_name,
-											   ctx->subscriber_name, db,
-											   &ctx->bidir.peers);
+	bdb->num_peers = discover_peer_nodes(provider_conn,
+										 ctx->remote_info->node_name,
+										 ctx->subscriber_name, db,
+										 &bdb->peers);
 	{
 		int			pi;
 
-		for (pi = 0; pi < ctx->bidir.num_peers; pi++)
+		for (pi = 0; pi < bdb->num_peers; pi++)
 			print_msg(VERBOSITY_DEBUG,
 					  _("Discovered peer \"%s\" (dsn \"%s\", slot \"%s\")\n"),
-					  ctx->bidir.peers[pi].node_name,
-					  redacted_connstr(ctx->bidir.peers[pi].dsn),
-					  ctx->bidir.peers[pi].slot_name);
+					  bdb->peers[pi].node_name,
+					  redacted_connstr(bdb->peers[pi].dsn),
+					  bdb->peers[pi].slot_name);
 	}
 
 	/*
@@ -2119,11 +2146,11 @@ bidir_preflight(SubscriberCreateContext *ctx)
 		if (strcmp(ctx->remote_info->node_name, ctx->subscriber_name) == 0)
 			ni = -1;
 		else
-			for (ni = 0; ni < ctx->bidir.num_peers; ni++)
-				if (strcmp(ctx->bidir.peers[ni].node_name,
+			for (ni = 0; ni < bdb->num_peers; ni++)
+				if (strcmp(bdb->peers[ni].node_name,
 						   ctx->subscriber_name) == 0)
 					break;
-		if (ni < ctx->bidir.num_peers)
+		if (ni < bdb->num_peers)
 			die(_("the subscriber name \"%s\" is already used by a node of the "
 				  "cluster being joined; choose another --subscriber-name"),
 				ctx->subscriber_name);
@@ -2159,7 +2186,7 @@ bidir_preflight(SubscriberCreateContext *ctx)
 
 		check_preconditions(provider_conn, ctx->remote_info->node_name,
 							ctx->subscriber_name,
-							ctx->bidir.peers, ctx->bidir.num_peers,
+							bdb->peers, bdb->num_peers,
 							slots_needed, slot);
 		pg_free(sub);
 		pg_free(slot);
@@ -2218,6 +2245,7 @@ bidir_preflight(SubscriberCreateContext *ctx)
 static void
 create_replication_slots(SubscriberCreateContext *ctx)
 {
+	BidirDbState *bdb = &ctx->bidir.dbs[0];
 	int			dbnum;
 	int			logfd;
 
@@ -2284,14 +2312,15 @@ create_replication_slots(SubscriberCreateContext *ctx)
 			print_msg(VERBOSITY_DEBUG,
 					  _("Creating replication slot on source \"%s\" for future "
 						"subscription \"%s\"\n"), ctx->remote_info->node_name, source_sub_name);
-			ctx->bidir.source_slot_name = initialize_replication_slot(provider_conn,
-																	  ctx->remote_info->dbname,
-																	  ctx->remote_info->node_name,
-																	  source_sub_name,
-																	  ctx->drop_slot_if_exists,
-																	  ctx->bidir.enabled ? ctx->bidir.max_wait : 0);
+			bdb->source_slot_name = initialize_replication_slot(provider_conn,
+																ctx->remote_info->dbname,
+																ctx->remote_info->node_name,
+																source_sub_name,
+																ctx->drop_slot_if_exists,
+																ctx->bidir.max_wait);
 			print_msg(VERBOSITY_DEBUG, _("Source replication slot created: \"%s\"\n"),
-					  ctx->bidir.source_slot_name);
+					  bdb->source_slot_name);
+			bdb->stage = BIDIR_STAGE_SLOT_CREATED;
 			pg_free(source_sub_name);
 
 			/*
@@ -2303,7 +2332,7 @@ create_replication_slots(SubscriberCreateContext *ctx)
 			 * Superseded and removed once the real manifest is written below.
 			 */
 			ctx->bidir.manifest_path = ctx->bidir_pending_path;
-			write_manifest(&ctx->bidir, ctx->subscriber_name, db, ctx->base_prov_connstr);
+			write_manifest(&ctx->bidir, ctx->subscriber_name, ctx->base_prov_connstr);
 			ctx->bidir.manifest_path = ctx->bidir_manifest_path;
 
 			PQfinish(provider_conn);
@@ -2352,6 +2381,8 @@ create_replication_slots(SubscriberCreateContext *ctx)
 static void
 run_basebackup_and_write_manifest(SubscriberCreateContext *ctx)
 {
+	BidirDbState *bdb = &ctx->bidir.dbs[0];
+
 	ctx->prov_connstr = get_connstr(ctx->base_prov_connstr, ctx->database_list[0]);
 	ctx->sub_connstr = get_connstr(ctx->base_sub_connstr, ctx->database_list[0]);
 
@@ -2372,7 +2403,7 @@ run_basebackup_and_write_manifest(SubscriberCreateContext *ctx)
 
 	if (ctx->bidir.enabled)
 	{
-		write_manifest(&ctx->bidir, ctx->subscriber_name, ctx->database_list[0], ctx->base_prov_connstr);
+		write_manifest(&ctx->bidir, ctx->subscriber_name, ctx->base_prov_connstr);
 		if (unlink(ctx->bidir_pending_path) != 0 && errno != ENOENT)
 			print_msg(VERBOSITY_NORMAL,
 					  _("warning: could not remove superseded pending sidecar "
@@ -2380,7 +2411,7 @@ run_basebackup_and_write_manifest(SubscriberCreateContext *ctx)
 		print_msg(VERBOSITY_NORMAL,
 				  _("Bidirectional plumbing complete: %d peer(s) discovered, "
 					"source slot created, manifest written to %s.\n"),
-				  ctx->bidir.num_peers, ctx->bidir.manifest_path);
+				  bdb->num_peers, ctx->bidir.manifest_path);
 	}
 }
 
@@ -2676,6 +2707,14 @@ strip_subscriber_catalog(SubscriberCreateContext *ctx)
 	wait_postmaster_shutdown();
 }
 
+/* Record how far one database's join has got. */
+static void
+bidir_set_stage(SubscriberCreateContext *ctx, BidirDbState *bdb, BidirStage stage)
+{
+	bdb->stage = stage;
+	write_manifest(&ctx->bidir, ctx->subscriber_name, ctx->base_prov_connstr);
+}
+
 /*
  * Pass A of the bidirectional activation: everything that only makes n3 catch
  * up with the cluster.  The catchup subscription, the disabled and then
@@ -2686,31 +2725,32 @@ strip_subscriber_catalog(SubscriberCreateContext *ctx)
  * until bidir_publish_phase().
  */
 static void
-bidir_catchup_phase(SubscriberCreateContext *ctx, const char *db)
+bidir_catchup_phase(SubscriberCreateContext *ctx, BidirDbState *bdb)
 {
+	const char *db = bdb->dbname;
 	char	   *source_sub_name;
 	char	   *target_lsn;
 
 	source_sub_name = sub_name_for(ctx->subscriber_name, ctx->remote_info->node_name);
 
-	force_sub_disable_during_catchup(ctx, db);
+	force_sub_disable_during_catchup(ctx);
 
 	print_msg(VERBOSITY_NORMAL, _("Creating catchup subscription to the source...\n"));
 	print_msg(VERBOSITY_DEBUG,
 			  _("Creating subscription \"%s\" to source \"%s\" using slot "
 				"\"%s\", forward_origins={all}, enabled=false\n"),
 			  source_sub_name, redacted_connstr(ctx->prov_connstr),
-			  ctx->bidir.source_slot_name);
+			  bdb->source_slot_name);
 	create_catchup_subscription(subscriber_conn, source_sub_name, ctx->prov_connstr,
-								ctx->replication_sets, ctx->bidir.source_slot_name,
+								ctx->replication_sets, bdb->source_slot_name,
 								ctx->bidir.source_restore_lsn);
 	print_msg(VERBOSITY_DEBUG,
 			  _("Subscription \"%s\" created, origin advanced to %s, and "
 				"enabled\n"), source_sub_name, ctx->bidir.source_restore_lsn);
 
 	print_msg(VERBOSITY_NORMAL, _("Creating disabled peer subscriptions...\n"));
-	create_disabled_peer_subscriptions(subscriber_conn, ctx->bidir.peers,
-									   ctx->bidir.num_peers, ctx->replication_sets);
+	create_disabled_peer_subscriptions(subscriber_conn, bdb->peers,
+									   bdb->num_peers, ctx->replication_sets);
 
 	print_msg(VERBOSITY_NORMAL, _("Getting catchup target from the source...\n"));
 	target_lsn = get_catchup_target_lsn(ctx->prov_connstr);
@@ -2719,35 +2759,37 @@ bidir_catchup_phase(SubscriberCreateContext *ctx, const char *db)
 	print_msg(VERBOSITY_NORMAL, _("Waiting for catchup to the source...\n"));
 	print_msg(VERBOSITY_DEBUG,
 			  _("Waiting for subscription \"%s\" (origin \"%s\") to reach "
-				"LSN %s\n"), source_sub_name, ctx->bidir.source_slot_name, target_lsn);
-	wait_for_catchup(subscriber_conn, source_sub_name, ctx->bidir.source_slot_name,
+				"LSN %s\n"), source_sub_name, bdb->source_slot_name, target_lsn);
+	wait_for_catchup(subscriber_conn, source_sub_name, bdb->source_slot_name,
 					 target_lsn, ctx->bidir.stall_timeout, ctx->bidir.max_wait);
 	pg_free(target_lsn);
+	bidir_set_stage(ctx, bdb, BIDIR_STAGE_CATCHUP_DONE);
 
 	maybe_test_pause_before("coverage_barrier");
 
 	print_msg(VERBOSITY_NORMAL, _("Establishing peer coverage barrier...\n"));
-	establish_peer_coverage_barrier(&ctx->bidir, subscriber_conn, ctx->prov_connstr,
+	establish_peer_coverage_barrier(&ctx->bidir, bdb, subscriber_conn, ctx->prov_connstr,
 									ctx->remote_info->node_name, source_sub_name,
-									ctx->bidir.source_slot_name, ctx->subscriber_name, db,
+									bdb->source_slot_name, ctx->subscriber_name, db,
 									ctx->base_prov_connstr, ctx->replication_sets,
 									ctx->bidir.stall_timeout, ctx->bidir.max_wait);
 	maybe_test_fail_after("coverage_barrier");
 
 	print_msg(VERBOSITY_NORMAL, _("Clearing forwarding on the catchup subscription...\n"));
 	clear_forwarding(subscriber_conn, ctx->prov_connstr, source_sub_name,
-					 ctx->bidir.source_slot_name, ctx->bidir.stall_timeout, ctx->bidir.max_wait);
+					 bdb->source_slot_name, ctx->bidir.stall_timeout, ctx->bidir.max_wait);
 	maybe_test_fail_after("clear_forwarding");
 
 	restore_exception_behaviour(subscriber_conn, &ctx->bidir, true);
-	write_manifest(&ctx->bidir, ctx->subscriber_name, db, ctx->base_prov_connstr);
+	write_manifest(&ctx->bidir, ctx->subscriber_name, ctx->base_prov_connstr);
 
 	maybe_test_pause_before("enable_peer_subs");
 
 	print_msg(VERBOSITY_NORMAL, _("Enabling direct peer subscriptions...\n"));
-	enable_peer_subs(subscriber_conn, ctx->bidir.peers, ctx->bidir.num_peers,
+	enable_peer_subs(subscriber_conn, bdb->peers, bdb->num_peers,
 					 ctx->bidir.stall_timeout, ctx->bidir.max_wait);
 	maybe_test_fail_after("enable_peer_subs");
+	bidir_set_stage(ctx, bdb, BIDIR_STAGE_PEERS_ENABLED);
 
 	pg_free(source_sub_name);
 }
@@ -2759,29 +2801,32 @@ bidir_catchup_phase(SubscriberCreateContext *ctx, const char *db)
  * has succeeded.
  */
 static void
-bidir_publish_phase(SubscriberCreateContext *ctx, const char *db)
+bidir_publish_phase(SubscriberCreateContext *ctx, BidirDbState *bdb)
 {
+	const char *db = bdb->dbname;
 	char	   *source_sub_name;
 
 	source_sub_name = sub_name_for(ctx->subscriber_name, ctx->remote_info->node_name);
 
 	print_msg(VERBOSITY_NORMAL, _("Creating reverse subscriptions...\n"));
-	create_reverse_subscriptions(&ctx->bidir, ctx->subscriber_name, ctx->sub_connstr,
+	create_reverse_subscriptions(&ctx->bidir, bdb, ctx->subscriber_name, ctx->sub_connstr,
 								 ctx->replication_sets, ctx->prov_connstr,
 								 ctx->remote_info->node_name, db, ctx->base_prov_connstr);
 	maybe_test_fail_after("reverse_subs");
 
 	print_msg(VERBOSITY_NORMAL, _("Waiting for reverse subscriptions to be ready...\n"));
-	wait_for_reverse_subs_ready(&ctx->bidir, subscriber_conn, ctx->prov_connstr,
+	wait_for_reverse_subs_ready(bdb, subscriber_conn, ctx->prov_connstr,
 								ctx->remote_info->node_name, ctx->subscriber_name,
 								ctx->bidir.stall_timeout, ctx->bidir.max_wait);
 	maybe_test_fail_after("reverse_subs_ready");
+	bidir_set_stage(ctx, bdb, BIDIR_STAGE_REVERSE_DONE);
 
 	print_msg(VERBOSITY_NORMAL, _("Verifying bidirectional replication...\n"));
-	verify_bidirectional_dataflow(&ctx->bidir, subscriber_conn, ctx->prov_connstr,
+	verify_bidirectional_dataflow(bdb, subscriber_conn, ctx->prov_connstr,
 								  ctx->remote_info->node_name, source_sub_name,
 								  ctx->subscriber_name, ctx->bidir.stall_timeout, ctx->bidir.max_wait);
 	maybe_test_fail_after("verify");
+	bidir_set_stage(ctx, bdb, BIDIR_STAGE_VERIFIED);
 
 	pg_free(source_sub_name);
 }
@@ -2797,10 +2842,10 @@ bidir_publish_phase(SubscriberCreateContext *ctx, const char *db)
  * lets --cleanup remove it.
  */
 static void
-bidir_finish_join(SubscriberCreateContext *ctx, const char *db)
+bidir_finish_join(SubscriberCreateContext *ctx)
 {
 	ctx->bidir.join_complete = true;
-	write_manifest(&ctx->bidir, ctx->subscriber_name, db, ctx->base_prov_connstr);
+	write_manifest(&ctx->bidir, ctx->subscriber_name, ctx->base_prov_connstr);
 
 	print_msg(VERBOSITY_NORMAL, _("Lifting read-only mode...\n"));
 	set_spock_readonly(subscriber_conn, "off");
@@ -2817,6 +2862,7 @@ bidir_finish_join(SubscriberCreateContext *ctx, const char *db)
 static void
 restart_with_spock_and_activate(SubscriberCreateContext *ctx)
 {
+	BidirDbState *bdb = &ctx->bidir.dbs[0];
 	int			pg_ctl_ret;
 
 	/*
@@ -2889,12 +2935,12 @@ restart_with_spock_and_activate(SubscriberCreateContext *ctx)
 		restore_replication_sets(subscriber_conn, &ctx->capture);
 
 		ctx->bidir.source_restore_lsn = pg_strdup(ctx->remote_lsn);
-		ctx->bidir.node_dsn = ctx->sub_connstr;
-		write_manifest(&ctx->bidir, ctx->subscriber_name, db, ctx->base_prov_connstr);
+		bdb->node_dsn = ctx->sub_connstr;
+		write_manifest(&ctx->bidir, ctx->subscriber_name, ctx->base_prov_connstr);
 
-		bidir_catchup_phase(ctx, db);
-		bidir_publish_phase(ctx, db);
-		bidir_finish_join(ctx, db);
+		bidir_catchup_phase(ctx, bdb);
+		bidir_publish_phase(ctx, bdb);
+		bidir_finish_join(ctx);
 
 		PQfinish(subscriber_conn);
 		subscriber_conn = NULL;
@@ -4789,7 +4835,7 @@ alter_exception_behaviour(PGconn *conn, const char *alter_sql,
  * an earlier run's override must never be taken for the configured one.
  */
 static void
-force_sub_disable_during_catchup(SubscriberCreateContext *ctx, const char *db)
+force_sub_disable_during_catchup(SubscriberCreateContext *ctx)
 {
 	PGconn	   *conn = subscriber_conn;
 	BidirectionalState *state = &ctx->bidir;
@@ -4824,7 +4870,7 @@ force_sub_disable_during_catchup(SubscriberCreateContext *ctx, const char *db)
 		PQclear(res);
 	}
 
-	write_manifest(state, ctx->subscriber_name, db, ctx->base_prov_connstr);
+	write_manifest(state, ctx->subscriber_name, ctx->base_prov_connstr);
 
 	print_msg(VERBOSITY_NORMAL,
 			  _("Setting spock.exception_behaviour = 'sub_disable' until "
@@ -5722,7 +5768,7 @@ wait_for_catchup(PGconn *subscriber_conn, const char *source_sub_name,
  * wait and topology/schema could have drifted since.
  */
 static void
-establish_peer_coverage_barrier(BidirectionalState *state, PGconn *n3_conn,
+establish_peer_coverage_barrier(BidirectionalState *state, BidirDbState *db, PGconn *n3_conn,
 								const char *prov_connstr, const char *source_node_name,
 								const char *source_sub_name, const char *source_slot_name,
 								const char *subscriber_name, const char *dbname,
@@ -5754,11 +5800,11 @@ establish_peer_coverage_barrier(BidirectionalState *state, PGconn *n3_conn,
 	print_msg(VERBOSITY_NORMAL,
 			  _("Re-verifying replication-set and schema equivalence before "
 				"the coverage barrier...\n"));
-	check_replication_set_equivalence(source_conn, state->peers, state->num_peers);
+	check_replication_set_equivalence(source_conn, db->peers, db->num_peers);
 
-	for (i = 0; i < state->num_peers; i++)
+	for (i = 0; i < db->num_peers; i++)
 	{
-		PeerNodeInfo *peer = &state->peers[i];
+		PeerNodeInfo *peer = &db->peers[i];
 		PGconn	   *peer_conn;
 		char	   *source_slot_for_peer;
 		char	   *source_sub_for_peer;
@@ -5783,13 +5829,13 @@ establish_peer_coverage_barrier(BidirectionalState *state, PGconn *n3_conn,
 		 * creation LSN below.
 		 */
 		peer->slot_creation_lsn = pg_strdup("pending");
-		write_manifest(state, subscriber_name, dbname, base_prov_connstr);
+		write_manifest(state, subscriber_name, base_prov_connstr);
 
 		pg_free(peer->slot_creation_lsn);
 		peer->slot_creation_lsn = create_peer_slot(peer_conn, peer->slot_name,
 												   max_wait);
 		maybe_test_fail_after("peer_slot_created");
-		write_manifest(state, subscriber_name, dbname, base_prov_connstr);
+		write_manifest(state, subscriber_name, base_prov_connstr);
 		print_msg(VERBOSITY_DEBUG,
 				  _("Peer \"%s\" slot \"%s\" created at LSN %s\n"),
 				  peer->node_name, peer->slot_name, peer->slot_creation_lsn);
@@ -6182,17 +6228,17 @@ typedef struct ReverseSubTarget
  * returned array.
  */
 static ReverseSubTarget *
-build_reverse_sub_targets(BidirectionalState *state, const char *source_dsn,
+build_reverse_sub_targets(BidirDbState *db, const char *source_dsn,
 						  const char *source_node_name, const char *source_sub_name,
 						  int *num_targets_out)
 {
-	int			num_targets = state->num_peers + 1;
+	int			num_targets = db->num_peers + 1;
 	ReverseSubTarget *targets = pg_malloc(num_targets * sizeof(ReverseSubTarget));
 	int			i;
 
-	for (i = 0; i < state->num_peers; i++)
+	for (i = 0; i < db->num_peers; i++)
 	{
-		PeerNodeInfo *peer = &state->peers[i];
+		PeerNodeInfo *peer = &db->peers[i];
 
 		targets[i].node_name = peer->node_name;
 		targets[i].dsn = peer->dsn;
@@ -6201,11 +6247,11 @@ build_reverse_sub_targets(BidirectionalState *state, const char *source_dsn,
 		targets[i].reverse_sub_created = &peer->reverse_sub_created;
 	}
 
-	targets[state->num_peers].node_name = source_node_name;
-	targets[state->num_peers].dsn = source_dsn;
-	targets[state->num_peers].slot_name = state->source_slot_name;
-	targets[state->num_peers].sub_name = source_sub_name;
-	targets[state->num_peers].reverse_sub_created = &state->source_reverse_sub_created;
+	targets[db->num_peers].node_name = source_node_name;
+	targets[db->num_peers].dsn = source_dsn;
+	targets[db->num_peers].slot_name = db->source_slot_name;
+	targets[db->num_peers].sub_name = source_sub_name;
+	targets[db->num_peers].reverse_sub_created = &db->source_reverse_sub_created;
 
 	*num_targets_out = num_targets;
 	return targets;
@@ -6242,7 +6288,8 @@ sub_name_for(const char *local_node_name, const char *provider_node_name)
  * already-created reverse subscription as not-yet-created.
  */
 static void
-create_reverse_subscriptions(BidirectionalState *state, const char *subscriber_name,
+create_reverse_subscriptions(BidirectionalState *state, BidirDbState *db,
+							 const char *subscriber_name,
 							 const char *n3_dsn, const char *replication_sets,
 							 const char *source_dsn, const char *source_node_name,
 							 const char *dbname, const char *base_prov_connstr)
@@ -6253,7 +6300,7 @@ create_reverse_subscriptions(BidirectionalState *state, const char *subscriber_n
 	int			i;
 
 	printfPQExpBuffer(repsets, "{%s}", replication_sets);
-	targets = build_reverse_sub_targets(state, source_dsn, source_node_name, NULL, &num_targets);
+	targets = build_reverse_sub_targets(db, source_dsn, source_node_name, NULL, &num_targets);
 
 	for (i = 0; i < num_targets; i++)
 	{
@@ -6270,7 +6317,7 @@ create_reverse_subscriptions(BidirectionalState *state, const char *subscriber_n
 		 * subscription that was never created).
 		 */
 		*targets[i].reverse_sub_created = true;
-		write_manifest(state, subscriber_name, dbname, base_prov_connstr);
+		write_manifest(state, subscriber_name, base_prov_connstr);
 
 		conn = connectdb(targets[i].dsn);
 		create_subscription_on_conn(conn, reverse_sub_name, n3_dsn,
@@ -6293,7 +6340,7 @@ create_reverse_subscriptions(BidirectionalState *state, const char *subscriber_n
  * the source, matching the reverse subscriptions just created.
  */
 static void
-wait_for_reverse_subs_ready(BidirectionalState *state, PGconn *n3_conn,
+wait_for_reverse_subs_ready(BidirDbState *db, PGconn *n3_conn,
 							const char *source_dsn, const char *source_node_name,
 							const char *subscriber_name, int stall_timeout, int max_wait)
 {
@@ -6303,7 +6350,7 @@ wait_for_reverse_subs_ready(BidirectionalState *state, PGconn *n3_conn,
 	int			slot_count;
 	int			i;
 
-	targets = build_reverse_sub_targets(state, source_dsn, source_node_name, NULL, &num_targets);
+	targets = build_reverse_sub_targets(db, source_dsn, source_node_name, NULL, &num_targets);
 
 	for (i = 0; i < num_targets; i++)
 	{
@@ -6398,7 +6445,7 @@ verify_dataflow_to_n3(PGconn *n3_conn, const char *remote_node_name,
  * once and then stalled.
  */
 static void
-verify_bidirectional_dataflow(BidirectionalState *state, PGconn *n3_conn,
+verify_bidirectional_dataflow(BidirDbState *db, PGconn *n3_conn,
 							  const char *source_dsn, const char *source_node_name,
 							  const char *source_sub_name, const char *subscriber_name,
 							  int stall_timeout, int max_wait)
@@ -6408,7 +6455,7 @@ verify_bidirectional_dataflow(BidirectionalState *state, PGconn *n3_conn,
 	int			num_targets;
 	int			i;
 
-	targets = build_reverse_sub_targets(state, source_dsn, source_node_name,
+	targets = build_reverse_sub_targets(db, source_dsn, source_node_name,
 										source_sub_name, &num_targets);
 
 	print_msg(VERBOSITY_NORMAL,

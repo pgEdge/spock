@@ -60,7 +60,9 @@
 #   1  reverse subscription sub_n1_n3 is replicating on n1
 #   1  n3's post-join write reached the source via sub_n1_n3
 #   1  n3's post-join write reached the peer via sub_n2_n3
-#   1  manifest has version 2 and status complete after the join
+#   1  manifest has version 3 and status complete after the join
+#   1  manifest records the database under databases[]
+#   1  manifest records the database at stage verified
 #   9  --cleanup refuses a completed join: names the manifest, says how to remove a live
 #      node by hand, and leaves the manifest, directory and subscriptions untouched
 #   3  --force is not an option, and the rejected run touches nothing
@@ -100,12 +102,12 @@
 #   6  an unwritable sidecar location is rejected before the source slot is created
 #   1  destroy_cluster
 #  ---
-#  102  total
+#  104  total
 # =============================================================================
 
 use strict;
 use warnings;
-use Test::More tests => 142;
+use Test::More tests => 144;
 use File::Path qw(remove_tree);
 use POSIX ();
 use lib '.';
@@ -419,9 +421,13 @@ ok($manifest_content =~ /"source_restore_lsn":\s*"[0-9A-Fa-f]+\/[0-9A-Fa-f]+"/,
    'manifest: source_restore_lsn populated');
 ok($manifest_content =~ /"node_dsn":\s*"[^"]+"/,
    'manifest: node_dsn populated');
-ok($manifest_content =~ /"version":\s*2\b/ &&
+ok($manifest_content =~ /"version":\s*3\b/ &&
    $manifest_content =~ /"status":\s*"complete"/,
-   'manifest: version 2, status complete after the join');
+   'manifest: version 3, status complete after the join');
+ok($manifest_content =~ /"databases":\s*\[\s*\{\s*"dbname":\s*"\Q$dbname\E"/,
+   'manifest: the database is recorded under databases[]');
+ok($manifest_content =~ /"stage":\s*"verified"/,
+   'manifest: the database reached stage verified');
 
 # --cleanup trusts the manifest in the data directory, so it must refuse one
 # that belongs to another node (e.g. copied from a source joined by this tool).
