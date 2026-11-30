@@ -11,6 +11,7 @@
 #ifndef SPOCK_CREATE_SUBSCRIBER_H
 #define SPOCK_CREATE_SUBSCRIBER_H
 
+#include "access/xlogdefs.h"
 #include "libpq-fe.h"
 #include "pqexpbuffer.h"
 
@@ -40,6 +41,58 @@ typedef struct PeerNodeInfo
 	char	   *peer_marker_lsn;	/* this peer's marker once seen on the
 									 * source */
 } PeerNodeInfo;
+
+typedef struct RemoteInfo
+{
+	Oid			nodeid;
+	char	   *node_name;
+	char	   *sysid;
+	char	   *dbname;
+	char	   *replication_sets;
+	TimeLineID	timeline_id;	/* current TLI, for detecting a data_dir left
+								 * over from an already-promoted earlier
+								 * attempt (see check_data_dir()) */
+} RemoteInfo;
+
+/*
+ * Replication-set / table-membership / sequence state captured from the
+ * source's catalog before DROP EXTENSION spock removes it.  Utility-side
+ * memory only; never written to the manifest.
+ */
+typedef struct RepsetCapture
+{
+	char	   *set_name;
+	bool		replicate_insert;
+	bool		replicate_update;
+	bool		replicate_delete;
+	bool		replicate_truncate;
+} RepsetCapture;
+
+typedef struct RepsetTableCapture
+{
+	char	   *set_name;
+	char	   *qualified_table;	/* rts.set_reloid::regclass */
+	char	   *columns;		/* rts.set_att_list, NULL if all columns */
+	char	   *row_filter;		/* pg_get_expr(...), NULL if none */
+} RepsetTableCapture;
+
+typedef struct SequenceCapture
+{
+	char	   *set_name;
+	char	   *qualified_seq;
+	int64		last_value;
+	bool		is_called;
+} SequenceCapture;
+
+typedef struct CatalogCapture
+{
+	RepsetCapture *repsets;
+	int			num_repsets;
+	RepsetTableCapture *tables;
+	int			num_tables;
+	SequenceCapture *sequences;
+	int			num_sequences;
+} CatalogCapture;
 
 /*
  * How far the join of one database has got; recorded in the manifest so a
@@ -75,6 +128,11 @@ typedef struct BidirDbState
 											 * unrelated, legitimate
 											 * subscriptions */
 	BidirStage	stage;
+
+	/* Found by bidir_preflight() and used by the later phases. */
+	RemoteInfo *remote_info;
+	char	   *replication_sets;
+	CatalogCapture capture;		/* taken before the catalog strip */
 } BidirDbState;
 
 /* Join state that is shared by every database. */
@@ -166,6 +224,7 @@ extern void write_manifest(BidirectionalState *state, const char *subscriber_nam
 						   const char *source_dsn);
 extern bool read_manifest(const char *manifest_path, BidirectionalState *state,
 						  char **subscriber_name_out, char **source_dsn_out);
+extern const char *bidir_stage_name(BidirStage stage);
 extern void discard_inherited_manifest(const char *dir);
 extern void refuse_leftover_join_records(const char *manifest_path,
 										 const char *pending_path);
@@ -179,10 +238,12 @@ extern void check_mesh_edges(PGconn *conn, const char *this_node_name, char **al
 extern void check_node_superuser(PGconn *conn, const char *node_label);
 extern void check_peer_identity(PGconn *peer_conn, const char *expected_name);
 extern void check_node_ready_for_join(PGconn *conn, const char *node_label, int slots_needed, int senders_needed, int workers_needed, const char *subscriber_name, const char *reverse_sub_name, const char *peer_slot_name);
-extern void check_single_spock_database(PGconn *conn, const char *base_prov_connstr, const char *current_dbname);
 extern void check_no_native_subscriptions(PGconn *conn);
 extern void check_subscriber_dsn_unused(const char *sub_connstr);
+extern void check_spock_databases_listed(PGconn *conn,
+										 const char *base_prov_connstr,
+										 char **listed, int num_listed);
 extern void check_spock_version_at_least_6(PGconn *conn, const char *node_label);
-extern void wait_for_outbound_drain(PGconn *conn, const char *ignore_slot);
+extern void wait_for_outbound_drain(PGconn *conn, char **ignore_slots, int num_ignore);
 
 #endif							/* SPOCK_CREATE_SUBSCRIBER_H */

@@ -24,6 +24,13 @@ static const char *const bidir_stage_names[] = {
 	"reverse_done", "verified"
 };
 
+/* The name a stage goes by in the manifest and in messages. */
+const char *
+bidir_stage_name(BidirStage stage)
+{
+	return bidir_stage_names[stage];
+}
+
 /*
  * Append str to buf with JSON string escaping applied, without the
  * surrounding quotes (the caller supplies those).  Control characters
