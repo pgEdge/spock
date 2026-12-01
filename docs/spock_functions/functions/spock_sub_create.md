@@ -28,8 +28,9 @@ subscription to finish synchronizing and begin replicating.
 
 The subscription_name is used as the application_name for the replication
 connection, making it visible in pg_stat_replication. This can be useful for
-monitoring and for configuring synchronous_standby_names in synchronous
-replication scenarios.
+monitoring. Listing a subscription in synchronous_standby_names is not
+recommended; see the warning in
+[Subscription Management](../sub_mgmt.md).
 
 This function writes metadata into the Spock catalogs and initiates a
 replication connection to the provider.

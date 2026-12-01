@@ -171,8 +171,28 @@ Parameters:
 
 The `subscription_name` is used as `application_name` by the replication
 connection. This means that it's visible in the `pg_stat_replication`
-monitoring view. It can also be used in `synchronous_standby_names` when
-Spock is used as part of a synchronous replication setup.
+monitoring view.
+
+!!! warning
+
+    A subscription can be listed in `synchronous_standby_names`, but we do
+    not recommend it. To protect against losing data when a node fails,
+    use physical standbys, and write the rule so that a commit needs the
+    confirmation of a physical standby. A rule the subscriber can satisfy
+    alone, such as `FIRST 1 (subscriber, standby)`, does not give that.
+
+    When a commit needs the confirmation of the subscriber to satisfy
+    the rule, and `synchronous_commit` is `on` or higher:
+
+    - A commit on the provider returns once the subscriber has applied and
+      flushed it.
+    - It costs far more latency than a physical standby: the whole
+      transaction is decoded, sent and applied before the commit returns.
+    - Any problem on the subscriber, such as an apply error, a disabled
+      subscription or a reconnect, blocks the commits on the provider that
+      wait for it.
+    - A row that was confirmed can still be overwritten later by conflict
+      resolution.
 
 Use `spock.sub_wait_for_sync(subscription_name)` to wait for the
 subscription to asynchronously start replicating and complete any needed
