@@ -316,6 +316,17 @@ there. The on-disk snapshot above is therefore still needed on 18, and
 after a crash it is what seeds the spock entries in the statistics
 system again.
 
+The supervisor has to know whether the statistics system kept its
+entries, because adding the saved counts to counts that survived would
+double them. It keeps a marker entry of kind 31 with no database and
+object 0, which shares the fate of the other entries: present after a
+clean restart or a restart of the supervisor alone, gone after a crash.
+When the marker is missing and the previous run did not shut down
+cleanly, the saved counts are put back, added to whatever a walsender
+or a worker has counted since the start, and the marker is created.
+The scans, `spock.reset_channel_stats()` and the views leave the marker
+out.
+
 It does give:
 
 - no size limit on the channel counters, so `stats_hash_full` goes

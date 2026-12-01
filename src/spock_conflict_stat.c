@@ -24,14 +24,8 @@
 PG_FUNCTION_INFO_V1(spock_get_subscription_stats);
 
 #if PG_VERSION_NUM >= 180000
+#include "spock_channel_stat.h"
 #include "spock_conflict_stat.h"
-
-/*
- * Kind id of the conflict counters, registered to spock on the PostgreSQL
- * wiki page CustomCumulativeStats.  The per-table counters of
- * spock_channel_stat.c have 31.
- */
-#define SPOCK_PGSTAT_KIND_LRCONFLICTS	29
 
 /* Shared memory wrapper for spock subscription conflict stats */
 typedef struct Spock_Stat_Subscription
@@ -156,6 +150,7 @@ spock_stat_drop_subscription(Oid subid)
 {
 	pgstat_drop_transactional(SPOCK_PGSTAT_KIND_LRCONFLICTS,
 							  MyDatabaseId, subid);
+	spock_stat_channel_drop_subscription(subid);
 }
 
 /*
@@ -289,12 +284,13 @@ spock_stat_conflict_entries(void)
 }
 
 /* Put an entry back after a crash emptied the statistics system. */
-bool
+void
 spock_stat_conflict_seed(Oid dboid, Oid subid,
 						 const Spock_Stat_StatSubEntry *stats)
 {
-	return spock_pgstat_seed(SPOCK_PGSTAT_KIND_LRCONFLICTS, dboid, subid,
-							 stats, sizeof(Spock_Stat_StatSubEntry));
+	spock_pgstat_seed(SPOCK_PGSTAT_KIND_LRCONFLICTS, dboid, subid,
+					  stats, sizeof(Spock_Stat_StatSubEntry),
+					  SPOCK_CONFLICT_NUM_TYPES);
 }
 
 #endif							/* PG_VERSION_NUM >= 180000 */

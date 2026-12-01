@@ -15,12 +15,20 @@
  *                   record is a SpockMonitorEvent and its CRC, so a tail
  *                   torn by a crash is cut off when it is read
  *   events.log.old  the previous events.log, kept after a rotation
+ *   events.log.unusable  an events.log of another server or format
+ *                   version that was found and moved out of the way
  *   stats.dat       a snapshot of the counters, rewritten through a
  *                   temporary file when they changed
  *
  * spock.reset_events() leaves a marker in the ring that is written to
  * the log like an event.  The restore and spock.event_log() forget the
  * events of that database before it.
+ *
+ * Event ids are handed out in shared memory before the events are on
+ * disk.  So that a crash never leads to an id being used twice, the
+ * header of the log reserves a block of ids ahead of use, and the run
+ * after a crash starts behind the block; see spock_monitor_flush_events()
+ * and spock_monitor_restore().
  *
  * All files carry the system identifier, so a copy of the data directory
  * on another cluster is ignored.  A standby has the same identifier and
@@ -62,6 +70,7 @@
 #if PG_VERSION_NUM >= 180000
 #include "spock_channel_stat.h"
 #include "spock_conflict_stat.h"
+#include "spock_pgstat.h"
 #endif
 
 #include "spock_compat.h"
@@ -382,6 +391,25 @@ spock_monitor_flush(bool shutdown)
 	if (SpockMonitorShm == NULL)
 		return;
 
+	if (flush_context == NULL)
+		flush_context = AllocSetContextCreate(TopMemoryContext,
+											  "spock monitor flush",
+											  ALLOCSET_DEFAULT_SIZES);
+
+	/*
+	 * Before anything else of this run, put back into the statistics system
+	 * what a crash took out of it.  This comes before the workers are started
+	 * and does not depend on the copy being on or on a file being writable.
+	 */
+	if (!pgstat_reseeded)
+	{
+		pgstat_reseeded = true;
+		oldcxt = MemoryContextSwitchTo(flush_context);
+		spock_monitor_reseed_pgstat();
+		MemoryContextSwitchTo(oldcxt);
+		MemoryContextReset(flush_context);
+	}
+
 	now = GetCurrentTimestamp();
 	if (!copy)
 	{
@@ -394,38 +422,16 @@ spock_monitor_flush(bool shutdown)
 										 spock_monitor_flush_interval))
 		return;
 
-	if (flush_context == NULL)
-		flush_context = AllocSetContextCreate(TopMemoryContext,
-											  "spock monitor flush",
-											  ALLOCSET_DEFAULT_SIZES);
 	oldcxt = MemoryContextSwitchTo(flush_context);
 
 	/* A request made while we write is served by the next flush. */
 	SpockMonitorShm->flush_requested = false;
 
-	/*
-	 * Before anything else of this run, put back into the statistics system
-	 * what a crash took out of it.  It is tried once: a second attempt
-	 * could add the saved counts twice.
-	 */
-	if (!pgstat_reseeded)
-	{
-		pgstat_reseeded = true;
-		PG_TRY();
-		{
-			spock_monitor_reseed_pgstat();
-		}
-		PG_CATCH();
-		{
-			LWLockReleaseAll();
-			EmitErrorReport();
-			FlushErrorState();
-		}
-		PG_END_TRY();
-	}
-
 	PG_TRY();
 	{
+#if PG_VERSION_NUM >= 180000
+		spock_pgstat_release_dropped();
+#endif
 		spock_monitor_flush_events(shutdown, copy, now);
 
 		if (copy)
@@ -902,11 +908,11 @@ spock_monitor_flush_events(bool shutdown, bool copy, TimestampTz now)
 
 	/*
 	 * The header says whether the log was closed by a shutdown, which only
-	 * the shutdown flush sets, and which ids may have been handed out.  A
-	 * run that ends in a crash loses the ids it gave to events it had not
-	 * written yet, so a block of them is reserved here ahead of use, and the
-	 * next run starts after the block.  A request to flush comes when half
-	 * of it is used.
+	 * the shutdown flush sets, and which ids may have been handed out.  A run
+	 * that ends in a crash loses the ids it gave to events it had not written
+	 * yet, so a block of them is reserved here ahead of use, and the next run
+	 * starts after the block.  A request to flush comes when half of it is
+	 * used.
 	 */
 	id_reserved = shutdown ? next_event_id :
 		next_event_id + SPOCK_EVENT_ID_BLOCK;
@@ -1668,56 +1674,78 @@ spock_monitor_restore_stats(void)
 
 /*
  * Put the statistics system entries of the previous run back when a
- * crash emptied the statistics system.  Runs in the supervisor before
- * the first snapshot of this run.  After a clean shutdown the entries
- * were restored by PostgreSQL itself and are left alone.
+ * crash emptied the statistics system.  Runs in the supervisor, once per
+ * run of the server.
+ *
+ * Whether the statistics system kept its entries is told by the marker
+ * entry, which is created here and shares their fate.  When it is there,
+ * nothing is done: that is a clean restart, or a restart of the
+ * supervisor alone.  When it is missing after a run that did not shut
+ * down cleanly, the saved counts are added: an entry gets them as it is
+ * created, and one that a walsender or a worker was quicker to create has
+ * them added to its few new counts.  The file is only used when the
+ * restore read it at this start, since one left by an earlier run with
+ * the copy on would be out of date.
  */
 static void
 spock_monitor_reseed_pgstat(void)
 {
 #if PG_VERSION_NUM >= 180000
-	char	   *image;
-	Size		len;
-	SpockStatsFileHeader *hdr;
-	char	   *p;
-	int			seeded = 0;
-	uint32		i;
-
-	image = spock_monitor_read_stats(&len);
-	if (image == NULL)
-		return;
-
-	hdr = (SpockStatsFileHeader *) image;
-	p = image + sizeof(SpockStatsFileHeader) +
-		hdr->nsubscriptions * sizeof(SpockStatsSubRecord) +
-		hdr->nchannels * sizeof(SpockStatsChannelRecord);
-
-	for (i = 0; i < hdr->nchannel_stats; i++)
+	PG_TRY();
 	{
-		SpockStatsChannelStatRecord *rec = (SpockStatsChannelStatRecord *) p;
+		if (!spock_pgstat_marker_exists())
+		{
+			char	   *image = NULL;
+			Size		len;
 
-		if (spock_stat_channel_seed(rec->dboid, rec->subid, rec->relid,
-									&rec->stats))
-			seeded++;
-		p += sizeof(SpockStatsChannelStatRecord);
+			if (SpockMonitorShm->restore_loaded &&
+				SpockMonitorShm->restored &&
+				!SpockMonitorShm->prior_shutdown_clean)
+				image = spock_monitor_read_stats(&len);
+
+			if (image != NULL)
+			{
+				SpockStatsFileHeader *hdr = (SpockStatsFileHeader *) image;
+				char	   *p;
+				uint32		i;
+
+				p = image + sizeof(SpockStatsFileHeader) +
+					hdr->nsubscriptions * sizeof(SpockStatsSubRecord) +
+					hdr->nchannels * sizeof(SpockStatsChannelRecord);
+
+				for (i = 0; i < hdr->nchannel_stats; i++)
+				{
+					SpockStatsChannelStatRecord *rec = (SpockStatsChannelStatRecord *) p;
+
+					spock_stat_channel_seed(rec->dboid, rec->subid, rec->relid,
+											&rec->stats);
+					p += sizeof(SpockStatsChannelStatRecord);
+				}
+				for (i = 0; i < hdr->nconflict_stats; i++)
+				{
+					SpockStatsConflictStatRecord *rec = (SpockStatsConflictStatRecord *) p;
+
+					spock_stat_conflict_seed(rec->dboid, rec->subid, &rec->stats);
+					p += sizeof(SpockStatsConflictStatRecord);
+				}
+
+				if (hdr->nchannel_stats + hdr->nconflict_stats > 0)
+					ereport(LOG,
+							(errmsg("spock monitor: put back %u statistics entries that the crash of the previous run had removed",
+									hdr->nchannel_stats + hdr->nconflict_stats)));
+				pfree(image);
+			}
+
+			spock_pgstat_marker_create();
+		}
 	}
-	for (i = 0; i < hdr->nconflict_stats; i++)
+	PG_CATCH();
 	{
-		SpockStatsConflictStatRecord *rec = (SpockStatsConflictStatRecord *) p;
-
-		if (spock_stat_conflict_seed(rec->dboid, rec->subid, &rec->stats))
-			seeded++;
-		p += sizeof(SpockStatsConflictStatRecord);
+		LWLockReleaseAll();
+		EmitErrorReport();
+		FlushErrorState();
 	}
-
-	elog(DEBUG1, "spock monitor: reseed read %u channel and %u conflict entries, created %d",
-		 hdr->nchannel_stats, hdr->nconflict_stats, seeded);
-	if (seeded > 0)
-		ereport(LOG,
-				(errmsg("spock monitor: put back %d statistics entries the previous run had not kept",
-						seeded)));
-
-	pfree(image);
+	PG_END_TRY();
 #endif
 }
 
@@ -1919,9 +1947,9 @@ spock_monitor_restore(void)
 		/*
 		 * Ids continue after the highest one handed out.  A run that shut
 		 * down cleanly wrote its next id.  One that did not had reserved a
-		 * block of ids on disk before it used them, and this run starts
-		 * after the block.  Without a whole header neither is known, and a
-		 * block is left out after the highest id found.
+		 * block of ids on disk before it used them, and this run starts after
+		 * the block.  Without a whole header neither is known, and a block is
+		 * left out after the highest id found.
 		 */
 		if (clean)
 			next_event_id = hdr.next_event_id;
@@ -1939,8 +1967,8 @@ spock_monitor_restore(void)
 	SpockMonitorShm->flushed_seq = SpockMonitorShm->ring_seq;
 
 	/*
-	 * When the log could not be read the ids are not known, and the header
-	 * is left as it is: the first flush moves the ids up from what it finds
+	 * When the log could not be read the ids are not known, and the header is
+	 * left as it is: the first flush moves the ids up from what it finds
 	 * there, see spock_monitor_lift_ids().
 	 */
 	if (ids_known && (load || have_log))
@@ -2125,11 +2153,11 @@ spock_get_event_log(PG_FUNCTION_ARGS)
 		PG_RETURN_VOID();
 
 	/*
-	 * Both files are opened once and read twice through the same
-	 * descriptors, so that a rotation by the supervisor in between changes
-	 * neither the records seen nor their positions.  The current log is
-	 * opened first: if it is rotated before the other open, that open gets
-	 * the same file, whose records are dropped by their ids the second time.
+	 * Both files are opened once and read twice through the same descriptors,
+	 * so that a rotation by the supervisor in between changes neither the
+	 * records seen nor their positions.  The current log is opened first: if
+	 * it is rotated before the other open, that open gets the same file,
+	 * whose records are dropped by their ids the second time.
 	 */
 	PG_TRY();
 	{

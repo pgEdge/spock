@@ -44,7 +44,7 @@ extern Spock_Stat_StatSubEntry *spock_stat_fetch_stat_subscription(Oid subid);
 extern void spock_stat_reset_subscription_conflicts(Oid subid);
 extern void spock_stat_conflict_foreach(SpockPgstatCallback cb, void *arg);
 extern long spock_stat_conflict_entries(void);
-extern bool spock_stat_conflict_seed(Oid dboid, Oid subid,
+extern void spock_stat_conflict_seed(Oid dboid, Oid subid,
 									 const Spock_Stat_StatSubEntry *stats);
 
 #endif							/* PG_VERSION_NUM >= 180000 */

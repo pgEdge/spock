@@ -49,7 +49,8 @@ extern void spock_stat_channel_discard(void);
 extern void spock_stat_channel_foreach(SpockPgstatCallback cb, void *arg);
 extern long spock_stat_channel_entries(Oid dboid);
 extern void spock_stat_channel_drop_all(void);
-extern bool spock_stat_channel_seed(Oid dboid, Oid subid, Oid relid,
+extern void spock_stat_channel_drop_subscription(Oid subid);
+extern void spock_stat_channel_seed(Oid dboid, Oid subid, Oid relid,
 									const Spock_Stat_ChannelEntry *stats);
 
 #endif							/* PG_VERSION_NUM >= 180000 */

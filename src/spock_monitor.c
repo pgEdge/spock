@@ -1380,8 +1380,8 @@ spock_reset_events(PG_FUNCTION_ARGS)
 	/*
 	 * The event log on disk still has the dropped events.  A marker in the
 	 * ring, written to the log in order with the events, tells the restore
-	 * and spock.event_log() to forget those before it.  It is left also
-	 * with the copy turned off, for the case that it is turned on later.
+	 * and spock.event_log() to forget those before it.  It is left also with
+	 * the copy turned off, for the case that it is turned on later.
 	 */
 	memset(&marker, 0, sizeof(marker));
 	marker.event_time = GetCurrentTimestamp();
@@ -1986,6 +1986,11 @@ spock_monitor_summary_workers(Datum *values, bool *nulls)
 	int			i;
 	int			slots_used = 0;
 
+#if PG_VERSION_NUM >= 180000
+	/* A scan of the statistics hash, so not under the lock. */
+	long		channel_entries = spock_stat_channel_entries(InvalidOid);
+#endif
+
 	LWLockAcquire(SpockCtx->lock, LW_SHARED);
 	for (i = 0; i < SpockCtx->total_workers; i++)
 	{
@@ -2003,8 +2008,7 @@ spock_monitor_summary_workers(Datum *values, bool *nulls)
 #if PG_VERSION_NUM >= 180000
 	/* The statistics system has no limit on the channel counters. */
 	nulls[MS_CHANNEL_STATS_CAPACITY] = true;
-	values[MS_CHANNEL_STATS_USED] =
-		Int64GetDatum(spock_stat_channel_entries(InvalidOid));
+	values[MS_CHANNEL_STATS_USED] = Int64GetDatum(channel_entries);
 	values[MS_CHANNEL_STATS_FULL] = BoolGetDatum(false);
 #else
 	values[MS_CHANNEL_STATS_CAPACITY] = Int32GetDatum(spock_stats_max_entries);

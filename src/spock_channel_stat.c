@@ -35,13 +35,6 @@
 
 #include "spock_channel_stat.h"
 
-/*
- * Kind id of the channel counters.  Spock's ids are registered on the
- * PostgreSQL wiki page CustomCumulativeStats: 29 for the conflict counters
- * of spock_conflict_stat.c, 31 for these.
- */
-#define SPOCK_PGSTAT_KIND_CHANNEL	31
-
 /* Shared memory wrapper of one entry. */
 typedef struct Spock_Stat_Channel
 {
@@ -152,13 +145,7 @@ spock_stat_channel_flush(void)
 	{
 		PgStat_EntryRef *ref;
 		Spock_Stat_Channel *shent;
-		bool		any = false;
 		int			i;
-
-		for (i = 0; i < SPOCK_STATS_NUM_COUNTERS; i++)
-			any |= pending->counter[i] != 0;
-		if (!any)
-			continue;
 
 		ref = pgstat_get_entry_ref(SPOCK_PGSTAT_KIND_CHANNEL, MyDatabaseId,
 								   SPOCK_CHANNEL_OBJID(pending->key.subid,
@@ -171,7 +158,13 @@ spock_stat_channel_flush(void)
 			shent->stats.counter[i] += pending->counter[i];
 		pgstat_unlock_entry(ref);
 
-		memset(pending->counter, 0, sizeof(pending->counter));
+		/*
+		 * Removed, so that the next commit walks the tables of its own
+		 * transaction and not every table this process has counted for.
+		 * dynahash allows removing the entry a scan just returned.
+		 */
+		(void) hash_search(SpockChannelPendingHash, &pending->key,
+						   HASH_REMOVE, NULL);
 	}
 
 	spock_channel_pending_dirty = false;
@@ -191,7 +184,8 @@ spock_stat_channel_discard(void)
 
 	hash_seq_init(&seq, SpockChannelPendingHash);
 	while ((pending = hash_seq_search(&seq)) != NULL)
-		memset(pending->counter, 0, sizeof(pending->counter));
+		(void) hash_search(SpockChannelPendingHash, &pending->key,
+						   HASH_REMOVE, NULL);
 
 	spock_channel_pending_dirty = false;
 }
@@ -214,13 +208,63 @@ spock_stat_channel_drop_all(void)
 	spock_pgstat_drop_all(SPOCK_PGSTAT_KIND_CHANNEL);
 }
 
-bool
+/*
+ * Drop the entries of a subscription of the current database, when the
+ * transaction that drops the subscription commits.
+ */
+typedef struct SpockChannelSubKeys
+{
+	Oid			subid;
+	uint64	   *objids;
+	int			count;
+	int			room;
+} SpockChannelSubKeys;
+
+/*
+ * Runs under a partition lock of the statistics hash, where an allocation
+ * must not fail: the array is sized beforehand, and an entry created
+ * meanwhile that does not fit is left behind.
+ */
+static void
+spock_stat_channel_sub_keys_cb(const PgStat_HashKey *key, const void *data,
+							   void *arg)
+{
+	SpockChannelSubKeys *keys = arg;
+
+	if (key->dboid == MyDatabaseId &&
+		SPOCK_CHANNEL_SUBID(key->objid) == keys->subid &&
+		keys->count < keys->room)
+		keys->objids[keys->count++] = key->objid;
+}
+
+void
+spock_stat_channel_drop_subscription(Oid subid)
+{
+	SpockChannelSubKeys keys;
+	int			i;
+
+	keys.subid = subid;
+	keys.count = 0;
+	keys.room = spock_pgstat_count(SPOCK_PGSTAT_KIND_CHANNEL, MyDatabaseId) + 64;
+	keys.objids = palloc(keys.room * sizeof(uint64));
+
+	spock_pgstat_foreach(SPOCK_PGSTAT_KIND_CHANNEL,
+						 spock_stat_channel_sub_keys_cb, &keys);
+	for (i = 0; i < keys.count; i++)
+		pgstat_drop_transactional(SPOCK_PGSTAT_KIND_CHANNEL, MyDatabaseId,
+								  keys.objids[i]);
+
+	pfree(keys.objids);
+}
+
+void
 spock_stat_channel_seed(Oid dboid, Oid subid, Oid relid,
 						const Spock_Stat_ChannelEntry *stats)
 {
-	return spock_pgstat_seed(SPOCK_PGSTAT_KIND_CHANNEL, dboid,
-							 SPOCK_CHANNEL_OBJID(subid, relid),
-							 stats, sizeof(Spock_Stat_ChannelEntry));
+	spock_pgstat_seed(SPOCK_PGSTAT_KIND_CHANNEL, dboid,
+					  SPOCK_CHANNEL_OBJID(subid, relid),
+					  stats, sizeof(Spock_Stat_ChannelEntry),
+					  SPOCK_STATS_NUM_COUNTERS);
 }
 
 #endif							/* PG_VERSION_NUM >= 180000 */

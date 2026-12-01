@@ -95,6 +95,9 @@ my $xacts_before  = scalar_query(2, "SELECT xacts_applied FROM $stats");
 my $ins_before    = scalar_query(2, "SELECT n_tup_ins FROM $sub_rows");
 ok($events_before > 0, "n2 has $events_before events to keep");
 ok($ins_before >= 20, "n2 counted $ins_before inserted rows");
+is_true(1, "SELECT n_tup_ins >= 20 FROM spock.channel_table_stats " .
+           "WHERE table_name = 'public.persist_dml' AND subid = 0",
+        'n1 counted the rows it sent');
 
 is_true(2, "SELECT spock.monitor_flush()", 'the files are written before the crash');
 is_true(2, "SELECT last_flush_time IS NOT NULL FROM spock.node_status",
@@ -119,8 +122,11 @@ is_true(2, "SELECT worker_starts > $starts_before FROM $stats",
         'worker_starts continues from its value before the crash');
 is_true(2, "SELECT xacts_applied >= $xacts_before FROM $stats",
         'xacts_applied was kept');
-is_true(2, "SELECT n_tup_ins >= $ins_before FROM $sub_rows",
-        'the channel counters were kept');
+# n1 sends nothing meanwhile and the bounce above committed after the rows,
+# so nothing is applied a second time: the count is the one saved, neither
+# lost nor added twice.
+is(scalar_query(2, "SELECT n_tup_ins FROM $sub_rows"), $ins_before,
+   'the channel counters were kept');
 
 # A second crash right away, before anything is asked to be written, does
 # not hand out the ids of the run in between again.
@@ -130,6 +136,8 @@ ok(replicating(2, 'sub_n2_n1'), 'n2 replicates again after a second crash');
 is_true(2, "SELECT min(event_id) > $max_id_run FROM spock.events " .
            "WHERE event_time > (SELECT spock_started_at FROM spock.node_status)",
         'no event id of the crashed run is used again');
+is(scalar_query(2, "SELECT n_tup_ins FROM $sub_rows"), $ins_before,
+   'the channel counters are not added twice by a second crash');
 is_true(2, "SELECT NOT prior_shutdown_clean AND events_restored >= $events_before " .
            "FROM spock.node_status",
         'node_status reports the crash and the restored events');
@@ -155,6 +163,8 @@ is_true(2, "SELECT count(*) = 3 FROM spock.event_log($max_id_before, 3)",
         'event_log() honours since_id and max_rows');
 is_true(2, "SELECT worker_starts > $starts_before FROM $stats",
         'the counters survived the clean restart too');
+is(scalar_query(2, "SELECT n_tup_ins FROM $sub_rows"), $ins_before,
+   'the channel counters are the same after the clean restart');
 
 # =============================================================================
 # A reset holds across a crash
@@ -256,6 +266,25 @@ is_true(2, "SELECT count(*) >= $events_whole FROM spock.event_log(0, 100000) " .
 is_true(2, "SELECT spock.monitor_flush()", 'the log is written to again');
 is_true(2, "SELECT max(event_id) > $max_whole FROM spock.event_log(0, 100000)",
         'events recorded after the tear are readable');
+
+# =============================================================================
+# The channel counters go with a reset and with their subscription
+# =============================================================================
+psql_or_bail(2, "SELECT spock.reset_channel_stats()");
+is(scalar_query(2, "SELECT count(*) FROM spock.channel_table_stats"), '0',
+   'reset_channel_stats() empties the channel counters');
+psql_or_bail(1, "INSERT INTO public.persist_dml SELECT g, 'row ' || g FROM generate_series(21, 30) AS g");
+ok(poll_query_until(2, "SELECT count(*) = 30 FROM public.persist_dml", 't', 60),
+   'more rows reached n2');
+is(scalar_query(2, "SELECT n_tup_ins FROM $sub_rows"), '10',
+   'the counters start again after the reset');
+if (scalar_query(2, "SELECT current_setting('server_version_num')::int >= 180000") eq 't')
+{
+    psql_or_bail(2, "SELECT spock.sub_drop('sub_n2_n1')");
+    is(scalar_query(2, "SELECT count(*) FROM spock.channel_table_stats WHERE subid <> 0 " .
+                       "AND subid NOT IN (SELECT sub_id FROM spock.subscription)"),
+       '0', 'the channel counters of a dropped subscription are gone');
+}
 
 destroy_cluster('Destroy test cluster');
 done_testing();

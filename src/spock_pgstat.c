@@ -26,6 +26,17 @@
 #include "spock_pgstat.h"
 
 /*
+ * The marker entry: kind SPOCK_PGSTAT_KIND_MARKER, no database, object 0.
+ * It is created once the counts of the on-disk copy were put back, and it
+ * lives and dies with the other entries of the statistics system: there
+ * after a clean restart, gone after a crash.  That is how the supervisor
+ * tells whether the statistics system kept its counts.  The scans and the
+ * drops below leave it out.
+ */
+#define SPOCK_PGSTAT_IS_MARKER(key) \
+	((key).kind == SPOCK_PGSTAT_KIND_MARKER && !OidIsValid((key).dboid))
+
+/*
  * Call cb for every entry of a kind, with a copy of its data taken under
  * the entry lock.  A partition of the shared hash stays locked for the
  * scan, so cb only collects what it is given, into memory it has already.
@@ -43,7 +54,8 @@ spock_pgstat_foreach(PgStat_Kind kind, SpockPgstatCallback cb, void *arg)
 	{
 		PgStatShared_Common *header;
 
-		if (p->key.kind != kind || p->dropped)
+		if (p->key.kind != kind || p->dropped ||
+			SPOCK_PGSTAT_IS_MARKER(p->key))
 			continue;
 
 		header = dsa_get_address(pgStatLocal.dsa, p->body);
@@ -60,14 +72,6 @@ spock_pgstat_foreach(PgStat_Kind kind, SpockPgstatCallback cb, void *arg)
 }
 
 /* The number of entries of a kind, in one database or in all for InvalidOid. */
-static void
-spock_pgstat_count_cb(const PgStat_HashKey *key, const void *data, void *arg)
-{
-	long	   *count = arg;
-
-	(*count)++;
-}
-
 long
 spock_pgstat_count(PgStat_Kind kind, Oid dboid)
 {
@@ -75,16 +79,13 @@ spock_pgstat_count(PgStat_Kind kind, Oid dboid)
 	PgStatShared_HashEntry *p;
 	long		count = 0;
 
-	if (!OidIsValid(dboid))
-	{
-		spock_pgstat_foreach(kind, spock_pgstat_count_cb, &count);
-		return count;
-	}
-
 	dshash_seq_init(&hstat, pgStatLocal.shared_hash, false);
 	while ((p = dshash_seq_next(&hstat)) != NULL)
 	{
-		if (p->key.kind == kind && p->key.dboid == dboid && !p->dropped)
+		if (p->key.kind != kind || p->dropped ||
+			SPOCK_PGSTAT_IS_MARKER(p->key))
+			continue;
+		if (!OidIsValid(dboid) || p->key.dboid == dboid)
 			count++;
 	}
 	dshash_seq_term(&hstat);
@@ -93,88 +94,94 @@ spock_pgstat_count(PgStat_Kind kind, Oid dboid)
 }
 
 /*
- * Create the entry of a kind with the given data, unless it exists.  Used
- * to put back what the on-disk copy has after a crash, when the
- * statistics system starts empty; after a clean restart it restored its
- * own file and the entry is left alone.  Returns whether it was created.
+ * Put the counts the on-disk copy has for an entry back after a crash,
+ * when the statistics system starts empty.  The entry is created with
+ * them, or, when a process has counted into it already in this run, its
+ * first ncounters counters are added to.  Called only when the marker is
+ * missing, so never on top of counts the statistics system kept.
  */
-bool
+void
 spock_pgstat_seed(PgStat_Kind kind, Oid dboid, uint64 objid,
-				  const void *data, Size len)
+				  const void *data, Size len, int ncounters)
 {
 	PgStat_EntryRef *ref;
 	bool		created = false;
 
 	Assert(len == pgstat_get_kind_info(kind)->shared_data_len);
+	Assert((Size) ncounters * sizeof(PgStat_Counter) <= len);
 
 	ref = pgstat_get_entry_ref(kind, dboid, objid, true, &created);
-	if (ref == NULL || !created)
-		return false;
+	if (ref == NULL)
+		return;
 
 	(void) pgstat_lock_entry(ref, false);
-	/* nosemgrep */
-	memcpy(pgstat_get_entry_data(kind, ref->shared_stats), data, len);
-	pgstat_unlock_entry(ref);
+	if (created)
+	{
+		/* nosemgrep */
+		memcpy(pgstat_get_entry_data(kind, ref->shared_stats), data, len);
+	}
+	else
+	{
+		PgStat_Counter *dst = pgstat_get_entry_data(kind, ref->shared_stats);
+		const PgStat_Counter *src = data;
+		int			i;
 
-	return true;
+		for (i = 0; i < ncounters; i++)
+			dst[i] += src[i];
+	}
+	pgstat_unlock_entry(ref);
 }
 
-/* Drop every entry of a kind, in all databases. */
-typedef struct SpockPgstatKeys
+/* Is the marker entry there? */
+bool
+spock_pgstat_marker_exists(void)
 {
-	PgStat_HashKey *keys;
-	int			count;
-	int			room;
-} SpockPgstatKeys;
+	PgStat_EntryRef *ref;
 
-/*
- * Runs under a partition lock of the statistics hash, where an allocation
- * must not fail: the array is sized beforehand, and a key that does not
- * fit is left for the next call.
- */
-static void
-spock_pgstat_collect_cb(const PgStat_HashKey *key, const void *data, void *arg)
-{
-	SpockPgstatKeys *keys = arg;
-
-	if (keys->count < keys->room)
-		keys->keys[keys->count++] = *key;
+	ref = pgstat_get_entry_ref(SPOCK_PGSTAT_KIND_MARKER, InvalidOid, 0,
+							   false, NULL);
+	return ref != NULL && !ref->shared_entry->dropped;
 }
 
 void
+spock_pgstat_marker_create(void)
+{
+	(void) pgstat_get_entry_ref(SPOCK_PGSTAT_KIND_MARKER, InvalidOid, 0,
+								true, NULL);
+}
+
+/*
+ * Let go of the references this process holds to entries that were
+ * dropped.  The statistics system does this in a process that looks an
+ * entry up; one that only scans, as the supervisor does, would keep a
+ * dropped entry's memory until it exits.
+ */
+void
+spock_pgstat_release_dropped(void)
+{
+	(void) pgstat_get_entry_ref(SPOCK_PGSTAT_KIND_MARKER, InvalidOid, 0,
+								false, NULL);
+}
+
+static bool
+spock_pgstat_drop_match(PgStatShared_HashEntry *entry, Datum arg)
+{
+	PgStat_Kind kind = (PgStat_Kind) DatumGetInt32(arg);
+
+	return entry->key.kind == kind && !SPOCK_PGSTAT_IS_MARKER(entry->key);
+}
+
+/*
+ * Drop every entry of a kind, in all databases.  One scan with the hash
+ * locked exclusively, so an entry another session drops at the same time
+ * is seen as dropped and skipped; entries other backends still reference
+ * go once they let go.
+ */
+void
 spock_pgstat_drop_all(PgStat_Kind kind)
 {
-	SpockPgstatKeys keys;
-	int			not_freed = 0;
-	int			i;
-
-	keys.room = spock_pgstat_count(kind, InvalidOid) + 64;
-	keys.count = 0;
-	keys.keys = palloc(keys.room * sizeof(PgStat_HashKey));
-
-	/* Collect first: dropping while scanning would modify the hash. */
-	spock_pgstat_foreach(kind, spock_pgstat_collect_cb, &keys);
-
-	for (i = 0; i < keys.count; i++)
-	{
-		bool		freed;
-
-#if PG_VERSION_NUM >= 190000
-		/* An entry dropped by someone else meanwhile is not an error. */
-		freed = pgstat_drop_entry(kind, keys.keys[i].dboid, keys.keys[i].objid,
-								  true);
-#else
-		freed = pgstat_drop_entry(kind, keys.keys[i].dboid, keys.keys[i].objid);
-#endif
-		if (!freed)
-			not_freed++;
-	}
-
-	/* Entries other backends still reference go once they let go. */
-	if (not_freed > 0)
-		pgstat_request_entry_refs_gc();
-
-	pfree(keys.keys);
+	pgstat_drop_matching_entries(spock_pgstat_drop_match,
+								 Int32GetDatum((int32) kind));
 }
 
 #endif							/* PG_VERSION_NUM >= 180000 */
