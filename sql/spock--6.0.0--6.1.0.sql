@@ -116,3 +116,14 @@ SET lc_monetary = 'C'
 LANGUAGE c AS 'MODULE_PATHNAME', 'spock_toast_divergence_verify';
 REVOKE ALL ON FUNCTION spock.toast_divergence_verify(integer) FROM PUBLIC;
 
+-- Runs the read of a table that another node's verify() sends here, as the
+-- table's owner, so code the owner defined (casts, operators, row level
+-- security) does not run as the connecting role.  The query runs under the
+-- same pinned search_path as the caller's own SQL.
+CREATE FUNCTION spock.toast_read_as_owner(rel regclass, query text,
+    param jsonb, nstamp integer)
+RETURNS SETOF record VOLATILE STRICT
+SET search_path = pg_catalog, pg_temp
+LANGUAGE c AS 'MODULE_PATHNAME', 'spock_toast_read_as_owner';
+REVOKE ALL ON FUNCTION spock.toast_read_as_owner(regclass, text, jsonb, integer) FROM PUBLIC;
+

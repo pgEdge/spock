@@ -29,6 +29,10 @@
 * `spock.toast_divergence_clear(relation regclass, pkey jsonb)`: remove one
   entry after an out-of-band repair.
 * `spock.toast_stamp(value "any")`: the version stamp of a column value.
+* `spock.toast_read_as_owner(rel, query, param, nstamp)`: called by other
+  nodes' `spock.toast_divergence_verify()` over the subscription
+  connection, to read a table as its owner. Only members of the table
+  owner's role may call it, and `EXECUTE` is revoked from `PUBLIC`.
 * `spock.toast_suspect` table and `spock.toast_divergence` view. Local to
   each node, never replicated.
 
@@ -44,6 +48,10 @@
   beta 2 or 6.0.0 binaries before it runs 6.1.0: there is no update path
   from the beta 1 catalog, and the manager would label it 6.1.0 at
   startup.
+* During a rolling upgrade, `spock.toast_divergence_verify()` cannot check
+  an entry whose winning node still runs an older release, which has no
+  `spock.toast_read_as_owner()`. Such entries keep their state with
+  `last_error` set; run it again once that node is upgraded.
 
 ## Spock 6.0.0-beta.2
 

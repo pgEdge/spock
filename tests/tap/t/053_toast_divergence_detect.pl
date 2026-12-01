@@ -37,6 +37,7 @@ use SpockTest qw(
 #   ae a key of a type the winner's search_path does not reach is checked
 #   bc functions and operators another role planted in public are not
 #      called
+#   bh verify() reads each table as its owner, here and on the winner
 #   af verify() stops while the winner does not answer
 #   bd a row is recorded although replicated DDL left the apply worker a
 #      search_path that reaches a planted now()
@@ -494,6 +495,67 @@ SKIP: {
     }
     psql_or_bail(1, "DELETE FROM spock.toast_suspect");
 }
+
+# (bh) verify() reads each table as its owner, here and on the winner: it
+#      casts the suspect columns to text, and a type's owner can define that
+#      cast.  big is of a composite type with a cast to text that fails when
+#      run as anyone but td_vowner by verify() (td.vcheck set in its
+#      session here) or by its connection to the winner.  A role outside
+#      td_vowner's cannot use spock.toast_read_as_owner() to read the table
+#      as td_vowner.
+for my $n (1, 2) {
+    psql_or_bail($n, "SET spock.enable_ddl_replication = off; "
+                   . "CREATE ROLE td_vowner; "
+                   . "CREATE TYPE public.td_vbox AS (v text); "
+                   . "CREATE FUNCTION public.td_vbox_text(public.td_vbox) RETURNS text LANGUAGE plpgsql AS "
+                   . "\$f\$BEGIN IF (current_setting('td.vcheck', true) = 'on' "
+                   . "OR current_setting('application_name') LIKE '%toastdiv') "
+                   . "AND current_user <> 'td_vowner' THEN "
+                   . "RAISE EXCEPTION 'td_vbox cast run as %', current_user; END IF; "
+                   . "RETURN textin(record_out(\$1)); END\$f\$; "
+                   . "CREATE CAST (public.td_vbox AS text) WITH FUNCTION public.td_vbox_text(public.td_vbox); "
+                   . "ALTER TYPE public.td_vbox OWNER TO td_vowner; "
+                   . "ALTER FUNCTION public.td_vbox_text(public.td_vbox) OWNER TO td_vowner");
+}
+psql_or_bail(1, "CREATE TABLE public.td_vboxed (id int PRIMARY KEY, small text, big public.td_vbox); "
+              . "ALTER TABLE public.td_vboxed ALTER COLUMN big SET STORAGE EXTERNAL");
+is(wait_for_value(2, "SELECT count(*) FROM pg_class WHERE oid = to_regclass('public.td_vboxed')", '1'),
+   '1', '(bh) td_vboxed replicated to n2');
+for my $n (1, 2) {
+    psql_or_bail($n, "SET spock.enable_ddl_replication = off; "
+                   . "ALTER TABLE public.td_vboxed OWNER TO td_vowner");
+}
+psql_or_bail(1, "INSERT INTO public.td_vboxed VALUES (1, 's', ROW($BIG_Z))");
+ok(sync_nodes(1, 2), '(bh) row on n2');
+race('(bh)',
+     "UPDATE public.td_vboxed SET big = ROW($BIG_X) WHERE id = 1",
+     "UPDATE public.td_vboxed SET small = 'bh' WHERE id = 1");
+is(suspects(1, "relid = 'public.td_vboxed'::regclass"), '1', '(bh) suspect on n1');
+my $bh_res = scalar_query(1, "SET td.vcheck = 'on'; "
+                           . "SELECT (r).confirmed || '/' || (r).failed FROM spock.toast_divergence_verify() r");
+$bh_res =~ s/^SET//;
+is($bh_res, '1/0', '(bh) verify() confirmed it, the cast running as td_vowner on both nodes')
+    or diag('(bh) last_error: ' . scalar_query(1, "SELECT last_error FROM spock.toast_suspect "
+                                                 . "WHERE relid = 'public.td_vboxed'::regclass"));
+psql_or_bail(2, "SET spock.enable_ddl_replication = off; "
+              . "CREATE ROLE td_vnobody; GRANT USAGE ON SCHEMA spock TO td_vnobody; "
+              . "GRANT EXECUTE ON FUNCTION spock.toast_read_as_owner(regclass, text, jsonb, integer) TO td_vnobody");
+my $cfg_bh = get_test_config();
+my $bh_perm = `$cfg_bh->{pg_bin}/psql -X -p $cfg_bh->{node_ports}->[1] -d $cfg_bh->{db_name} -c "SET ROLE td_vnobody; SELECT * FROM spock.toast_read_as_owner('public.td_vboxed', 'SELECT 1', '{}', 0) AS q(x integer)" 2>&1`;
+like($bh_perm, qr/permission denied to read table "td_vboxed" as its owner/,
+     '(bh) a role outside the owner\'s cannot read as the owner');
+for my $n (1, 2) {
+    psql_or_bail($n, "SET spock.enable_ddl_replication = off; DROP TABLE public.td_vboxed CASCADE; "
+                   . "DROP CAST (public.td_vbox AS text); "
+                   . "DROP FUNCTION public.td_vbox_text(public.td_vbox); DROP TYPE public.td_vbox");
+}
+psql_or_bail(2, "SET spock.enable_ddl_replication = off; "
+              . "REVOKE ALL ON FUNCTION spock.toast_read_as_owner(regclass, text, jsonb, integer) FROM td_vnobody; "
+              . "REVOKE USAGE ON SCHEMA spock FROM td_vnobody; DROP ROLE td_vnobody");
+for my $n (1, 2) {
+    psql_or_bail($n, "SET spock.enable_ddl_replication = off; DROP ROLE td_vowner");
+}
+psql_or_bail(1, "DELETE FROM spock.toast_suspect");
 
 # (af) The winner's table is locked, so the query on it does not return.
 #      verify() still stops on its statement_timeout, without waiting for

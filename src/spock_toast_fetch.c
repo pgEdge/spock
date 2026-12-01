@@ -6,7 +6,8 @@
  * Entries are grouped by winner, table and key and column shape; each group is
  * one query on the winner that compares the winner's column hashes with the
  * local ones carried in its parameter.  Groups on different winners run at the
- * same time.
+ * same time.  On the winner the query runs as the table's owner, through
+ * spock.toast_read_as_owner().
  *
  * Copyright (c) 2022-2026, pgEdge, Inc.
  * Portions Copyright (c) 1996-2021, PostgreSQL Global Development Group
@@ -21,12 +22,19 @@
 #include "executor/spi.h"
 #include "funcapi.h"
 #include "miscadmin.h"
+#include "utils/acl.h"
 #include "utils/builtins.h"
 #include "utils/lsyscache.h"
+#include "utils/syscache.h"
+#include "utils/tuplestore.h"
+#if PG_VERSION_NUM >= 160000
+#include "varatt.h"
+#endif
 
 #include "libpq-fe.h"
 
 #include "spock.h"
+#include "spock_common.h"
 #include "spock_node.h"
 #include "spock_toast_internal.h"
 #include "spock_toast_stamp.h"
@@ -52,6 +60,135 @@ typedef struct FetchGroup
 static void fetch_groups(RepairEntry **entries, int n, List **conns,
 						 WinnerRow *rows, bool retry,
 						 MemoryContext rescxt, MemoryContext conncxt);
+
+/*
+ * spock.toast_read_as_owner(rel regclass, query text, param jsonb,
+ *							 nstamp integer)
+ *
+ * Run query, a read of rel sent by a node checking its TOAST suspects
+ * against this one, with param as $1, as rel's owner, and return its rows.
+ * The query casts columns to text and matches keys with their types' casts
+ * and operators, all of which the owner of a type can define.  Run as the
+ * connecting role, often a superuser, that code would run with the role's
+ * rights, so it runs here as the table's owner, as verify()'s own reads
+ * do: in a GUC nest level of its own (owner_enter()), and with
+ * SECURITY_RESTRICTED_OPERATION for an owner who cannot SET ROLE back to
+ * the caller.  The function's own SET clause is not enough: a plain SET in
+ * code the query runs would outlast the function, and the caller's
+ * connection is kept for later fetches.
+ * The owner's row level security settings apply, so policies only under
+ * FORCE ROW LEVEL SECURITY.
+ *
+ * The caller must be a member of the owner's role.  On PostgreSQL 15 that
+ * is the same as being able to SET ROLE to it; from 16 a membership can
+ * lack the SET option, and SwitchToUntrustedUser() then refuses the switch
+ * itself.  Either way this gives the caller nothing SET ROLE would not.
+ *
+ * The last nstamp columns of the query are values of the table's columns:
+ * their version stamps (spock.toast_stamp() text) are returned in their
+ * place, read after switching back, since the owner may have no rights on
+ * schema spock.  Every other column must already have the type the column
+ * definition list of the call gives it.
+ */
+PG_FUNCTION_INFO_V1(spock_toast_read_as_owner);
+Datum
+spock_toast_read_as_owner(PG_FUNCTION_ARGS)
+{
+	Oid			relid = PG_GETARG_OID(0);
+	char	   *query = text_to_cstring(PG_GETARG_TEXT_PP(1));
+	int			nstamp = PG_GETARG_INT32(3);
+	ReturnSetInfo *rsinfo = (ReturnSetInfo *) fcinfo->resultinfo;
+	Oid			argtypes[1] = {JSONBOID};
+	Datum		args[1];
+	TupleDesc	outdesc;
+	TupleDesc	spidesc;
+	SpockLocalNode *local_node;
+	uint32		local_nodeid;
+	UserContext ucxt;
+	Oid			owner;
+	int			nestlevel;
+	Datum	   *values;
+	bool	   *nulls;
+	uint64		r;
+	int			natts;
+	int			ret;
+	int			i;
+
+	InitMaterializedSRF(fcinfo, MAT_SRF_USE_EXPECTED_DESC);
+	outdesc = rsinfo->setDesc;
+	natts = outdesc->natts;
+	if (nstamp < 0 || nstamp > natts)
+		elog(ERROR, "nstamp %d is out of range for %d result columns", nstamp, natts);
+
+	if (!SearchSysCacheExists1(RELOID, ObjectIdGetDatum(relid)))
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_TABLE),
+				 errmsg("relation with OID %u does not exist", relid)));
+	owner = table_owner(relid);
+	if (!is_member_of_role(GetUserId(), owner))
+		ereport(ERROR,
+				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+				 errmsg("SPOCK: permission denied to read table \"%s\" as its owner",
+						get_rel_name(relid)),
+				 errdetail("Only members of the table owner's role may.")));
+
+	if (SPI_connect() != SPI_OK_CONNECT)
+		elog(ERROR, "SPI_connect failed in spock_toast_read_as_owner");
+	args[0] = PG_GETARG_DATUM(2);
+	nestlevel = owner_enter(owner, &ucxt);
+	ret = SPI_execute_with_args(query, 1, argtypes, args, NULL, true, 0);
+	owner_leave(&ucxt, nestlevel);
+	if (ret != SPI_OK_SELECT)
+		elog(ERROR, "spock_toast_read_as_owner: the query is not a SELECT");
+
+	spidesc = SPI_tuptable->tupdesc;
+	if (spidesc->natts != natts)
+		elog(ERROR, "the query returns %d columns, the column definition list has %d",
+			 spidesc->natts, natts);
+	for (i = 0; i < natts; i++)
+	{
+		Oid			want = TupleDescAttr(outdesc, i)->atttypid;
+
+		if (i >= natts - nstamp ? want != TEXTOID :
+			want != TupleDescAttr(spidesc, i)->atttypid)
+			elog(ERROR, "result column %d has the wrong type", i + 1);
+	}
+
+	local_node = get_local_node(false, true);
+	local_nodeid = local_node ? local_node->node->id : 0;
+	values = palloc(natts * sizeof(Datum));
+	nulls = palloc(natts * sizeof(bool));
+	for (r = 0; r < SPI_processed; r++)
+	{
+		HeapTuple	tup = SPI_tuptable->vals[r];
+
+		for (i = 0; i < natts; i++)
+		{
+			Datum		d = SPI_getbinval(tup, spidesc, i + 1, &nulls[i]);
+
+			if (i >= natts - nstamp)
+			{
+				SpockToastStamp stamp;
+
+				if (!nulls[i] && TupleDescAttr(spidesc, i)->attlen == -1 &&
+					toast_stamp_read(d, local_nodeid, &stamp))
+					d = CStringGetTextDatum(toast_stamp_to_text(&stamp));
+				else
+					nulls[i] = true;
+			}
+			else if (!nulls[i] && TupleDescAttr(spidesc, i)->attlen == -1 &&
+					 VARATT_IS_EXTERNAL(DatumGetPointer(d)))
+			{
+				/* Do not hand a TOAST pointer out of the function. */
+				d = PointerGetDatum(detoast_external_attr((struct varlena *) DatumGetPointer(d)));
+			}
+			values[i] = d;
+		}
+		tuplestore_putvalues(rsinfo->setResult, outdesc, values, nulls);
+	}
+	SPI_finish();
+	return (Datum) 0;
+}
 
 /* Fail every entry of a group with err, and mark the group done. */
 static void
@@ -121,31 +258,47 @@ classify_entries(RepairEntry **entries, int n, WinnerRow *rows)
 static char *
 build_fetch_sql(const RepairEntry *base)
 {
+	StringInfoData inner;
 	StringInfoData sql;
 	int			c;
 
-	initStringInfo(&sql);
-
 	/*
-	 * The hash-guarded query: per suspect column a diff flag (the winner's
-	 * hash differs from the local one carried in the key row), plus the
-	 * winner row's commit timestamp and origin.  Identifiers and types come
-	 * from the local catalog via the entry; only the keys and hashes cross as
-	 * the one jsonb parameter.
+	 * The read of the table, which the winner runs as the table's owner
+	 * (spock.toast_read_as_owner()): per suspect column a diff flag (the
+	 * winner's hash differs from the local one carried in the key row), and
+	 * the row's xmin.  Identifiers and types come from the local catalog via
+	 * the entry; only the keys and hashes cross as the one jsonb parameter.
 	 */
-	appendStringInfoString(&sql, "SELECT x.__pkey__");
+	initStringInfo(&inner);
+	appendStringInfoString(&inner, "SELECT x.__pkey__");
 	for (c = 0; c < base->ncols; c++)
-		appendStringInfo(&sql, ", (" COLUMN_HASH_SQL " IS DISTINCT FROM x.h%d) AS c%d_diff",
-						 base->colnames[c], c, c);
-	appendStringInfoString(&sql,
-						   ", (spock.xact_commit_timestamp_origin(t.xmin)).timestamp::text AS ts"
-						   ", (spock.xact_commit_timestamp_origin(t.xmin)).roident::text AS origin");
-	appendStringInfoString(&sql,
+		appendStringInfo(&inner, ", (" COLUMN_HASH_SQL " IS DISTINCT FROM x.h%d)",
+						 base->colnames[c], c);
+	appendStringInfoString(&inner, ", t.xmin::text");
+	appendStringInfoString(&inner,
 						   " FROM jsonb_to_recordset($1::jsonb) AS x(k jsonb, __pkey__ text");
 	for (c = 0; c < base->ncols; c++)
-		appendStringInfo(&sql, ", h%d text", c);
-	appendStringInfo(&sql, ") " KEY_FROM_PARAM " JOIN %s t ON %s",
+		appendStringInfo(&inner, ", h%d text", c);
+	appendStringInfo(&inner, ") " KEY_FROM_PARAM " JOIN %s t ON %s",
 					 base->pkcols_text, base->qualname, base->pkjoin);
+
+	/*
+	 * The rest runs as the connecting role, on what the read returned: the
+	 * row's commit timestamp and origin come from its xmin.
+	 */
+	initStringInfo(&sql);
+	appendStringInfoString(&sql, "SELECT __pkey__");
+	for (c = 0; c < base->ncols; c++)
+		appendStringInfo(&sql, ", c%d_diff", c);
+	appendStringInfoString(&sql,
+						   ", (spock.xact_commit_timestamp_origin(q.xmin::xid)).timestamp::text AS ts"
+						   ", (spock.xact_commit_timestamp_origin(q.xmin::xid)).roident::text AS origin");
+	appendStringInfo(&sql, " FROM spock.toast_read_as_owner(%s::regclass, %s, $1::jsonb, 0) AS q(__pkey__ text",
+					 quote_literal_cstr(base->qualname), quote_literal_cstr(inner.data));
+	for (c = 0; c < base->ncols; c++)
+		appendStringInfo(&sql, ", c%d_diff boolean", c);
+	appendStringInfoString(&sql, ", xmin text)");
+	pfree(inner.data);
 	return sql.data;
 }
 

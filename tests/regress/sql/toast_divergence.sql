@@ -128,6 +128,7 @@ SELECT count(*) FROM spock.toast_suspect;
 SELECT count(*) FROM spock.toast_divergence;
 SELECT spock.toast_divergence_clear('pg_class', '{}');
 SELECT * FROM spock.toast_divergence_verify();
+SELECT * FROM spock.toast_read_as_owner('pg_class', 'SELECT 1', '{}', 0) AS t(x int);
 RESET ROLE;
 REVOKE USAGE ON SCHEMA spock FROM td_noaccess;
 DROP ROLE td_noaccess;

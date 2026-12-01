@@ -83,18 +83,27 @@ saying so, as does an entry whose winning change was forwarded by another
 node.
 
 Run it on the node holding the suspects, as a superuser, and do not grant
-`EXECUTE` on it to other roles: it reads the winner's rows as the role in
-the subscription's connection string, not as the caller. It reads the local
-rows as the calling user; with row level security, a row hidden from either
-side reads as missing. It reads the table of the same name on the winner, so
-if the nodes partition a table differently, an entry recorded for a
-partition can fail or show as `remote_missing`; compare such rows with ACE.
-It opens one ordinary connection, not a replication connection, per winning
-subscription for the length of the call and closes them before returning. A
-cancel or `statement_timeout` is acted on while it waits for a winner's
-answer, and the queries still running on the winners are cancelled, but
-opening a connection to an unreachable winner first waits out the connection
-timeout. See [Detecting TOAST Divergence](../../toast_divergence.md).
+`EXECUTE` on it to other roles. It reads each local row as its table's owner,
+so the owner's casts and row level security settings apply. It reads the
+winner's row as the table's owner there too, through
+`spock.toast_read_as_owner()`, so the role in the subscription's connection
+string must be a superuser or a member of the owner's role with the SET option.
+A role that is not a superuser also needs `USAGE` on schema `spock` and on
+the table's schema, and `EXECUTE` on
+`spock.toast_read_as_owner(regclass, text, jsonb, integer)`, on the winner;
+`EXECUTE` on that function is revoked from `PUBLIC`. A row hidden from
+either side reads as missing: hidden on this node, its entry is removed as
+for a deleted row, and hidden on the winner, it becomes `remote_missing`.
+It reads the table of the same
+name on the winner, so if the nodes partition a table differently, an entry
+recorded for a partition can fail or show as `remote_missing`; compare such
+rows with ACE. It opens one ordinary connection, not a replication connection,
+per winning subscription for the length of the call and closes them before
+returning. A cancel or `statement_timeout` is acted on while it waits for a
+winner's answer, and the queries still running on the winners are cancelled,
+but opening a connection to an unreachable winner first waits out the
+connection timeout. See
+[Detecting TOAST Divergence](../../toast_divergence.md).
 
 ### ARGUMENTS
 

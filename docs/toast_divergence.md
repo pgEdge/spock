@@ -201,6 +201,20 @@ to the operator's own type first, so an operator created on a domain over
 that type is not used either. The type must be in the same schema on both
 nodes.
 
+The function reads each table as the table's owner, on this node and on
+the winner, so casts and operators the owner defined never run with the
+caller's rights. On the winner the read goes through
+`spock.toast_read_as_owner()`, so the role in the subscription's connection
+string must be a superuser or a member of the table owner's role (from
+PostgreSQL 16, with the SET option). A role that is not a superuser also
+needs `USAGE` on schema `spock` and on the table's schema, and `EXECUTE` on
+`spock.toast_read_as_owner(regclass, text, jsonb, integer)`, on the winner;
+`EXECUTE` on that function is revoked from `PUBLIC`. Row level security
+applies as it does to the owner: a row that a policy hides from the owner,
+under `FORCE ROW LEVEL SECURITY`, reads as missing. Hidden on this node,
+its entry is removed as for a deleted row, so a divergence in it is no
+longer listed; hidden on the winner, the entry becomes `remote_missing`.
+
 The result is a count of entries that went each way.
 
 ## Reading the list

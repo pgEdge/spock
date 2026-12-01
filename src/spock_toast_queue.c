@@ -22,6 +22,7 @@
 #include "catalog/pg_operator.h"
 #include "executor/spi.h"
 #include "miscadmin.h"
+#include "storage/lmgr.h"
 #include "utils/guc.h"
 #include "utils/builtins.h"
 #include "utils/json.h"
@@ -30,6 +31,7 @@
 #include "utils/typcache.h"
 
 #include "spock.h"
+#include "spock_common.h"
 #include "spock_toast_internal.h"
 
 /* Last: it redefines core macros such as WaitLatch() on some majors. */
@@ -86,6 +88,8 @@ typedef struct GroupHashArg
 	const char *sql;
 	const char *json_param;
 	int			ncols;
+	Oid			relid;			/* the query runs as this table's owner */
+	const char *qualname;		/* relid's name when the batch read it */
 	MemoryContext destcxt;		/* where the results must outlive SPI_finish */
 
 	/* out, allocated in destcxt */
@@ -208,13 +212,38 @@ static void
 group_hash_cb(void *arg)
 {
 	GroupHashArg *a = (GroupHashArg *) arg;
+	UserContext ucxt;
 	Oid			argtypes[1] = {TEXTOID};
 	Datum		argvals[1];
+	int			nestlevel;
 	int			ret;
 	uint64		r;
 
+	/*
+	 * The query names the table, and the owner comes from relid.  Lock relid
+	 * and check that the name still resolves to it, so a table renamed and
+	 * replaced by another of the same name since the batch read is not read
+	 * as the first table's owner, nor its rows taken for the first table's.
+	 */
+	LockRelationOid(a->relid, AccessShareLock);
+	{
+		char	   *relname = get_rel_name(a->relid);
+		char	   *nspname = get_namespace_name(get_rel_namespace(a->relid));
+
+		if (relname == NULL || nspname == NULL ||
+			strcmp(quote_qualified_identifier(nspname, relname),
+				   a->qualname) != 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 errmsg("table %s was renamed or dropped while it was being checked",
+							a->qualname)));
+	}
+
 	argvals[0] = CStringGetTextDatum(a->json_param);
+	/* owner_enter(): the subtransaction abort restores. */
+	nestlevel = owner_enter(table_owner(a->relid), &ucxt);
 	ret = SPI_execute_with_args(a->sql, 1, argtypes, argvals, NULL, true, 0);
+	owner_leave(&ucxt, nestlevel);
 	if (ret != SPI_OK_SELECT)
 		elog(ERROR, "SPI_execute_with_args failed hashing local rows: %d", ret);
 
@@ -351,6 +380,8 @@ hash_local_rows(RepairEntry **group, int n, MemoryContext destcxt,
 	harg.sql = sql.data;
 	harg.json_param = params.data;
 	harg.ncols = base->ncols;
+	harg.relid = base->relid;
+	harg.qualname = base->qualname;
 	harg.destcxt = destcxt;
 
 	ok = run_in_subxact(group_hash_cb, &harg, errmsg);

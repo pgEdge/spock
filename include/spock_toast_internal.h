@@ -134,6 +134,11 @@ extern bool run_in_subxact(void (*fn) (void *arg), void *arg, char **errmsg);
 extern bool run_in_subxact_catch_cancel(void (*fn) (void *arg), void *arg,
 										char **errmsg);
 extern uint32 cached_local_nodeid(void);
+extern Oid	table_owner(Oid relid);
+struct UserContext;				/* utils/usercontext.h, or spock_common.h on
+								 * 15 */
+extern int	owner_enter(Oid owner, struct UserContext *ucxt);
+extern void owner_leave(struct UserContext *ucxt, int nestlevel);
 
 /* spock_toast_conn.c */
 extern PGresult *conn_get_result(PGconn *conn);

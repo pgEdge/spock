@@ -4,8 +4,9 @@
  *		Helpers shared by the TOAST divergence code
  *
  * Helpers the detection and verify code share: running one step in a
- * subtransaction, so an error settles only that step (run_in_subxact()) and
- * this node's id (cached_local_nodeid()).
+ * subtransaction, so an error settles only that step (run_in_subxact()),
+ * this node's id (cached_local_nodeid()), and running a statement on a user
+ * table as its owner (owner_enter() and owner_leave()).
  * It also holds the text-output settings pinned wherever values are
  * compared across nodes (toast_pinned_output).
  *
@@ -19,9 +20,12 @@
 
 #include "access/xact.h"
 #include "executor/spi.h"
+#include "utils/guc.h"
 #include "utils/resowner.h"
+#include "utils/syscache.h"
 
 #include "spock.h"
+#include "spock_common.h"
 #include "spock_node.h"
 #include "spock_toast_internal.h"
 
@@ -151,4 +155,51 @@ cached_local_nodeid(void)
 			nodeid = node->node->id;
 	}
 	return nodeid;
+}
+
+/*
+ * The owner of relid.  Reads of a user table run as that user, as the apply
+ * worker's writes do, so code they run (casts and operators of the key and
+ * column types, domain constraints) does not run as the caller, typically a
+ * superuser.
+ */
+Oid
+table_owner(Oid relid)
+{
+	HeapTuple	tp = SearchSysCache1(RELOID, ObjectIdGetDatum(relid));
+	Oid			owner;
+
+	if (!HeapTupleIsValid(tp))
+		elog(ERROR, "cache lookup failed for relation %u", relid);
+	owner = ((Form_pg_class) GETSTRUCT(tp))->relowner;
+	ReleaseSysCache(tp);
+	return owner;
+}
+
+/*
+ * Switch to owner, a table's owner, for one statement, in a GUC nest level
+ * of its own, and return that level for owner_leave(), which switches back
+ * and rolls the level back.  An error in between needs neither: aborting the
+ * (sub)transaction resets the user and the GUC nest level.
+ *
+ * SwitchToUntrustedUser() opens a nest level only for an owner who cannot
+ * SET ROLE back to this user.  For one who can, such as any superuser, a
+ * SET in a function the statement runs would otherwise outlast it, and a
+ * SET search_path would replace TOAST_SEARCH_PATH for every later statement
+ * in the session.
+ */
+int
+owner_enter(Oid owner, UserContext *ucxt)
+{
+	int			nestlevel = NewGUCNestLevel();
+
+	SwitchToUntrustedUser(owner, ucxt);
+	return nestlevel;
+}
+
+void
+owner_leave(UserContext *ucxt, int nestlevel)
+{
+	RestoreUserContext(ucxt);
+	AtEOXact_GUC(false, nestlevel);
 }
