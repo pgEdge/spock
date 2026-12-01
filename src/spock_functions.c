@@ -3254,6 +3254,14 @@ spock_create_sync_event(PG_FUNCTION_ARGS)
  * After this function returns, all apply workers have finished their current
  * transaction and are paused, so pg_replication_origin_status reflects only
  * committed state that is visible in any new snapshot.
+ *
+ * A worker counts as paused only once it has set its flag.  One without a
+ * transaction id is not taken as idle: it can have received BEGIN and commit
+ * later.  So a worker that does not reach a pause point makes this wait run
+ * for spock.pause_timeout and fail: one sleeping on apply_delay, running its
+ * own initial sync, waiting for a table resync, or connecting to a peer that
+ * is down.  That is deliberate.  The sync then reads spock.progress under
+ * its snapshot, which is safe without a pause.
  */
 Datum
 spock_pause_apply_workers(PG_FUNCTION_ARGS)
