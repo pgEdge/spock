@@ -2783,6 +2783,7 @@ SyncRepConfigData
 SyncRepStandbyData
 SyncRequestHandler
 SyncRequestType
+SyncStandbyScan
 SysFKRelationship
 SysScanDesc
 SyscacheCallbackFunction
