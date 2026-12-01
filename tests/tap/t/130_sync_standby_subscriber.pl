@@ -11,6 +11,8 @@
 # The subscriber must not be sent the commit early either.  With
 # 'FIRST 1 (physical, subscriber)' the physical standby is the one that has to
 # confirm, and the subscriber takes over only when that standby is gone.
+# With 'FIRST 1 (subscriber, physical)' the same holds while the subscriber is
+# away and catching up.
 #
 # The write runs in the background and the test polls for it, so that a
 # commit that waits for ever fails a check instead of hanging the test.
@@ -155,6 +157,44 @@ $walrcv_pid = undef;
 ok(poll_query_until(2, "SELECT count(*) FROM sync_t WHERE id = 4", '1', 30),
    'n2 has it once the physical standby confirms');
 
+# The subscriber ahead of the physical standby, and away.  While n2 catches
+# up, the physical standby is the synchronous one, so n2 must not be sent a
+# commit that standby does not have.
+psql_or_bail(1, "ALTER SYSTEM SET synchronous_standby_names = "
+              . "'FIRST 1 (\"$slot\", physical)'");
+psql_or_bail(1, "SELECT pg_reload_conf()");
+ok(poll_query_until(1, "SELECT sync_state FROM pg_stat_replication "
+                     . "WHERE application_name = '$slot'", 'sync', 30),
+   'n2 is the synchronous standby when it is named first');
+psql_or_bail(2, "SELECT spock.sub_disable('sub_n2_n1')");
+poll_query_until(1, "SELECT count(*) FROM pg_stat_replication "
+                  . "WHERE application_name = '$slot'", '0', 30)
+    or die "n2's walsender did not exit";
+ok(poll_query_until(1, "SELECT sync_state FROM pg_stat_replication "
+                     . "WHERE application_name = 'physical'", 'sync', 30),
+   'the physical standby is synchronous while n2 is away');
+
+$walrcv_pid = `$pg_bin/psql -X -At -h $host -p $standby_port -d $dbname -U $db_user -c "SELECT pid FROM pg_stat_wal_receiver"`;
+chomp($walrcv_pid);
+$walrcv_pid =~ /^\d+$/ or die 'the standby has no WAL receiver';
+kill 'STOP', $walrcv_pid;
+
+system_or_bail("$pg_bin/psql", '-X', '-q', '-p', $node_ports->[0], '-d', $dbname,
+    '-c', 'SET synchronous_commit = local',
+    '-c', 'INSERT INTO sync_t VALUES (7)');
+psql_or_bail(2, "SELECT spock.sub_enable('sub_n2_n1')");
+ok(poll_query_until(1, "SELECT count(*) FROM pg_stat_activity "
+                     . "WHERE application_name = '$slot' "
+                     . "AND wait_event = 'Extension'", '1', 30),
+   "n2's walsender waits for the physical standby while it catches up");
+is(scalar_query(2, "SELECT count(*) FROM sync_t WHERE id = 7"), '0',
+   'n2 is not sent a commit the physical standby has not confirmed');
+
+kill 'CONT', $walrcv_pid;
+$walrcv_pid = undef;
+ok(poll_query_until(2, "SELECT count(*) FROM sync_t WHERE id = 7", '1', 30),
+   'n2 has it once the physical standby confirms');
+
 # Without the physical standby n2 is the synchronous standby again.
 system_or_bail("$pg_bin/pg_ctl", 'stop', '-D', $standby_dir, '-m', 'fast', '-w');
 $standby_running = 0;
@@ -182,7 +222,7 @@ ok(poll_query_until(1, "SELECT current_setting('synchronous_standby_names')", ''
 $sync_names_set = 0;
 psql_or_bail(1, "INSERT INTO sync_t VALUES (3)");
 ok(sync_nodes(1, 2), 'n2 applies what n1 writes');
-is(scalar_query(2, "SELECT count(*) FROM sync_t"), '6', 'n2 has every row');
+is(scalar_query(2, "SELECT count(*) FROM sync_t"), '7', 'n2 has every row');
 
 destroy_cluster('Destroy test cluster');
 done_testing();

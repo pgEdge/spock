@@ -741,21 +741,41 @@ walsender_slot_is_logical(pid_t pid)
 #endif
 
 /*
+ * Work space of sync_standbys_confirm(), one entry for each walsender.  It is
+ * allocated once for a wait, not for every look.
+ */
+typedef struct SyncStandbyScan
+{
+	int		   *priorities;
+	bool	   *confirmed;
+	bool	   *candidates;
+} SyncStandbyScan;
+
+/*
  * Would a commit that ends at lsn be confirmed if every logical walsender
- * named in synchronous_standby_names had confirmed it?
+ * that counts as a synchronous standby had confirmed it?
  *
- * This chooses the synchronous standbys as SyncRepGetCandidateStandbys()
- * does, except that a logical walsender is one in any state.  That function
- * leaves out a walsender that is still catching up, and a subscriber that
- * reconnects is catching up until it has been sent what it missed.
+ * The synchronous standbys are chosen as SyncRepGetCandidateStandbys() does:
+ * a walsender named in synchronous_standby_names that is streaming and has a
+ * flush position.  A subscriber that is chosen cannot confirm before the
+ * commit is sent to it, so it counts as having confirmed.
+ *
+ * A subscriber that reconnects is catching up until it has been sent what it
+ * missed, and is not chosen by these rules.  When the chosen standbys are too
+ * few for synchronous_standby_names, nothing but the commits we hold back
+ * could make such a subscriber a standby, so the logical walsenders in any
+ * state are then taken as well.  When the others are enough, as a physical
+ * standby is with 'FIRST 1 (subscriber, standby)', the commit waits for them:
+ * they are the ones a session that commits waits for.
  */
 static bool
-sync_standbys_confirm(XLogRecPtr lsn)
+sync_standbys_confirm(XLogRecPtr lsn, SyncStandbyScan *scan)
 {
-	int		   *priorities = palloc(max_wal_senders * sizeof(int));
-	bool	   *confirmed = palloc(max_wal_senders * sizeof(bool));
 	int			nstandbys = 0;
+	int			ncandidates = 0;
+	int			nchosen = 0;
 	int			nconfirmed = 0;
+	bool		candidates_only;
 	int			i;
 
 	for (i = 0; i < max_wal_senders; i++)
@@ -768,6 +788,7 @@ sync_standbys_confirm(XLogRecPtr lsn)
 		XLogRecPtr	apply;
 		int			priority;
 		bool		logical;
+		bool		candidate;
 		bool		done;
 		int			j;
 
@@ -790,51 +811,60 @@ sync_standbys_confirm(XLogRecPtr lsn)
 		logical = walsnd == MyWalSnd || walsender_slot_is_logical(pid);
 #endif
 
+		candidate = (state == WALSNDSTATE_STREAMING ||
+					 state == WALSNDSTATE_STOPPING) &&
+			flush != InvalidXLogRecPtr;
+
 		if (logical)
 			done = true;
+		else if (!candidate)
+			continue;
+		else if (synchronous_commit == SYNCHRONOUS_COMMIT_REMOTE_WRITE)
+			done = write >= lsn;
+		else if (synchronous_commit == SYNCHRONOUS_COMMIT_REMOTE_APPLY)
+			done = apply >= lsn;
 		else
-		{
-			if (state != WALSNDSTATE_STREAMING &&
-				state != WALSNDSTATE_STOPPING)
-				continue;
-			if (flush == InvalidXLogRecPtr)
-				continue;
+			done = flush >= lsn;
 
-			if (synchronous_commit == SYNCHRONOUS_COMMIT_REMOTE_WRITE)
-				done = write >= lsn;
-			else if (synchronous_commit == SYNCHRONOUS_COMMIT_REMOTE_APPLY)
-				done = apply >= lsn;
-			else
-				done = flush >= lsn;
-		}
+		if (candidate)
+			ncandidates++;
 
 		/* Keep them in the order of their priority. */
-		for (j = nstandbys; j > 0 && priorities[j - 1] > priority; j--)
+		for (j = nstandbys; j > 0 && scan->priorities[j - 1] > priority; j--)
 		{
-			priorities[j] = priorities[j - 1];
-			confirmed[j] = confirmed[j - 1];
+			scan->priorities[j] = scan->priorities[j - 1];
+			scan->confirmed[j] = scan->confirmed[j - 1];
+			scan->candidates[j] = scan->candidates[j - 1];
 		}
-		priorities[j] = priority;
-		confirmed[j] = done;
+		scan->priorities[j] = priority;
+		scan->confirmed[j] = done;
+		scan->candidates[j] = candidate;
 		nstandbys++;
 	}
 
-	/* With FIRST only the standbys of the highest priority are asked. */
-	if (SyncRepConfig->syncrep_method == SYNC_REP_PRIORITY &&
-		nstandbys > SyncRepConfig->num_sync)
-		nstandbys = SyncRepConfig->num_sync;
+	candidates_only = ncandidates >= SyncRepConfig->num_sync;
 
 	for (i = 0; i < nstandbys; i++)
 	{
-		if (confirmed[i])
+		if (candidates_only && !scan->candidates[i])
+			continue;
+
+		/* With FIRST only the standbys of the highest priority are asked. */
+		if (SyncRepConfig->syncrep_method == SYNC_REP_PRIORITY &&
+			nchosen >= SyncRepConfig->num_sync)
+			break;
+
+		nchosen++;
+		if (scan->confirmed[i])
 			nconfirmed++;
 	}
 
-	pfree(priorities);
-	pfree(confirmed);
-
 	return nconfirmed >= SyncRepConfig->num_sync;
 }
+
+/* The wait between two looks at the standbys starts here and doubles. */
+#define SYNC_STANDBY_POLL_MIN_MS	1L
+#define SYNC_STANDBY_POLL_MAX_MS	100L
 
 /*
  * Wait until synchronous_standby_names lets a commit that ends at lsn be sent
@@ -852,6 +882,10 @@ sync_standbys_confirm(XLogRecPtr lsn)
 static void
 wait_for_sync_standbys(XLogRecPtr lsn)
 {
+	SyncStandbyScan scan = {NULL, NULL, NULL};
+	long		delay = SYNC_STANDBY_POLL_MIN_MS;
+	bool		waited = false;
+
 	for (;;)
 	{
 		if (MyWalSnd->sync_standby_priority == 0)
@@ -859,21 +893,44 @@ wait_for_sync_standbys(XLogRecPtr lsn)
 			HOLD_INTERRUPTS();
 			SyncRepWaitForLSN(lsn, true);
 			RESUME_INTERRUPTS();
-			return;
+			break;
 		}
 
 		if (!SyncRepRequested() || SyncRepConfig == NULL)
-			return;
+			break;
 
-		if (sync_standbys_confirm(lsn))
-			return;
+		if (scan.priorities == NULL)
+		{
+			scan.priorities = palloc(max_wal_senders * sizeof(int));
+			scan.confirmed = palloc(max_wal_senders * sizeof(bool));
+			scan.candidates = palloc(max_wal_senders * sizeof(bool));
+		}
 
-		/* Nothing wakes us when a standby confirms, so look again shortly. */
-		(void) WaitLatch(MyLatch, WL_TIMEOUT | WL_EXIT_ON_PM_DEATH, 1L);
+		if (sync_standbys_confirm(lsn, &scan))
+			break;
+
+		/*
+		 * Nothing wakes us when a standby confirms, so look again after a
+		 * while.  A standby can be slow for as long as wal_sender_timeout, so
+		 * the wait grows.  The latch ends it early for a reload.
+		 */
+		(void) WaitLatch(MyLatch,
+						 WL_LATCH_SET | WL_TIMEOUT | WL_EXIT_ON_PM_DEATH,
+						 delay);
+		ResetLatch(MyLatch);
+		waited = true;
+		delay = Min(delay * 2, SYNC_STANDBY_POLL_MAX_MS);
 
 		CHECK_FOR_INTERRUPTS();
 
-		/* A reload may be what ends the wait, and nobody else sees it here. */
+		/*
+		 * A change to synchronous_standby_names may be the only thing that
+		 * ends this wait, and it reaches SyncRepConfig and our priority only
+		 * through a reload in this process.  Reloading inside a decoding
+		 * callback is what ProcessPendingWrites() does too: values from the
+		 * file are not undone when the transaction aborts, and a bad value is
+		 * logged and skipped, not thrown.
+		 */
 		if (ConfigReloadPending)
 		{
 			ConfigReloadPending = false;
@@ -881,6 +938,17 @@ wait_for_sync_standbys(XLogRecPtr lsn)
 			SyncRepInitConfig();
 		}
 	}
+
+	if (scan.priorities != NULL)
+	{
+		pfree(scan.priorities);
+		pfree(scan.confirmed);
+		pfree(scan.candidates);
+	}
+
+	/* The latch was reset here; let the walsender loop look again. */
+	if (waited)
+		SetLatch(MyLatch);
 }
 
 /*

@@ -3836,6 +3836,7 @@ SyncRepConfigData
 SyncRepStandbyData
 SyncRequestHandler
 SyncRequestType
+SyncStandbyScan
 SyncStandbySlotsConfigData
 SyscacheCallbackFunction
 SysCacheIdentifier
