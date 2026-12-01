@@ -12,7 +12,7 @@ use SpockTest qw(
 );
 
 # =============================================================================
-# Test: 120_add_node_progress_snapshot.pl
+# Test: 125_add_node_progress_snapshot.pl
 #
 # n1 subscribes to n3, and n3 is written to throughout.  n2 joins by copying
 # n1, as add_node does, and then subscribes to n3 from the position n1 had
@@ -65,6 +65,12 @@ sub count_load { return scalar_query($_[0], "SELECT count(*) FROM load"); }
 # held on n2 for longer below.
 psql_or_bail(1, "ALTER SYSTEM SET spock.pause_timeout = 2");
 psql_or_bail(1, "SELECT pg_reload_conf()");
+
+# A row that n2 applies although the copy already holds it is an INSERT on
+# an existing key.  It is resolved, not failed, and it is recorded in
+# spock.resolutions only with this setting.
+psql_or_bail(2, "ALTER SYSTEM SET spock.save_resolutions = on");
+psql_or_bail(2, "SELECT pg_reload_conf()");
 
 # n1 applies from n3.  The table is created on n3 so that n1 gets it through
 # DDL replication, as it would in a running cluster.
@@ -202,8 +208,10 @@ is(scalar_query(1, $summary), $on_n3, 'n1 has every row n3 wrote');
 is(scalar_query(2, $summary), $on_n3, 'n2 has every row n3 wrote')
     or diag("n3=$on_n3 n2=" . scalar_query(2, $summary) .
             " seed=$resume_lsn snapshot_rows=$rows_at_snapshot");
-is(scalar_query(2, "SELECT count(*) FROM spock.exception_log"), '0',
-    'no row from n3 was applied twice on n2');
+is(scalar_query(2, "SELECT current_setting('spock.save_resolutions')"), 'on',
+    'n2 records the conflicts it resolves');
+is(scalar_query(2, "SELECT count(*) FROM spock.resolutions WHERE relname LIKE '%load'"),
+    '0', 'no row from n3 was applied twice on n2');
 
 # ---------- cleanup ----------
 

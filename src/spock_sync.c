@@ -505,7 +505,7 @@ read_progress_info(PGconn *origin_conn, bool workers_paused,
 					(errmsg("SPOCK: apply worker on the origin committed at %X/%X, past the snapshot at %X/%X",
 							LSN_FORMAT_ARGS(local_lsn),
 							LSN_FORMAT_ARGS(snapshot_lsn)),
-					 errdetail("A paused apply worker resumed before the replication slot was created."),
+					 errdetail("An apply worker on the origin committed after the slot's consistent point; its pause expired or did not take effect."),
 					 errhint("Increase spock.pause_timeout on the origin and retry.")));
 	}
 
@@ -1251,8 +1251,19 @@ spock_sync_subscription(SpockSubscription *sub)
 			PGresult *pres = PQexec(origin_conn,
 									"SELECT spock.pause_apply_workers()");
 			if (PQresultStatus(pres) != PGRES_TUPLES_OK)
+			{
 				elog(WARNING, "SPOCK: could not pause apply workers on origin: %s",
 					 PQerrorMessage(origin_conn));
+
+				/*
+				 * The workers keep applying, so the origin status cannot be
+				 * trusted.  Read spock.progress under the snapshot as for an
+				 * origin without the function: it can be behind the snapshot,
+				 * which only applies some changes again.  There is nothing to
+				 * resume either.
+				 */
+				can_pause_apply_workers = false;
+			}
 			PQclear(pres);
 		}
 
