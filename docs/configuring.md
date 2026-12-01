@@ -753,7 +753,8 @@ they are read back when the server starts, so that a restart or a crash
 keeps them. Warnings and errors are written as soon as they are recorded.
 The parameter accepts values from `0` to `1h` (the default is `5s`) and
 takes effect on a configuration reload. `0` turns the on-disk copy off and
-nothing is read back at the next start. See [History across
+nothing is read back at the next start; event ids still continue those of
+an event log that exists. See [History across
 restarts](monitoring/node_monitoring.md#history-across-restarts).
 
 ### `spock.stats_max_entries`

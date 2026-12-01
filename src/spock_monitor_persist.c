@@ -71,6 +71,7 @@ PG_FUNCTION_INFO_V1(spock_get_event_log);
 
 #define SPOCK_EVENT_LOG_FILE		"events.log"
 #define SPOCK_EVENT_LOG_OLD			"events.log.old"
+#define SPOCK_EVENT_LOG_UNUSABLE	"events.log.unusable"
 #define SPOCK_STATS_FILE			"stats.dat"
 #define SPOCK_STATS_TMPFILE			"stats.dat.tmp"
 
@@ -96,6 +97,8 @@ typedef struct SpockEventLogHeader
 	uint32		flags;
 	TimestampTz last_flush_time;
 	uint64		next_event_id;	/* of the ring at the last flush */
+	uint64		id_reserved;	/* no id from here on was handed out */
+	pg_crc32c	crc;			/* of the fields before it */
 } SpockEventLogHeader;
 
 typedef struct SpockEventLogRecord
@@ -174,6 +177,8 @@ static TimestampTz last_flush_at = 0;
 static bool clean_flag_cleared = false;
 static bool pgstat_reseeded = false;
 static bool log_tail_checked = false;
+static bool ids_checked = false;
+static uint64 log_max_id = 0;	/* highest id found by the tail check */
 static char *last_stats_image = NULL;
 static Size last_stats_len = 0;
 static int	flush_fd = -1;
@@ -186,21 +191,29 @@ static void spock_monitor_write_all(int fd, const void *buf, Size len,
 									off_t offset, const char *path);
 static void spock_monitor_read_all(int fd, void *buf, Size len,
 								   off_t offset, const char *path);
-static int	spock_monitor_open_event_log(off_t *size, uint64 next_event_id);
+static void spock_monitor_fsync_dir(void);
+static void spock_monitor_rename(const char *from, const char *to);
+static int	spock_monitor_open_event_log(off_t *size, bool create,
+										 SpockEventLogHeader *old_hdr);
 static void spock_monitor_write_log_header(int fd, uint32 flags,
 										   TimestampTz now,
-										   uint64 next_event_id);
-static void spock_monitor_rotate_event_log(void);
-static void spock_monitor_flush_events(bool shutdown, TimestampTz now);
+										   uint64 next_event_id,
+										   uint64 id_reserved);
+static bool spock_monitor_lift_ids(uint64 floor);
+static void spock_monitor_flush_events(bool shutdown, bool copy,
+									   TimestampTz now);
 static char *spock_monitor_stats_image(Size *len);
 static void spock_monitor_flush_stats(void);
 static char *spock_monitor_read_stats(Size *len);
 static void spock_monitor_reseed_pgstat(void);
-static bool spock_monitor_scan_file(const char *name,
-									SpockEventLogCallback cb, void *arg,
-									SpockEventLogHeader *header);
+static int	spock_monitor_open_log(const char *name,
+								   SpockEventLogHeader *header);
+static void spock_monitor_scan_fd(int fd, const char *name,
+								  SpockEventLogCallback cb, void *arg);
 static bool spock_monitor_scan_log(SpockEventLogCallback cb, void *arg,
 								   SpockEventLogHeader *header);
+static void spock_monitor_stamp_log(bool create, TimestampTz last_flush,
+									uint64 next_event_id);
 static int	spock_monitor_restore_stats(void);
 static void spock_monitor_record_start(int nevents, int nstats,
 									   bool found, bool clean,
@@ -348,6 +361,10 @@ spock_monitor_flush_timeout(long timeout)
  * with shutdown set from its exit callback, where everything is written
  * and the log is marked as cleanly closed.
  *
+ * With the copy turned off only the header of an existing log is kept
+ * current, at shutdown and when the event ids come near the reserved
+ * ones, so that a later run with the copy on continues the ids.
+ *
  * An I/O error is logged and the flush is tried again at the next
  * wakeup; it must not take the supervisor down.  The copies out of
  * shared memory are made under the locks and the files are written
@@ -360,15 +377,21 @@ spock_monitor_flush(bool shutdown)
 {
 	TimestampTz now;
 	MemoryContext oldcxt;
+	bool		copy = spock_monitor_flush_interval > 0;
 
-	if (SpockMonitorShm == NULL || spock_monitor_flush_interval == 0)
+	if (SpockMonitorShm == NULL)
 		return;
 
 	now = GetCurrentTimestamp();
-	if (!shutdown && clean_flag_cleared &&
-		!SpockMonitorShm->flush_requested &&
-		!TimestampDifferenceExceeds(last_flush_at, now,
-									spock_monitor_flush_interval))
+	if (!copy)
+	{
+		if (!shutdown && !SpockMonitorShm->flush_requested)
+			return;
+	}
+	else if (!shutdown && clean_flag_cleared &&
+			 !SpockMonitorShm->flush_requested &&
+			 !TimestampDifferenceExceeds(last_flush_at, now,
+										 spock_monitor_flush_interval))
 		return;
 
 	if (flush_context == NULL)
@@ -380,33 +403,50 @@ spock_monitor_flush(bool shutdown)
 	/* A request made while we write is served by the next flush. */
 	SpockMonitorShm->flush_requested = false;
 
-	PG_TRY();
+	/*
+	 * Before anything else of this run, put back into the statistics system
+	 * what a crash took out of it.  It is tried once: a second attempt
+	 * could add the saved counts twice.
+	 */
+	if (!pgstat_reseeded)
 	{
-		spock_monitor_flush_events(shutdown, now);
-
-		/*
-		 * Before the first snapshot of this run overwrites the file, put back
-		 * into the statistics system what a crash took out of it.
-		 */
-		if (!pgstat_reseeded)
+		pgstat_reseeded = true;
+		PG_TRY();
 		{
 			spock_monitor_reseed_pgstat();
-			pgstat_reseeded = true;
 		}
-		spock_monitor_flush_stats();
+		PG_CATCH();
+		{
+			LWLockReleaseAll();
+			EmitErrorReport();
+			FlushErrorState();
+		}
+		PG_END_TRY();
+	}
 
-		LWLockAcquire(SpockMonitorShm->lock, LW_EXCLUSIVE);
-		SpockMonitorShm->last_flush_time = now;
-		SpockMonitorShm->flush_generation++;
-		LWLockRelease(SpockMonitorShm->lock);
+	PG_TRY();
+	{
+		spock_monitor_flush_events(shutdown, copy, now);
+
+		if (copy)
+		{
+			spock_monitor_flush_stats();
+
+			LWLockAcquire(SpockMonitorShm->lock, LW_EXCLUSIVE);
+			SpockMonitorShm->last_flush_time = now;
+			SpockMonitorShm->flush_generation++;
+			LWLockRelease(SpockMonitorShm->lock);
+		}
 	}
 	PG_CATCH();
 	{
 		LWLockReleaseAll();
 		if (flush_fd >= 0)
 		{
-			CloseTransientFile(flush_fd);
+			int			fd = flush_fd;
+
 			flush_fd = -1;
+			CloseTransientFile(fd);
 		}
 		EmitErrorReport();
 		FlushErrorState();
@@ -420,7 +460,7 @@ spock_monitor_flush(bool shutdown)
 
 static void
 spock_monitor_write_log_header(int fd, uint32 flags, TimestampTz now,
-							   uint64 next_event_id)
+							   uint64 next_event_id, uint64 id_reserved)
 {
 	SpockEventLogHeader hdr;
 	char		path[MAXPGPATH];
@@ -435,6 +475,10 @@ spock_monitor_write_log_header(int fd, uint32 flags, TimestampTz now,
 	hdr.flags = flags;
 	hdr.last_flush_time = now;
 	hdr.next_event_id = next_event_id;
+	hdr.id_reserved = id_reserved;
+	INIT_CRC32C(hdr.crc);
+	COMP_CRC32C(hdr.crc, &hdr, offsetof(SpockEventLogHeader, crc));
+	FIN_CRC32C(hdr.crc);
 
 	spock_monitor_write_all(fd, &hdr, sizeof(hdr), 0, path);
 }
@@ -450,6 +494,63 @@ spock_monitor_log_header_ok(const SpockEventLogHeader *hdr)
 }
 
 /*
+ * Are the fields of the header that change at every flush what was
+ * written?  The header is rewritten in place, so a crash can tear it; the
+ * records after it are still good then, and only these fields are not
+ * used.
+ */
+static bool
+spock_monitor_log_header_whole(const SpockEventLogHeader *hdr)
+{
+	pg_crc32c	crc;
+
+	INIT_CRC32C(crc);
+	COMP_CRC32C(crc, hdr, offsetof(SpockEventLogHeader, crc));
+	FIN_CRC32C(crc);
+	return EQ_CRC32C(crc, hdr->crc);
+}
+
+/*
+ * Make a file created in, or renamed within, the directory of the files
+ * durable.  A failure is logged only: these files are a copy of what is
+ * in memory, and nothing here may raise the PANIC that core uses for a
+ * failed fsync of its own data.
+ */
+static void
+spock_monitor_fsync_dir(void)
+{
+	char		dir[MAXPGPATH];
+	int			fd;
+
+	snprintf(dir, sizeof(dir), "%s/%s", DataDir, SPOCK_RES_DIRNAME);
+	fd = OpenTransientFile(dir, O_RDONLY | PG_BINARY);
+	if (fd < 0)
+	{
+		ereport(LOG,
+				(errcode_for_file_access(),
+				 errmsg("could not open directory \"%s\": %m", dir)));
+		return;
+	}
+	if (pg_fsync(fd) != 0)
+		ereport(LOG,
+				(errcode_for_file_access(),
+				 errmsg("could not fsync directory \"%s\": %m", dir)));
+	CloseTransientFile(fd);
+}
+
+/* Rename a file that was already fsynced, and make the rename durable. */
+static void
+spock_monitor_rename(const char *from, const char *to)
+{
+	if (rename(from, to) != 0)
+		ereport(ERROR,
+				(errcode_for_file_access(),
+				 errmsg("could not rename file \"%s\" to \"%s\": %m",
+						from, to)));
+	spock_monitor_fsync_dir();
+}
+
+/*
  * Rename events.log to events.log.old.
  */
 static void
@@ -460,39 +561,47 @@ spock_monitor_rotate_event_log(void)
 
 	spock_monitor_path(path, SPOCK_EVENT_LOG_FILE);
 	spock_monitor_path(oldpath, SPOCK_EVENT_LOG_OLD);
-
-	if (durable_rename(path, oldpath, LOG) != 0)
-		ereport(ERROR,
-				(errmsg("could not rename \"%s\" to \"%s\"", path, oldpath)));
+	spock_monitor_rename(path, oldpath);
 }
 
 /*
- * Open the event log for appending and return its size.  A missing or
- * empty file gets a header.  A file of another server, version or record
- * layout is rotated away rather than appended to, and a tail left by a
- * write that was cut short, a partial record or whole records that never
- * made it to disk, is truncated once per run, so that the records written
- * now follow a readable one.
+ * Open the event log for appending and return its size, or -1 when there
+ * is none and create is false.  A missing or empty file gets a header.  A
+ * file of another server, version or record layout is moved aside rather
+ * than appended to, and a tail left by a write that was cut short, a
+ * partial record or whole records that never made it to disk, is
+ * truncated once per run, so that the records written now follow a
+ * readable one.  old_hdr gets the header found, zeroed where it cannot be
+ * trusted.
  */
 static int
-spock_monitor_open_event_log(off_t *size, uint64 next_event_id)
+spock_monitor_open_event_log(off_t *size, bool create,
+							 SpockEventLogHeader *old_hdr)
 {
 	char		dir[MAXPGPATH];
 	char		path[MAXPGPATH];
 	int			fd;
 	off_t		len;
-	bool		rotated = false;
+	bool		moved = false;
+
+	memset(old_hdr, 0, sizeof(SpockEventLogHeader));
 
 	snprintf(dir, sizeof(dir), "%s/%s", DataDir, SPOCK_RES_DIRNAME);
-	(void) pg_mkdir_p(dir, S_IRWXU);
+	if (create)
+		(void) pg_mkdir_p(dir, S_IRWXU);
 	spock_monitor_path(path, SPOCK_EVENT_LOG_FILE);
 
 retry:
-	fd = OpenTransientFile(path, O_RDWR | O_CREAT | PG_BINARY);
+	fd = OpenTransientFile(path,
+						   O_RDWR | (create ? O_CREAT : 0) | PG_BINARY);
 	if (fd < 0)
+	{
+		if (!create && errno == ENOENT)
+			return -1;
 		ereport(ERROR,
 				(errcode_for_file_access(),
 				 errmsg("could not open file \"%s\": %m", path)));
+	}
 	flush_fd = fd;
 
 	len = lseek(fd, 0, SEEK_END);
@@ -510,19 +619,28 @@ retry:
 		spock_monitor_read_all(fd, &hdr, sizeof(hdr), 0, path);
 		if (!spock_monitor_log_header_ok(&hdr))
 		{
-			if (rotated)
-				ereport(ERROR,
-						(errmsg("spock event log \"%s\" is not usable after rotation",
-								path)));
-			CloseTransientFile(fd);
+			char		badpath[MAXPGPATH];
+
 			flush_fd = -1;
+			CloseTransientFile(fd);
+			if (!create)
+				return -1;
+			if (moved)
+				ereport(ERROR,
+						(errmsg("spock event log \"%s\" is not usable after it was moved aside",
+								path)));
+
+			/* Not over events.log.old, which may be a good one of ours. */
+			spock_monitor_path(badpath, SPOCK_EVENT_LOG_UNUSABLE);
 			ereport(LOG,
-					(errmsg("spock event log \"%s\" belongs to another server or version, starting a new one",
-							path)));
-			spock_monitor_rotate_event_log();
-			rotated = true;
+					(errmsg("spock event log \"%s\" belongs to another server or version, moved to \"%s\"",
+							path, badpath)));
+			spock_monitor_rename(path, badpath);
+			moved = true;
 			goto retry;
 		}
+		if (spock_monitor_log_header_whole(&hdr))
+			*old_hdr = hdr;
 
 		records = len - sizeof(SpockEventLogHeader);
 		whole = records - records % sizeof(SpockEventLogRecord);
@@ -544,7 +662,8 @@ retry:
 		 * the first record with a bad CRC, so anything appended after one
 		 * would never be read again.  Records written by this run are known
 		 * to be whole, so the check is done once, at the first flush of the
-		 * run.
+		 * run.  It also finds the highest event id in the file, for
+		 * spock_monitor_lift_ids().
 		 */
 		if (!log_tail_checked)
 		{
@@ -552,6 +671,7 @@ retry:
 			off_t		offset = sizeof(SpockEventLogHeader);
 			bool		readable = true;
 
+			log_max_id = 0;
 			batch = palloc(SPOCK_EVENT_LOG_BATCH * sizeof(SpockEventLogRecord));
 			while (readable && offset < len)
 			{
@@ -575,6 +695,9 @@ retry:
 						readable = false;
 						break;
 					}
+					if (batch[i].event.event_type != SPOCK_EVENT_RESET_MARKER &&
+						batch[i].event.event_id > log_max_id)
+						log_max_id = batch[i].event.event_id;
 					offset += sizeof(SpockEventLogRecord);
 				}
 			}
@@ -601,10 +724,7 @@ retry:
 			ereport(ERROR,
 					(errcode_for_file_access(),
 					 errmsg("could not truncate file \"%s\": %m", path)));
-		spock_monitor_write_log_header(fd, 0, GetCurrentTimestamp(),
-									   next_event_id);
-		len = sizeof(SpockEventLogHeader);
-		clean_flag_cleared = true;
+		len = 0;
 	}
 
 	log_tail_checked = true;
@@ -613,19 +733,77 @@ retry:
 }
 
 /*
- * Append the ring entries not yet on disk, and keep the header's flags
- * and flush time current.
+ * Make sure the ring entries not yet on disk have ids above everything
+ * the log has or has reserved.
+ *
+ * The restore at startup continues the ids of the log, so this finds
+ * nothing to do.  It is for a start that could not read the log: the ids
+ * then began at 1 again, and records appended with them would be hidden
+ * behind the higher ones written before, from spock.event_log() and from
+ * the next restore.  The entries not yet written, and the next id, are
+ * moved up.  Returns whether an entry of the ring changed, in which case
+ * the caller's copy of the ring is stale.
+ */
+static bool
+spock_monitor_lift_ids(uint64 floor)
+{
+	uint64		oldest;
+	uint64		lowest = 0;
+	uint64		delta = 0;
+	bool		changed = false;
+	int			i;
+
+	LWLockAcquire(SpockMonitorShm->lock, LW_EXCLUSIVE);
+	oldest = SpockMonitorShm->ring_seq - SpockMonitorShm->event_count;
+	for (i = 0; i < SpockMonitorShm->event_count; i++)
+	{
+		int			idx = (SpockMonitorShm->event_head + i) %
+			SpockMonitorShm->event_capacity;
+		SpockMonitorEvent *event = &SpockMonitorShm->events[idx];
+
+		if (oldest + i < SpockMonitorShm->flushed_seq ||
+			event->event_type == SPOCK_EVENT_RESET_MARKER)
+			continue;
+		if (lowest == 0)
+		{
+			lowest = event->event_id;
+			if (lowest >= floor)
+				break;
+			delta = floor - lowest;
+		}
+		event->event_id += delta;
+		changed = true;
+	}
+	if (changed)
+		SpockMonitorShm->next_event_id += delta;
+	else if (lowest == 0 && SpockMonitorShm->next_event_id < floor)
+		SpockMonitorShm->next_event_id = floor;
+	LWLockRelease(SpockMonitorShm->lock);
+
+	if (changed)
+		ereport(LOG,
+				(errmsg("spock monitor: event ids moved up by " UINT64_FORMAT " to continue those of the event log",
+						delta)));
+	return changed;
+}
+
+/*
+ * Append the ring entries not yet on disk, and keep the header's flags,
+ * flush time and ids current.  Without copy only the header of an
+ * existing log is rewritten.
  */
 static void
-spock_monitor_flush_events(bool shutdown, TimestampTz now)
+spock_monitor_flush_events(bool shutdown, bool copy, TimestampTz now)
 {
 	SpockEventLogRecord *recs = NULL;
+	SpockEventLogHeader old_hdr;
 	uint64		first;
 	uint64		last;
 	uint64		oldest;
 	uint64		lost = 0;
 	uint64		next_event_id;
-	int			nrecs;
+	uint64		id_reserved;
+	int			nrecs = 0;
 	int			i;
 	int			fd;
 	off_t		size;
@@ -633,66 +811,88 @@ spock_monitor_flush_events(bool shutdown, TimestampTz now)
 
 	spock_monitor_path(path, SPOCK_EVENT_LOG_FILE);
 
+	fd = spock_monitor_open_event_log(&size, copy, &old_hdr);
+	if (fd < 0)
+		return;
+
+	if (!ids_checked)
+	{
+		uint64		floor = log_max_id + 1;
+
+		/*
+		 * What the log reserved counts unless this run wrote it, which is
+		 * what the restore does when it can read the log.
+		 */
+		if (SpockMonitorShm->id_reserved == 0 && floor < old_hdr.id_reserved)
+			floor = old_hdr.id_reserved;
+		(void) spock_monitor_lift_ids(floor);
+		ids_checked = true;
+	}
+
 	LWLockAcquire(SpockMonitorShm->lock, LW_SHARED);
 	oldest = SpockMonitorShm->ring_seq - SpockMonitorShm->event_count;
 	first = SpockMonitorShm->flushed_seq;
 	last = SpockMonitorShm->ring_seq;
-	LWLockRelease(SpockMonitorShm->lock);
-
-	if (first < oldest)
-	{
-		lost = oldest - first;
-		first = oldest;
-	}
-	nrecs = (int) (last - first);
-
-	/* Allocated outside the lock: palloc may raise. */
-	if (nrecs > 0)
-		recs = palloc(nrecs * sizeof(SpockEventLogRecord));
-
-	LWLockAcquire(SpockMonitorShm->lock, LW_SHARED);
-
-	/*
-	 * The ring may have moved on since the sizes were read: entries added
-	 * after "last" wait for the next flush, entries before "first" that were
-	 * overwritten meanwhile are gone, and a reset may have packed the ring
-	 * and moved flushed_seq up.  Only fewer entries than planned can result,
-	 * so the buffer is large enough.
-	 */
-	oldest = SpockMonitorShm->ring_seq - SpockMonitorShm->event_count;
-	if (first < SpockMonitorShm->flushed_seq)
-		first = SpockMonitorShm->flushed_seq;
-	if (first < oldest)
-	{
-		lost += oldest - first;
-		first = oldest;
-	}
-	nrecs = first < last ? (int) (last - first) : 0;
-	for (i = 0; i < nrecs; i++)
-	{
-		int			idx = (SpockMonitorShm->event_head +
-						   (int) (first - oldest) + i) %
-			SpockMonitorShm->event_capacity;
-
-		recs[i].event = SpockMonitorShm->events[idx];
-	}
 	next_event_id = SpockMonitorShm->next_event_id;
 	LWLockRelease(SpockMonitorShm->lock);
 
-	for (i = 0; i < nrecs; i++)
+	if (copy)
 	{
-		INIT_CRC32C(recs[i].crc);
-		COMP_CRC32C(recs[i].crc, &recs[i].event, sizeof(SpockMonitorEvent));
-		FIN_CRC32C(recs[i].crc);
+		if (first < oldest)
+		{
+			lost = oldest - first;
+			first = oldest;
+		}
+		nrecs = (int) (last - first);
+
+		/* Allocated outside the lock: palloc may raise. */
+		if (nrecs > 0)
+			recs = palloc(nrecs * sizeof(SpockEventLogRecord));
+
+		LWLockAcquire(SpockMonitorShm->lock, LW_SHARED);
+
+		/*
+		 * The ring may have moved on since the sizes were read: entries added
+		 * after "last" wait for the next flush, entries before "first" that
+		 * were overwritten meanwhile are gone, and a reset may have packed
+		 * the ring and moved flushed_seq up.  Only fewer entries than planned
+		 * can result, so the buffer is large enough.
+		 */
+		oldest = SpockMonitorShm->ring_seq - SpockMonitorShm->event_count;
+		if (first < SpockMonitorShm->flushed_seq)
+			first = SpockMonitorShm->flushed_seq;
+		if (first < oldest)
+		{
+			lost += oldest - first;
+			first = oldest;
+		}
+		nrecs = first < last ? (int) (last - first) : 0;
+		for (i = 0; i < nrecs; i++)
+		{
+			int			idx = (SpockMonitorShm->event_head +
+							   (int) (first - oldest) + i) %
+				SpockMonitorShm->event_capacity;
+
+			recs[i].event = SpockMonitorShm->events[idx];
+		}
+		next_event_id = SpockMonitorShm->next_event_id;
+		LWLockRelease(SpockMonitorShm->lock);
+
+		for (i = 0; i < nrecs; i++)
+		{
+			INIT_CRC32C(recs[i].crc);
+			COMP_CRC32C(recs[i].crc, &recs[i].event, sizeof(SpockMonitorEvent));
+			FIN_CRC32C(recs[i].crc);
+		}
+
+		if (lost > 0)
+			ereport(LOG,
+					(errmsg("spock monitor: " UINT64_FORMAT " events were overwritten before they were written to the event log",
+							lost)));
 	}
 
-	if (lost > 0)
-		ereport(LOG,
-				(errmsg("spock monitor: " UINT64_FORMAT " events were overwritten before they were written to the event log",
-						lost)));
-
-	fd = spock_monitor_open_event_log(&size, next_event_id);
-
+	if (size == 0)
+		size = sizeof(SpockEventLogHeader);
 	if (nrecs > 0)
 	{
 		spock_monitor_write_all(fd, recs, nrecs * sizeof(SpockEventLogRecord),
@@ -701,30 +901,42 @@ spock_monitor_flush_events(bool shutdown, TimestampTz now)
 	}
 
 	/*
-	 * The clean flag of the previous run is cleared by the first flush of
-	 * this one, so a crash from here on reads as such.  It is set again by
-	 * the shutdown flush, after the last records.  The next event id goes
-	 * with it, so that ids handed out after this flush and lost in a crash
-	 * are not handed out again.
+	 * The header says whether the log was closed by a shutdown, which only
+	 * the shutdown flush sets, and which ids may have been handed out.  A
+	 * run that ends in a crash loses the ids it gave to events it had not
+	 * written yet, so a block of them is reserved here ahead of use, and the
+	 * next run starts after the block.  A request to flush comes when half
+	 * of it is used.
 	 */
+	id_reserved = shutdown ? next_event_id :
+		next_event_id + SPOCK_EVENT_ID_BLOCK;
 	spock_monitor_write_log_header(fd,
 								   shutdown ? SPOCK_EVENT_LOG_CLEAN_SHUTDOWN : 0,
-								   now, next_event_id);
+								   copy ? now : old_hdr.last_flush_time,
+								   next_event_id, id_reserved);
 	clean_flag_cleared = true;
 
+	/*
+	 * Not data_sync_elevel(): a PANIC is for files the server cannot run
+	 * without.  The records stay in the ring and are written again by the
+	 * next flush, and a reader drops a record it has seen by its id.
+	 */
 	if (pg_fsync(fd) != 0)
-		ereport(data_sync_elevel(ERROR),
+		ereport(ERROR,
 				(errcode_for_file_access(),
 				 errmsg("could not fsync file \"%s\": %m", path)));
+	flush_fd = -1;
 	if (CloseTransientFile(fd) != 0)
 		ereport(ERROR,
 				(errcode_for_file_access(),
 				 errmsg("could not close file \"%s\": %m", path)));
-	flush_fd = -1;
+	if (old_hdr.magic == 0)
+		spock_monitor_fsync_dir();
 
 	LWLockAcquire(SpockMonitorShm->lock, LW_EXCLUSIVE);
-	if (SpockMonitorShm->flushed_seq < last)
+	if (copy && SpockMonitorShm->flushed_seq < last)
 		SpockMonitorShm->flushed_seq = last;
+	SpockMonitorShm->id_reserved = id_reserved;
 	LWLockRelease(SpockMonitorShm->lock);
 
 	if (recs != NULL)
@@ -960,22 +1172,25 @@ spock_monitor_flush_stats(void)
 
 	spock_monitor_write_all(fd, image, len, 0, tmppath);
 
+	/* Not data_sync_elevel(), see spock_monitor_flush_events(). */
 	if (pg_fsync(fd) != 0)
-		ereport(data_sync_elevel(ERROR),
+		ereport(ERROR,
 				(errcode_for_file_access(),
 				 errmsg("could not fsync file \"%s\": %m", tmppath)));
+	flush_fd = -1;
 	if (CloseTransientFile(fd) != 0)
 		ereport(ERROR,
 				(errcode_for_file_access(),
 				 errmsg("could not close file \"%s\": %m", tmppath)));
-	flush_fd = -1;
 
-	if (durable_rename(tmppath, path, LOG) != 0)
-		ereport(ERROR,
-				(errmsg("could not rename \"%s\" to \"%s\"", tmppath, path)));
+	spock_monitor_rename(tmppath, path);
 
 	if (last_stats_image != NULL)
+	{
 		pfree(last_stats_image);
+		last_stats_image = NULL;
+		last_stats_len = 0;
+	}
 	last_stats_image = MemoryContextAlloc(TopMemoryContext, len);
 	memcpy(last_stats_image, image, len);	/* nosemgrep */
 	last_stats_len = len;
@@ -988,65 +1203,117 @@ spock_monitor_flush_stats(void)
  */
 
 /*
- * Call cb for every readable record of one log file, oldest first, until
- * it returns false.  Returns whether the file exists and is one of this
- * server.  A record with a bad CRC ends the scan of the file: everything
- * after it was written after a crash cut it short.
+ * Open a log file for reading.  Returns -1 when there is none or it is
+ * not one of this server.  header gets its header, zeroed where a torn
+ * write left it unusable; the records are read all the same.
  */
-static bool
-spock_monitor_scan_file(const char *name, SpockEventLogCallback cb,
-						void *arg, SpockEventLogHeader *header)
+static int
+spock_monitor_open_log(const char *name, SpockEventLogHeader *header)
 {
 	char		path[MAXPGPATH];
 	int			fd;
 	off_t		len;
-	off_t		offset;
 	SpockEventLogHeader hdr;
-	SpockEventLogRecord *batch;
-	bool		keep_going = true;
+	bool		ok = false;
 
+	memset(header, 0, sizeof(SpockEventLogHeader));
 	spock_monitor_path(path, name);
 
 	fd = OpenTransientFile(path, O_RDONLY | PG_BINARY);
 	if (fd < 0)
 	{
 		if (errno == ENOENT)
-			return false;
+			return -1;
 		ereport(ERROR,
 				(errcode_for_file_access(),
 				 errmsg("could not open file \"%s\": %m", path)));
 	}
 
+	PG_TRY();
+	{
+		len = lseek(fd, 0, SEEK_END);
+		if (len >= (off_t) sizeof(SpockEventLogHeader))
+		{
+			spock_monitor_read_all(fd, &hdr, sizeof(hdr), 0, path);
+			if (spock_monitor_log_header_ok(&hdr))
+			{
+				ok = true;
+				if (spock_monitor_log_header_whole(&hdr))
+					*header = hdr;
+			}
+			else
+				ereport(LOG,
+						(errmsg("spock event log \"%s\" belongs to another server or version, ignored",
+								path)));
+		}
+	}
+	PG_CATCH();
+	{
+		CloseTransientFile(fd);
+		PG_RE_THROW();
+	}
+	PG_END_TRY();
+
+	if (!ok)
+	{
+		CloseTransientFile(fd);
+		return -1;
+	}
+	return fd;
+}
+
+/*
+ * Call cb for every readable record of an open log file, oldest first,
+ * until it returns false.  A record with a bad CRC ends the scan:
+ * everything after it was written after a crash cut it short.  So does
+ * the end of the file when it comes before the size measured, since the
+ * supervisor may have cut an unreadable tail off meanwhile.
+ */
+static void
+spock_monitor_scan_fd(int fd, const char *name, SpockEventLogCallback cb,
+					  void *arg)
+{
+	char		path[MAXPGPATH];
+	off_t		len;
+	off_t		offset;
+	SpockEventLogRecord *batch;
+	bool		keep_going = true;
+
+	spock_monitor_path(path, name);
+
 	len = lseek(fd, 0, SEEK_END);
-	if (len < (off_t) sizeof(SpockEventLogHeader))
-	{
-		CloseTransientFile(fd);
-		return false;
-	}
-
-	spock_monitor_read_all(fd, &hdr, sizeof(hdr), 0, path);
-	if (!spock_monitor_log_header_ok(&hdr))
-	{
-		CloseTransientFile(fd);
-		ereport(LOG,
-				(errmsg("spock event log \"%s\" belongs to another server or version, ignored",
-						path)));
-		return false;
-	}
-	if (header != NULL)
-		*header = hdr;
-
 	batch = palloc(SPOCK_EVENT_LOG_BATCH * sizeof(SpockEventLogRecord));
 	offset = sizeof(SpockEventLogHeader);
 	while (keep_going && offset + (off_t) sizeof(SpockEventLogRecord) <= len)
 	{
 		int			n = (int) Min((len - offset) / sizeof(SpockEventLogRecord),
 								  SPOCK_EVENT_LOG_BATCH);
+		Size		want = n * sizeof(SpockEventLogRecord);
+		Size		got = 0;
 		int			i;
 
-		spock_monitor_read_all(fd, batch, n * sizeof(SpockEventLogRecord),
-							   offset, path);
-		offset += n * sizeof(SpockEventLogRecord);
+		while (got < want)
+		{
+			ssize_t		r;
+
+			r = pg_pread(fd, (char *) batch + got, want - got, offset + got);
+			if (r < 0)
+			{
+				if (errno == EINTR)
+					continue;
+				ereport(ERROR,
+						(errcode_for_file_access(),
+						 errmsg("could not read file \"%s\": %m", path)));
+			}
+			if (r == 0)
+				break;
+			got += r;
+		}
+		if (got < want)
+		{
+			n = got / sizeof(SpockEventLogRecord);
+			keep_going = false;
+		}
 
 		for (i = 0; i < n; i++)
 		{
@@ -1060,7 +1327,7 @@ spock_monitor_scan_file(const char *name, SpockEventLogCallback cb,
 				ereport(LOG,
 						(errmsg("spock event log \"%s\" has a damaged record at offset %lld, the rest is ignored",
 								path,
-								(long long) (offset - (n - i) * sizeof(SpockEventLogRecord)))));
+								(long long) (offset + i * sizeof(SpockEventLogRecord)))));
 				keep_going = false;
 				break;
 			}
@@ -1074,18 +1341,18 @@ spock_monitor_scan_file(const char *name, SpockEventLogCallback cb,
 				break;
 			}
 		}
+		offset += want;
 	}
 
 	pfree(batch);
-	CloseTransientFile(fd);
-	return true;
 }
 
 /*
  * Scan the rotated log, then the current one, whose header is returned.
  * Returns whether either exists.  Without a current log, as after a crash
  * between a rotation and the next flush, the rotated one's header stands
- * in: it was rewritten by the flush that rotated it.
+ * in: it was rewritten by the flush that rotated it.  Only for the
+ * restore, which is alone with the files.
  */
 static bool
 spock_monitor_scan_log(SpockEventLogCallback cb, void *arg,
@@ -1093,17 +1360,29 @@ spock_monitor_scan_log(SpockEventLogCallback cb, void *arg,
 {
 	SpockEventLogHeader old_hdr;
 	SpockEventLogHeader hdr;
-	bool		found_old;
-	bool		found;
+	volatile int old_fd = -1;
+	volatile int fd = -1;
 
-	memset(&old_hdr, 0, sizeof(old_hdr));
-	memset(&hdr, 0, sizeof(hdr));
-	found_old = spock_monitor_scan_file(SPOCK_EVENT_LOG_OLD, cb, arg, &old_hdr);
-	found = spock_monitor_scan_file(SPOCK_EVENT_LOG_FILE, cb, arg, &hdr);
+	PG_TRY();
+	{
+		old_fd = spock_monitor_open_log(SPOCK_EVENT_LOG_OLD, &old_hdr);
+		fd = spock_monitor_open_log(SPOCK_EVENT_LOG_FILE, &hdr);
+		if (old_fd >= 0 && cb != NULL)
+			spock_monitor_scan_fd(old_fd, SPOCK_EVENT_LOG_OLD, cb, arg);
+		if (fd >= 0 && cb != NULL)
+			spock_monitor_scan_fd(fd, SPOCK_EVENT_LOG_FILE, cb, arg);
+	}
+	PG_FINALLY();
+	{
+		if (old_fd >= 0)
+			CloseTransientFile(old_fd);
+		if (fd >= 0)
+			CloseTransientFile(fd);
+	}
+	PG_END_TRY();
 
-	if (header != NULL)
-		*header = found ? hdr : old_hdr;
-	return found || found_old;
+	*header = fd >= 0 ? hdr : old_hdr;
+	return fd >= 0 || old_fd >= 0;
 }
 
 
@@ -1206,10 +1485,6 @@ spock_monitor_restore_cb(const SpockMonitorEvent *event, void *arg)
 }
 
 /*
- * Read stats.dat into the two hash tables.  Returns the number of entries
- * restored, or -1 when there is no file.
- */
-/*
  * Read and check stats.dat.  Returns the file in memory, or NULL when
  * there is none or it is not usable, which is logged.
  */
@@ -1247,8 +1522,15 @@ spock_monitor_read_stats(Size *len)
 	}
 
 	image = palloc(size);
-	spock_monitor_read_all(fd, image, size, 0, path);
-	CloseTransientFile(fd);
+	PG_TRY();
+	{
+		spock_monitor_read_all(fd, image, size, 0, path);
+	}
+	PG_FINALLY();
+	{
+		CloseTransientFile(fd);
+	}
+	PG_END_TRY();
 
 	hdr = (SpockStatsFileHeader *) image;
 	if (hdr->magic != SPOCK_STATS_MAGIC ||
@@ -1475,12 +1757,101 @@ spock_monitor_record_start(int nevents, int nstats, bool found, bool clean,
 	spock_monitor_ring_put(&event);
 }
 
+/* Callback of a scan that only looks for the highest event id. */
+static bool
+spock_monitor_max_id_cb(const SpockMonitorEvent *event, void *arg)
+{
+	SpockRestoreState *state = arg;
+
+	if (event->event_type != SPOCK_EVENT_RESET_MARKER &&
+		event->event_id > state->max_id)
+		state->max_id = event->event_id;
+	return true;
+}
+
+/*
+ * Write the header of the event log at startup: the log is open again,
+ * so not cleanly closed, and a new block of ids is reserved from where
+ * this run starts.  With that on disk before the first id is handed out,
+ * a run that crashes before its first flush does not give its ids away a
+ * second time either.  A file that is not ours is left to the flusher.
+ */
+static void
+spock_monitor_stamp_log(bool create, TimestampTz last_flush,
+						uint64 next_event_id)
+{
+	char		dir[MAXPGPATH];
+	char		path[MAXPGPATH];
+	volatile int fd = -1;
+	uint64		id_reserved = next_event_id + SPOCK_EVENT_ID_BLOCK;
+
+	snprintf(dir, sizeof(dir), "%s/%s", DataDir, SPOCK_RES_DIRNAME);
+	spock_monitor_path(path, SPOCK_EVENT_LOG_FILE);
+
+	PG_TRY();
+	{
+		off_t		len;
+		bool		usable = true;
+
+		if (create)
+			(void) pg_mkdir_p(dir, S_IRWXU);
+		fd = OpenTransientFile(path,
+							   O_RDWR | (create ? O_CREAT : 0) | PG_BINARY);
+		if (fd < 0 && !(errno == ENOENT && !create))
+			ereport(ERROR,
+					(errcode_for_file_access(),
+					 errmsg("could not open file \"%s\": %m", path)));
+
+		if (fd >= 0)
+		{
+			len = lseek(fd, 0, SEEK_END);
+			if (len >= (off_t) sizeof(SpockEventLogHeader))
+			{
+				SpockEventLogHeader hdr;
+
+				spock_monitor_read_all(fd, &hdr, sizeof(hdr), 0, path);
+				usable = spock_monitor_log_header_ok(&hdr);
+			}
+			else if (len != 0 && ftruncate(fd, 0) != 0)
+				ereport(ERROR,
+						(errcode_for_file_access(),
+						 errmsg("could not truncate file \"%s\": %m", path)));
+
+			if (usable)
+			{
+				spock_monitor_write_log_header(fd, 0, last_flush,
+											   next_event_id, id_reserved);
+				if (pg_fsync(fd) != 0)
+					ereport(ERROR,
+							(errcode_for_file_access(),
+							 errmsg("could not fsync file \"%s\": %m", path)));
+				if (len == 0)
+					spock_monitor_fsync_dir();
+				SpockMonitorShm->id_reserved = id_reserved;
+			}
+		}
+	}
+	PG_CATCH();
+	{
+		EmitErrorReport();
+		FlushErrorState();
+	}
+	PG_END_TRY();
+
+	if (fd >= 0)
+		CloseTransientFile(fd);
+}
+
 /*
  * Read the files of the previous run into the fresh shared memory
  * structures.  Called from spock_monitor_shmem_startup() when the
  * structures were just created, with AddinShmemInitLock held, so no
  * other process can see them yet.  Nothing here may stop the server from
  * starting: a problem with a file is logged and the file ignored.
+ *
+ * With the copy turned off nothing is loaded, but the event ids still
+ * continue those of a log that exists, so that turning the copy on later
+ * appends ids in order.
  */
 void
 spock_monitor_restore(void)
@@ -1489,19 +1860,20 @@ spock_monitor_restore(void)
 	MemoryContext oldcxt;
 	SpockRestoreState state = {0};
 	SpockEventLogHeader hdr;
-	int			nstats;
+	int			nstats = 0;
+	bool		load = spock_monitor_flush_interval > 0;
 	bool		clean = false;
 	TimestampTz last_flush = 0;
 	uint64		next_event_id = 0;
 	bool		found = false;
+	bool		have_log = false;
+	bool		ids_known = false;
 
 	Assert(LWLockHeldByMe(AddinShmemInitLock));
 	Assert(SpockMonitorShm != NULL && SpockMonitorStatsHash != NULL);
 	Assert(SpockHash != NULL);
 
-	if (spock_monitor_flush_interval == 0)
-		return;
-
+	memset(&hdr, 0, sizeof(hdr));
 	restore_context = AllocSetContextCreate(CurrentMemoryContext,
 											"spock monitor restore",
 											ALLOCSET_DEFAULT_SIZES);
@@ -1509,21 +1881,23 @@ spock_monitor_restore(void)
 
 	PG_TRY();
 	{
-		nstats = spock_monitor_restore_stats();
-		if (nstats >= 0)
-			found = true;
-		else
-			nstats = 0;
-
-		if (spock_monitor_scan_log(spock_monitor_restore_cb, &state, &hdr))
+		if (load)
 		{
-			found = true;
-			clean = (hdr.flags & SPOCK_EVENT_LOG_CLEAN_SHUTDOWN) != 0;
-			last_flush = hdr.last_flush_time;
-			next_event_id = hdr.next_event_id;
+			nstats = spock_monitor_restore_stats();
+			if (nstats >= 0)
+				found = true;
+			else
+				nstats = 0;
 		}
-		else if (state.nevents > 0 || state.nskipped > 0)
-			found = true;
+
+		have_log = spock_monitor_scan_log(load ? spock_monitor_restore_cb : NULL,
+										  &state, &hdr);
+
+		/* Without a whole header the ids have to come from the records. */
+		if (have_log && !load && hdr.magic == 0)
+			(void) spock_monitor_scan_log(spock_monitor_max_id_cb, &state,
+										  &hdr);
+		ids_known = true;
 	}
 	PG_CATCH();
 	{
@@ -1536,22 +1910,47 @@ spock_monitor_restore(void)
 	MemoryContextSwitchTo(oldcxt);
 	MemoryContextDelete(restore_context);
 
-	/*
-	 * Ids continue after the highest one on disk.  After a crash the previous
-	 * run may have handed out ids beyond that, for events it had not written
-	 * yet; it cannot have gone further than a ring's worth past its last
-	 * flush without a flush being asked for, so that many are left out rather
-	 * than given to new events.  Everything in the ring so far is on disk
-	 * already.
-	 */
-	if (!clean)
-		next_event_id += SpockMonitorShm->event_capacity;
+	if (have_log && ids_known)
+	{
+		found = found || load;
+		clean = (hdr.flags & SPOCK_EVENT_LOG_CLEAN_SHUTDOWN) != 0;
+		last_flush = hdr.last_flush_time;
+
+		/*
+		 * Ids continue after the highest one handed out.  A run that shut
+		 * down cleanly wrote its next id.  One that did not had reserved a
+		 * block of ids on disk before it used them, and this run starts
+		 * after the block.  Without a whole header neither is known, and a
+		 * block is left out after the highest id found.
+		 */
+		if (clean)
+			next_event_id = hdr.next_event_id;
+		else if (hdr.id_reserved != 0)
+			next_event_id = hdr.id_reserved;
+		else
+			next_event_id = state.max_id + 1 + SPOCK_EVENT_ID_BLOCK;
+	}
 	if (next_event_id < state.max_id + 1)
 		next_event_id = state.max_id + 1;
 	if (SpockMonitorShm->next_event_id < next_event_id)
 		SpockMonitorShm->next_event_id = next_event_id;
+
+	/* Everything in the ring so far is on disk already. */
 	SpockMonitorShm->flushed_seq = SpockMonitorShm->ring_seq;
 
+	/*
+	 * When the log could not be read the ids are not known, and the header
+	 * is left as it is: the first flush moves the ids up from what it finds
+	 * there, see spock_monitor_lift_ids().
+	 */
+	if (ids_known && (load || have_log))
+		spock_monitor_stamp_log(load, last_flush,
+								SpockMonitorShm->next_event_id);
+
+	if (!load)
+		return;
+
+	SpockMonitorShm->restore_loaded = ids_known;
 	SpockMonitorShm->restored = found;
 	SpockMonitorShm->prior_shutdown_clean = clean;
 	SpockMonitorShm->restored_events = state.nevents;
@@ -1701,6 +2100,9 @@ spock_get_event_log(PG_FUNCTION_ARGS)
 {
 	ReturnSetInfo *rsinfo = (ReturnSetInfo *) fcinfo->resultinfo;
 	SpockEventLogScan scan;
+	SpockEventLogHeader hdr;
+	volatile int fd = -1;
+	volatile int old_fd = -1;
 
 	if (SpockMonitorShm == NULL)
 		ereport(ERROR,
@@ -1722,9 +2124,40 @@ spock_get_event_log(PG_FUNCTION_ARGS)
 	if (scan.max_rows <= 0)
 		PG_RETURN_VOID();
 
-	spock_monitor_scan_log(spock_monitor_find_reset_cb, &scan, NULL);
-	scan.pos = 0;
-	spock_monitor_scan_log(spock_monitor_event_log_cb, &scan, NULL);
+	/*
+	 * Both files are opened once and read twice through the same
+	 * descriptors, so that a rotation by the supervisor in between changes
+	 * neither the records seen nor their positions.  The current log is
+	 * opened first: if it is rotated before the other open, that open gets
+	 * the same file, whose records are dropped by their ids the second time.
+	 */
+	PG_TRY();
+	{
+		fd = spock_monitor_open_log(SPOCK_EVENT_LOG_FILE, &hdr);
+		old_fd = spock_monitor_open_log(SPOCK_EVENT_LOG_OLD, &hdr);
+
+		if (old_fd >= 0)
+			spock_monitor_scan_fd(old_fd, SPOCK_EVENT_LOG_OLD,
+								  spock_monitor_find_reset_cb, &scan);
+		if (fd >= 0)
+			spock_monitor_scan_fd(fd, SPOCK_EVENT_LOG_FILE,
+								  spock_monitor_find_reset_cb, &scan);
+		scan.pos = 0;
+		if (old_fd >= 0)
+			spock_monitor_scan_fd(old_fd, SPOCK_EVENT_LOG_OLD,
+								  spock_monitor_event_log_cb, &scan);
+		if (fd >= 0 && scan.nrows < scan.max_rows)
+			spock_monitor_scan_fd(fd, SPOCK_EVENT_LOG_FILE,
+								  spock_monitor_event_log_cb, &scan);
+	}
+	PG_FINALLY();
+	{
+		if (old_fd >= 0)
+			CloseTransientFile(old_fd);
+		if (fd >= 0)
+			CloseTransientFile(fd);
+	}
+	PG_END_TRY();
 
 	PG_RETURN_VOID();
 }

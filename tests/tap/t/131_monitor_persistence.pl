@@ -121,6 +121,15 @@ is_true(2, "SELECT xacts_applied >= $xacts_before FROM $stats",
         'xacts_applied was kept');
 is_true(2, "SELECT n_tup_ins >= $ins_before FROM $sub_rows",
         'the channel counters were kept');
+
+# A second crash right away, before anything is asked to be written, does
+# not hand out the ids of the run in between again.
+my $max_id_run = scalar_query(2, "SELECT max(event_id) FROM spock.events");
+crash_and_start(2);
+ok(replicating(2, 'sub_n2_n1'), 'n2 replicates again after a second crash');
+is_true(2, "SELECT min(event_id) > $max_id_run FROM spock.events " .
+           "WHERE event_time > (SELECT spock_started_at FROM spock.node_status)",
+        'no event id of the crashed run is used again');
 is_true(2, "SELECT NOT prior_shutdown_clean AND events_restored >= $events_before " .
            "FROM spock.node_status",
         'node_status reports the crash and the restored events');
@@ -173,7 +182,22 @@ is_true(2, "SELECT events_restored IS NULL AND prior_shutdown_clean IS NULL " .
         'nothing was restored');
 is(scalar_query(2, "SELECT count(*) FROM spock.events WHERE event_type = 'node_started'"),
    '0', 'no node_started event without the copy');
+
+# Event ids still continue those of the log, so that turning the copy on
+# later appends them in order and spock.event_log() shows them.
+my $max_id_disk = scalar_query(2, "SELECT max(event_id) FROM spock.event_log(0, 100000)");
+psql_or_bail(2, "SELECT spock.repair_mode(true)");
+psql_or_bail(2, "SELECT spock.repair_mode(false)");
+is_true(2, "SELECT min(event_id) > $max_id_disk FROM spock.events",
+        'ids recorded with the copy off are above those on disk');
+my $max_id_off = scalar_query(2, "SELECT max(event_id) FROM spock.events");
 psql_or_bail(2, "ALTER SYSTEM RESET spock.monitor_flush_interval");
+psql_or_bail(2, "SELECT pg_reload_conf()");
+ok(poll_query_until(2, "SELECT spock.monitor_flush()", 't', 30),
+   'the copy is turned on by a reload');
+is_true(2, "SELECT count(*) >= 2 FROM spock.event_log(0, 100000) " .
+           "WHERE event_id > $max_id_disk AND event_id <= $max_id_off",
+        'event_log() shows the events recorded while the copy was off');
 psql_or_bail(2, "ALTER SYSTEM RESET spock.event_history_size");
 
 # =============================================================================

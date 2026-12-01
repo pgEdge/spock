@@ -84,9 +84,12 @@ uses, with mode 0600.
 
 **events.log** starts with a header: magic, format version, system
 identifier, the record size, a flags word with one bit,
-`CLEAN_SHUTDOWN`, the time of the last flush and the ring's next event
-id at that flush. Each record is one `SpockMonitorEvent` followed by a
-`pg_crc32c` of the event. The reader stops at the first short read or
+`CLEAN_SHUTDOWN`, the time of the last flush, the ring's next event id
+at that flush, the first event id that is not reserved yet, and a
+`pg_crc32c` of the header. The header is rewritten in place at every
+flush; when a crash tears it, the records are still read and only the
+header's values are not used. Each record is one `SpockMonitorEvent`
+followed by a `pg_crc32c` of the event. The reader stops at the first short read or
 bad CRC, which is how a tail torn by a crash is cut off. The first
 flush of a run truncates such a tail, a partial record as well as whole
 records that never made it to disk, so what this run appends follows a
@@ -94,15 +97,20 @@ readable record. Records are never rewritten after that, so a flush is
 one `write()` of the new records and one `fsync()`.
 
 When `events.log` grows past `spock.event_log_max_size` the supervisor
-renames it to `events.log.old` with `durable_rename()` and starts a new
-file. Only one old file is kept, so the retention is between one and two
+renames it to `events.log.old` and starts a new file. A file found in
+its place that belongs to another server or format version is moved to
+`events.log.unusable`, not over `events.log.old`. Only one old file is kept, so the retention is between one and two
 times the size setting. With the default of 64 MB that is about 110,000
 to 220,000 events.
 
 **stats.dat** is written like resource.dat: header with magic, version
 and system identifier, then the subscription counter entries and the
 channel counter entries, to a temporary file, `fsync()`, then
-`durable_rename()`. Each subscription entry stores the key, the
+`rename()` and an `fsync()` of the directory. A failed `fsync()` of
+these files is an ERROR that the supervisor logs and tries again at the
+next flush. It is not the PANIC that `data_sync_elevel()` and
+`durable_rename()` raise for the server's own data, since the files are
+a copy of what is in memory. Each subscription entry stores the key, the
 counters, the counter times, the last error fields and `stats_reset`. It
 does not store `nattached`, `dropped` or the spinlock. Entries marked
 `dropped` are not written. Each channel entry stores its key and
@@ -164,7 +172,29 @@ nothing on an idle one.
 On clean shutdown `spock_supervisor_on_exit()` runs one last flush, then
 sets the `CLEAN_SHUTDOWN` flag in the header of `events.log` with a
 `pwrite()` at offset 0 and an `fsync()`. The flag is cleared by the
-first flush after a start.
+restore at the next start, before any event of that run gets an id.
+
+### Event ids
+
+An event gets its id in shared memory, before it is on disk, so a crash
+loses the ids handed out since the last flush. To never give one of
+them to another event, ids are reserved on disk before they are used:
+every header write stores `next_event_id` plus a block of 1,048,576 as
+the first id not reserved, and a process that sees half of the block
+used asks the supervisor for a flush. A run that follows a clean
+shutdown starts at the header's next id, and one that follows a crash
+starts at the first id not reserved. The restore writes the header with
+a new block before the first id of the run is handed out, so two
+crashes in a row do not repeat an id either. Ids could only repeat if
+the log could not be written while more than a million events were
+recorded, followed by a crash.
+
+With `spock.monitor_flush_interval = 0` no record and no counter is
+written or loaded, but the header of an existing log is still read at
+start and kept current, so ids continue and the copy can be turned on
+later by a reload. If a start cannot read the log at all, the first
+flush that can moves the ids of the events not yet written above
+everything in the file.
 
 ### Restore
 
@@ -179,11 +209,8 @@ does, reads the files back:
    the file is ignored, as with resource.dat.
 2. `events.log.old` then `events.log` are read and the last
    `event_capacity` records with a good CRC are placed into the ring in
-   id order. `next_event_id` continues from the header's value, plus a
-   ring's worth after a crash, since the previous run may have handed
-   out ids for events it had not written yet. Ids therefore never
-   repeat, and `spock.events` after a restart shows what it showed
-   before.
+   id order. `next_event_id` continues as described under Event ids,
+   and `spock.events` after a restart shows what it showed before.
 3. One event of a new type `node_started` is appended. Its detail says
    how many events and counter entries were restored, the time of the
    last flush, and whether the previous shutdown was clean. After a
@@ -229,7 +256,7 @@ Nothing existing changes shape. New:
 
 | Name | Default | Context | Meaning |
 |------|---------|---------|---------|
-| `spock.monitor_flush_interval` | `5s` | SIGHUP | How often the supervisor writes. `0` disables writing and restoring, which gives the behaviour of today. |
+| `spock.monitor_flush_interval` | `5s` | SIGHUP | How often the supervisor writes. `0` disables writing and restoring, which gives the behaviour of today, except that event ids continue those of an existing log. |
 | `spock.event_log_max_size` | `64MB` | SIGHUP | Size at which `events.log` is rotated. |
 
 `spock.event_history_size` keeps its meaning: the size of the ring in

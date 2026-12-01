@@ -278,7 +278,9 @@ spock_monitor_shmem_startup(bool found)
 		SpockMonitorShm->flush_generation = 0;
 		SpockMonitorShm->flush_requested = false;
 		SpockMonitorShm->last_flush_time = 0;
+		SpockMonitorShm->id_reserved = 0;
 		SpockMonitorShm->restored = false;
+		SpockMonitorShm->restore_loaded = false;
 		SpockMonitorShm->prior_shutdown_clean = false;
 		SpockMonitorShm->restored_events = 0;
 		SpockMonitorShm->restored_stats = 0;
@@ -375,6 +377,7 @@ spock_monitor_append_event(SpockMonitorEventType type, Oid subid,
 {
 	SpockMonitorEvent event;
 	uint64		unflushed;
+	bool		ids_low;
 
 	if (SpockMonitorShm == NULL || MyProc == NULL)
 		return;
@@ -395,6 +398,9 @@ spock_monitor_append_event(SpockMonitorEventType type, Oid subid,
 	LWLockAcquire(SpockMonitorShm->lock, LW_EXCLUSIVE);
 	spock_monitor_ring_put(&event);
 	unflushed = SpockMonitorShm->ring_seq - SpockMonitorShm->flushed_seq;
+	ids_low = SpockMonitorShm->id_reserved != 0 &&
+		SpockMonitorShm->next_event_id + SPOCK_EVENT_ID_BLOCK / 2 >
+		SpockMonitorShm->id_reserved;
 	LWLockRelease(SpockMonitorShm->lock);
 
 	/*
@@ -406,6 +412,17 @@ spock_monitor_append_event(SpockMonitorEventType type, Oid subid,
 	if (SpockMonitorEventInfos[type].severity != SPOCK_SEVERITY_INFO ||
 		unflushed >= (uint64) (SpockMonitorShm->event_capacity / 4))
 		spock_monitor_request_flush();
+
+	/*
+	 * Half of the ids reserved on disk are used.  The supervisor reserves
+	 * more, also when the copy is turned off.
+	 */
+	if (ids_low)
+	{
+		SpockMonitorShm->flush_requested = true;
+		if (SpockCtx != NULL && SpockCtx->supervisor != NULL)
+			SetLatch(&SpockCtx->supervisor->procLatch);
+	}
 }
 
 /*
@@ -1315,6 +1332,7 @@ Datum
 spock_reset_events(PG_FUNCTION_ARGS)
 {
 	SpockMonitorEvent *kept;
+	SpockMonitorEvent marker;
 	int			nkept = 0;
 	int			nkept_unflushed = 0;
 	uint64		oldest;
@@ -1362,19 +1380,15 @@ spock_reset_events(PG_FUNCTION_ARGS)
 	/*
 	 * The event log on disk still has the dropped events.  A marker in the
 	 * ring, written to the log in order with the events, tells the restore
-	 * and spock.event_log() to forget those before it.
+	 * and spock.event_log() to forget those before it.  It is left also
+	 * with the copy turned off, for the case that it is turned on later.
 	 */
-	if (spock_monitor_flush_interval > 0)
-	{
-		SpockMonitorEvent marker;
-
-		memset(&marker, 0, sizeof(marker));
-		marker.event_time = GetCurrentTimestamp();
-		marker.event_type = SPOCK_EVENT_RESET_MARKER;
-		marker.dboid = MyDatabaseId;
-		marker.pid = MyProcPid;
-		spock_monitor_ring_put(&marker);
-	}
+	memset(&marker, 0, sizeof(marker));
+	marker.event_time = GetCurrentTimestamp();
+	marker.event_type = SPOCK_EVENT_RESET_MARKER;
+	marker.dboid = MyDatabaseId;
+	marker.pid = MyProcPid;
+	spock_monitor_ring_put(&marker);
 	LWLockRelease(SpockMonitorShm->lock);
 
 	pfree(kept);

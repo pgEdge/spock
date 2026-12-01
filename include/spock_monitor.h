@@ -20,6 +20,12 @@
 #include "utils/elog.h"
 #include "utils/hsearch.h"
 
+/*
+ * Event ids are reserved in the header of the on-disk event log in blocks
+ * of this many before they are handed out, see spock_monitor_persist.c.
+ */
+#define SPOCK_EVENT_ID_BLOCK		UINT64CONST(1048576)
+
 /* Longest text kept for an event detail or an error message. */
 #define SPOCK_MONITOR_MESSAGE_LEN	512
 
@@ -167,9 +173,11 @@ typedef struct SpockMonitorShmem
 	uint64		flush_generation;	/* completed flushes */
 	bool		flush_requested;	/* flush at the next wakeup */
 	TimestampTz last_flush_time;
+	uint64		id_reserved;	/* ids below this are reserved on disk, or 0 */
 
 	/* What the restore at startup found, for spock.get_monitor_summary(). */
 	bool		restored;		/* files of a previous run were read */
+	bool		restore_loaded; /* the restore ran and read what there was */
 	bool		prior_shutdown_clean;
 	int			restored_events;
 	int			restored_stats;

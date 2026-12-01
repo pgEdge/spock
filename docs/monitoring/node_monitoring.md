@@ -255,7 +255,7 @@ the events of the current database.
 
 | Column | Description |
 |--------|-------------|
-| `event_id` | Increases by one per event and is never reused. After a crash the sequence skips ahead by `spock.event_history_size`, so the ids of events lost with the crash are not given out again. |
+| `event_id` | Increases by one per event and is never reused. After a crash the sequence skips ahead, by up to about a million, so the ids of events lost with the crash are not given out again. |
 | `event_time`, `event_type`, `severity` | When, what, and `info`, `warning` or `error`. |
 | `sqlstate` | The SQLSTATE of a `worker_error` or `stream_error` event. |
 | `subscription_id`, `subscription_name`, `provider_node` | The subscription concerned, if any, and the node its changes come from. |
@@ -334,8 +334,10 @@ written, for example before a backup; it returns `false` when the on-disk
 copy is turned off.
 
 Setting `spock.monitor_flush_interval` to `0` turns the on-disk copy off:
-nothing is written, nothing is read back at the next start, and the history
-is lost at every restart as it was before.
+no event and no counter is written, nothing is read back at the next start,
+and the history is lost at every restart as it was before. Event ids still
+continue those of an event log that exists, so the copy can be turned on
+again with a reload.
 
 ```sql
 SELECT event_id, event_time, event_type, detail
