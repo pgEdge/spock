@@ -94,7 +94,10 @@ The steps below create replication slots and replication origins on the
 nodes, which by default only a superuser may do, so `pgedge` is a
 superuser here, on n4 and on the existing nodes alike. A role without
 that attribute needs `REPLICATION` for the slot functions and `EXECUTE`
-on the `pg_replication_origin_*()` functions instead.
+on the `pg_replication_origin_*()` functions instead. The steps as a
+whole still need a superuser: with `synchronize_structure := true` the
+restore also sets the owner of each object, and only a superuser can do
+that for a role it is not a member of.
 
 ## Using the Zodan Procedure to Add a Node
 
@@ -115,12 +118,13 @@ Load the Zodan procedures with the following command:
 \i /path/to/zodan.sql
 ```
 
-`spock.add_node()` checks the nodes before it changes anything, but two
-of its checks are narrower than the ones under
+`spock.add_node()` checks the nodes before it changes anything, but
+three of its checks are narrower than the ones under
 [Validate Prerequisites](#validate-prerequisites): it compares only the
-roles that can log in, and it looks for disabled subscriptions on every
-node except n1. Run the role and subscription queries from that section
-first. A role that cannot log in but owns a table is not noticed until
+roles that can log in, it looks for disabled subscriptions on every
+node except n1, and it looks for a node with the new name on the new
+node only, not on n1. Run the role, subscription and node name queries
+from that section first. A role that cannot log in but owns a table is not noticed until
 the structure copy fails on n4, after the slots and subscriptions have
 been created.
 
@@ -152,9 +156,8 @@ remove the node or reverse partially completed steps. The
 ### Setting the Synchronisation Timeout
 
 `spock.add_node()` waits at several points for the nodes to synchronise -
-for a sync event to arrive on a peer, for the new node to catch up, and
-for a subscription to start replicating. Each of those waits is allowed
-180 seconds (3 minutes) by default, which is sized for a small cluster
+for a sync event to arrive on a peer and for the new node to catch up.
+Each of those waits is allowed 180 seconds (3 minutes) by default, which is sized for a small cluster
 where a node joins in seconds. On a large database, catchup can
 legitimately take minutes or hours, and the procedure fails with a timeout
 long before the work is done.
@@ -167,10 +170,13 @@ same session, before calling the add_node procedure:
 SET spock.sync_timeout = '2h';
 ```
 
-The new value applies to every synchronisation wait the procedure
-performs, and it reverts when the session ends, so a long-running node
+The new value applies to those waits, and it reverts when the session
+ends, so a long-running node
 addition does not need a cluster-wide configuration change. To raise the
 limit for every session, set the parameter in `postgresql.conf` instead.
+
+One wait does not follow the setting: the wait for a subscription to
+start replicating is fixed at 180 seconds.
 
 The setting bounds a whole wait, not an individual probe of a remote node;
 steps that also bound each remote probe - so that one unresponsive peer
@@ -259,9 +265,11 @@ Perform safety checks to ensure node `n4` is a clean slate:
 
 !!! info
 
-    `spock.add_node()` runs these checks and aborts if one fails, except
-    that it compares only the roles that can log in and does not look at
-    the subscriptions on n1 itself. The queries below cover those too.
+    `spock.add_node()` runs these checks and aborts if one fails, with
+    three exceptions: it compares only the roles that can log in, it does
+    not look at the subscriptions on n1 itself, and it looks for a node
+    named n4 on the new node only, not on n1. The queries below cover
+    those too.
 
 #### Confirm that the Database Exists on n4
 
@@ -409,10 +417,7 @@ existing subscriptions:
 
 ```sql
 -- On n4
-SELECT count(*)
-FROM spock.subscription s
-JOIN spock.node n ON s.sub_origin = n.node_id
-WHERE n.node_name = 'n4';
+SELECT count(*) FROM spock.subscription;
 -- Expected: 0
 ```
 
@@ -463,7 +468,7 @@ FROM dblink(
         dsn := ''host=127.0.0.1 dbname=inventory port=5435 user=pgedge password=1safepassword'',
         location := ''Los Angeles'',
         country := ''USA'',
-        info := ''{\"key\": \"value\"}''::jsonb
+        info := ''{"key": "value"}''::jsonb
     )'
 ) AS t(node_id oid);
 
@@ -683,6 +688,9 @@ FROM dblink(
 ) AS t(set_name text);
 -- Returns: ddl_sql, default, default_insert_only
 ```
+
+The examples below show the three built-in sets. If the query returns
+more, add them to the `replication_sets` array of each subscription.
 
 Then drop the stale origin and create the subscription:
 
@@ -1010,7 +1018,8 @@ Create a subscription (`sub_n1_n4`) on n4, pointing to n1 as the provider.
 The key parameters include:
 
 - `replication_sets` - Every replication set n1 has, listed with the
-  same query you ran against n2 above, pointed at n1.
+  same query you ran against n2 above, pointed at n1. The example shows
+  the three built-in sets; add any other sets the query returns.
 - `synchronize_structure := true` - Dump and restore schema from n1.
 - `synchronize_data := true` - Copy all table data from n1.
 - `enabled := true` - Start replicating immediately.
