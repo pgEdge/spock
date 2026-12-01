@@ -1809,18 +1809,17 @@ handle_insert(StringInfo s)
 	if (MyApplyWorker->use_try_block)
 	{
 		/*
-		 * During replay, a decode-time fault (e.g. a schema mismatch
-		 * between providers -- see spock_read_tuple()'s internal-format
-		 * type check) must not be allowed to propagate uncaught: unlike
-		 * an apply-time fault, it recurs identically on every replay
-		 * attempt since the same wire bytes get re-decoded each time, and
-		 * replay-of-replay is fatal (see the "error during exception
-		 * handling" path in apply_work()'s own PG_CATCH), producing an
-		 * unbounded crash-restart loop instead of a clean discard. Catch
-		 * it here exactly like the existing rel==NULL ("can't find
-		 * relation") case just below already does for a different kind
-		 * of unreadable message -- but re-throw anything the outer
-		 * PG_CATCH already knows is transient and retries indefinitely,
+		 * During replay, a decode-time fault (e.g. a schema mismatch between
+		 * providers -- see spock_read_tuple()'s internal-format type check)
+		 * must not be allowed to propagate uncaught: unlike an apply-time
+		 * fault, it recurs identically on every replay attempt since the same
+		 * wire bytes get re-decoded each time, and replay-of-replay is fatal
+		 * (see the "error during exception handling" path in apply_work()'s
+		 * own PG_CATCH), producing an unbounded crash-restart loop instead of
+		 * a clean discard. Catch it here exactly like the existing rel==NULL
+		 * ("can't find relation") case just below already does for a
+		 * different kind of unreadable message -- but re-throw anything the
+		 * outer PG_CATCH already knows is transient and retries indefinitely,
 		 * so a genuinely transient failure (e.g. lock contention while
 		 * opening the relation) is never mistaken for a permanent one.
 		 */
@@ -1830,22 +1829,21 @@ handle_insert(StringInfo s)
 			rel = spock_read_insert(s, RowExclusiveLock, &newtup);
 
 			/*
-			 * spock_read_insert() opens the target relation as a side
-			 * effect of decoding the tuple, and that reference is meant to
-			 * outlive this subtransaction -- the caller closes it itself
-			 * once the change (or, for spock.queue, the queued message)
-			 * has been applied. ReleaseCurrentSubTransaction() doesn't
-			 * know that: it treats any relcache reference still open under
-			 * the subtransaction's resource owner as a leak, warns
-			 * "resource was not closed", and force-closes it -- leaving
-			 * the caller's later spock_relation_close() to fail with
-			 * "relcache reference ... is not owned by resource owner
-			 * TopTransaction", since the reference was never registered
-			 * under the parent owner. Take a second reference under the
-			 * parent before releasing, so one survives for the caller; the
-			 * subtransaction's own reference still gets force-closed (and
-			 * still logs the warning) below, which is expected and
-			 * harmless.
+			 * spock_read_insert() opens the target relation as a side effect
+			 * of decoding the tuple, and that reference is meant to outlive
+			 * this subtransaction -- the caller closes it itself once the
+			 * change (or, for spock.queue, the queued message) has been
+			 * applied. ReleaseCurrentSubTransaction() doesn't know that: it
+			 * treats any relcache reference still open under the
+			 * subtransaction's resource owner as a leak, warns "resource was
+			 * not closed", and force-closes it -- leaving the caller's later
+			 * spock_relation_close() to fail with "relcache reference ... is
+			 * not owned by resource owner TopTransaction", since the
+			 * reference was never registered under the parent owner. Take a
+			 * second reference under the parent before releasing, so one
+			 * survives for the caller; the subtransaction's own reference
+			 * still gets force-closed (and still logs the warning) below,
+			 * which is expected and harmless.
 			 */
 			if (rel != NULL)
 			{
@@ -1857,6 +1855,12 @@ handle_insert(StringInfo s)
 			}
 
 			ReleaseCurrentSubTransaction();
+
+			/*
+			 * Releasing the subtransaction leaves us in the parent's
+			 * transaction context; get back to the per-operation context.
+			 */
+			MemoryContextSwitchTo(ApplyOperationContext);
 		}
 		PG_CATCH();
 		{
@@ -1866,13 +1870,15 @@ handle_insert(StringInfo s)
 			read_edata = CopyErrorData();
 			FlushErrorState();
 			RollbackAndReleaseCurrentSubTransaction();
+
 			/*
-			 * spock_read_*() opened the relation inside the subtransaction just
-			 * rolled back, which released the relcache reference but left the
-			 * Spock relation cache holding a dangling ->rel; the next transaction
-			 * would reuse it and fail to close it ("not owned by resource owner
-			 * TopTransaction"), discarding an unrelated good transaction.
-			 * Invalidate so the next open re-resolves the relation.
+			 * spock_read_*() opened the relation inside the subtransaction
+			 * just rolled back, which released the relcache reference but
+			 * left the Spock relation cache holding a dangling ->rel; the
+			 * next transaction would reuse it and fail to close it ("not
+			 * owned by resource owner TopTransaction"), discarding an
+			 * unrelated good transaction. Invalidate so the next open
+			 * re-resolves the relation.
 			 */
 			spock_relation_cache_reset();
 			MemoryContextSwitchTo(oldcontext);
@@ -2090,7 +2096,10 @@ handle_update(StringInfo s)
 			BeginInternalSubTransaction(NULL);
 			rel = spock_read_update(s, RowExclusiveLock, &hasoldtup, &oldtup, &newtup);
 
-			/* See the matching block in handle_insert() for the full rationale. */
+			/*
+			 * See the matching block in handle_insert() for the full
+			 * rationale.
+			 */
 			if (rel != NULL)
 			{
 				ResourceOwner subxact_owner = CurrentResourceOwner;
@@ -2101,6 +2110,12 @@ handle_update(StringInfo s)
 			}
 
 			ReleaseCurrentSubTransaction();
+
+			/*
+			 * Releasing the subtransaction leaves us in the parent's
+			 * transaction context; get back to the per-operation context.
+			 */
+			MemoryContextSwitchTo(ApplyOperationContext);
 		}
 		PG_CATCH();
 		{
@@ -2110,13 +2125,15 @@ handle_update(StringInfo s)
 			read_edata = CopyErrorData();
 			FlushErrorState();
 			RollbackAndReleaseCurrentSubTransaction();
+
 			/*
-			 * spock_read_*() opened the relation inside the subtransaction just
-			 * rolled back, which released the relcache reference but left the
-			 * Spock relation cache holding a dangling ->rel; the next transaction
-			 * would reuse it and fail to close it ("not owned by resource owner
-			 * TopTransaction"), discarding an unrelated good transaction.
-			 * Invalidate so the next open re-resolves the relation.
+			 * spock_read_*() opened the relation inside the subtransaction
+			 * just rolled back, which released the relcache reference but
+			 * left the Spock relation cache holding a dangling ->rel; the
+			 * next transaction would reuse it and fail to close it ("not
+			 * owned by resource owner TopTransaction"), discarding an
+			 * unrelated good transaction. Invalidate so the next open
+			 * re-resolves the relation.
 			 */
 			spock_relation_cache_reset();
 			MemoryContextSwitchTo(ApplyOperationContext);
@@ -2281,7 +2298,10 @@ handle_delete(StringInfo s)
 			BeginInternalSubTransaction(NULL);
 			rel = spock_read_delete(s, RowExclusiveLock, &oldtup);
 
-			/* See the matching block in handle_insert() for the full rationale. */
+			/*
+			 * See the matching block in handle_insert() for the full
+			 * rationale.
+			 */
 			if (rel != NULL)
 			{
 				ResourceOwner subxact_owner = CurrentResourceOwner;
@@ -2292,6 +2312,12 @@ handle_delete(StringInfo s)
 			}
 
 			ReleaseCurrentSubTransaction();
+
+			/*
+			 * Releasing the subtransaction leaves us in the parent's
+			 * transaction context; get back to the per-operation context.
+			 */
+			MemoryContextSwitchTo(ApplyOperationContext);
 		}
 		PG_CATCH();
 		{
@@ -2301,13 +2327,15 @@ handle_delete(StringInfo s)
 			read_edata = CopyErrorData();
 			FlushErrorState();
 			RollbackAndReleaseCurrentSubTransaction();
+
 			/*
-			 * spock_read_*() opened the relation inside the subtransaction just
-			 * rolled back, which released the relcache reference but left the
-			 * Spock relation cache holding a dangling ->rel; the next transaction
-			 * would reuse it and fail to close it ("not owned by resource owner
-			 * TopTransaction"), discarding an unrelated good transaction.
-			 * Invalidate so the next open re-resolves the relation.
+			 * spock_read_*() opened the relation inside the subtransaction
+			 * just rolled back, which released the relcache reference but
+			 * left the Spock relation cache holding a dangling ->rel; the
+			 * next transaction would reuse it and fail to close it ("not
+			 * owned by resource owner TopTransaction"), discarding an
+			 * unrelated good transaction. Invalidate so the next open
+			 * re-resolves the relation.
 			 */
 			spock_relation_cache_reset();
 			MemoryContextSwitchTo(ApplyOperationContext);
