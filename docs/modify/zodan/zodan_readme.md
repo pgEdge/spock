@@ -134,8 +134,6 @@ Within the workflow, SQL commands orchestrate the following operations:
 - `check_commit_timestamp_and_advance_slot` - Advance each slot and the
   matching replication origin on the new node past the data the new node
   already has.
-- `sync_repsets_from_source` - Copy the source node's replication sets to
-  the new node.
 
 To use the workflow, execute the following command in your Postgres
 session.  In the following example, the `spock.add_node` procedure adds a 
