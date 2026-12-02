@@ -2135,8 +2135,8 @@ zodan_enable_disabled_subs(ZodanAddCtx *ctx)
 		 * committed so far.  The sync LSN stored in phase 3 is no use for
 		 * that: the copy already holds it, so a wait for it returns at once.
 		 * Trigger a new sync event now and wait for that one, so the backlog
-		 * since the snapshot is applied before the new node becomes a provider
-		 * in phase 10.
+		 * since the snapshot is applied before the new node becomes a
+		 * provider in phase 10.
 		 */
 		conn = zodan_connect(rec->dsn, "sync");
 		lsn = zodan_remote_sync_event(conn, false);
