@@ -669,8 +669,10 @@ spock_create_slot_and_read_progress(PGconn *conn, PGconn *repl_conn,
 	List	   *progress_list = NIL;
 	int			nrows;
 	int			rno;
-	bool		have_read_peer_progress = false;
+	bool		progress_in_shmem = false;
 	bool		can_pause_apply_workers;
+	bool		workers_paused = false;
+	bool		read_origin_status;
 
 	initStringInfo(&query);
 
@@ -695,19 +697,21 @@ spock_create_slot_and_read_progress(PGconn *conn, PGconn *repl_conn,
 	 * Does the provider have spock.read_peer_progress()?  It arrives with the
 	 * 6.0.0 extension version, so a provider on an older extension, or on the
 	 * 6.0 binary with ALTER EXTENSION spock UPDATE still pending, lacks it
-	 * and keeps its progress in the pre-6.0.0 spock.progress table.  Ask the
-	 * catalog rather than the library version, and ask before pausing apply
-	 * workers so a failure here cannot leave them paused.
+	 * and keeps its progress in the pre-6.0.0 spock.progress table.  From
+	 * 6.0.0 on that progress lives in shared memory, which a snapshot does
+	 * not bound; the read below depends on that.  Ask the catalog rather than
+	 * the library version, and ask before pausing apply workers so a failure
+	 * here cannot leave them paused.
 	 */
 	res = PQexec(conn,
 				 "SELECT to_regprocedure('spock.read_peer_progress(text,oid,oid)') IS NOT NULL");
 	if (PQresultStatus(res) != PGRES_TUPLES_OK)
 		elog(ERROR, "could not check for spock.read_peer_progress() on origin: %s",
 			 PQerrorMessage(conn));
-	have_read_peer_progress = (PQgetvalue(res, 0, 0)[0] == 't');
+	progress_in_shmem = (PQgetvalue(res, 0, 0)[0] == 't');
 	PQclear(res);
-	elog(LOG, "SPOCK cswp provider has read_peer_progress: %s",
-		 have_read_peer_progress ? "yes" : "no");
+	elog(LOG, "SPOCK cswp provider keeps progress in shared memory: %s",
+		 progress_in_shmem ? "yes" : "no");
 
 	/*
 	 * Pause apply workers so ros.remote_lsn reflects only fully committed
@@ -716,7 +720,7 @@ spock_create_slot_and_read_progress(PGconn *conn, PGconn *repl_conn,
 	 * pause_apply_workers() was added in 5.0.7; check for it first so an
 	 * older origin (a supported rolling-upgrade pairing) gets one clear log
 	 * line instead of a raw "does not exist" error.  Sync proceeds unpaused
-	 * if it's missing, reopening the race above.
+	 * if it's missing, and reads the progress as described below.
 	 */
 	can_pause_apply_workers =
 		spock_remote_function_exists(conn, "spock", "pause_apply_workers",
@@ -729,9 +733,16 @@ spock_create_slot_and_read_progress(PGconn *conn, PGconn *repl_conn,
 			 "origin to close this window.");
 	else
 	{
+		/*
+		 * The pause times out when a worker does not reach a pause point,
+		 * see spock_pause_apply_workers().  Go on without it; the read below
+		 * then falls back as described there.
+		 */
 		res = PQexec(conn, "SELECT spock.pause_apply_workers()");
-		if (PQresultStatus(res) != PGRES_TUPLES_OK)
-			elog(ERROR, "could not pause apply workers on origin: %s",
+		if (PQresultStatus(res) == PGRES_TUPLES_OK)
+			workers_paused = true;
+		else
+			elog(WARNING, "could not pause apply workers on origin: %s",
 				 PQerrorMessage(conn));
 		PQclear(res);
 	}
@@ -800,49 +811,65 @@ spock_create_slot_and_read_progress(PGconn *conn, PGconn *repl_conn,
 	resetStringInfo(&query);
 
 	/*
-	 * Read peer progress: one row per peer subscription on the provider, with
-	 * the PP_ columns declared above.  The resume LSN (remote_commit_lsn) is
-	 * the peer origin's remote_lsn from pg_replication_origin_status, exact
-	 * because apply workers are paused.
+	 * Read peer progress, one row per peer, with the PP_ columns declared
+	 * above and the highest local_lsn of the peer's origins after them.
 	 *
-	 * Without spock.read_peer_progress() (see the probe above) the provider
-	 * keeps progress in a plain table, so read the same six values from its
-	 * catalog directly.  Only the resume LSN is exact on that path: the table
-	 * is flushed at most once a second, so remote_commit_ts,
-	 * remote_insert_lsn, last_updated_ts and updated_by_decode can trail the
-	 * paused state by up to that.  They seed the new node's lag tracking and
-	 * are replaced by the first replicated message, so that is acceptable;
+	 * With the apply workers paused, the resume LSN comes from
+	 * pg_replication_origin_status, which the apply worker writes at commit
+	 * and is therefore exact.  That view is not MVCC, so the snapshot does
+	 * not bound it; the pause does.  A paused worker cannot have committed
+	 * past the slot's consistent point, so a row whose local_lsn is past it
+	 * means a worker was not paused after all (its pause expired), and the
+	 * read is refused below rather than trusted.
+	 *
+	 * The provider may hold several subscriptions from the same peer, one
+	 * per set of replication sets, each with its own origin.  The lowest of
+	 * their positions is the only one every subscription has applied, so
+	 * the new node resumes from there and re-applies, rather than skips,
+	 * what only the others had.  An origin with no status yet has applied
+	 * nothing and counts as 0/0.
+	 *
+	 * The other columns come from spock.progress.  They seed lag tracking
+	 * only and are replaced by the first replicated message;
 	 * remote_insert_lsn is clamped to the resume LSN so it never reads as
-	 * behind a commit we know has been applied.
+	 * behind a commit known to be applied.
+	 *
+	 * Without the pause (an origin older than 5.0.7, or a pause that timed
+	 * out) a provider whose spock.progress is still a table is read under
+	 * the slot's snapshot instead.  Its position is at or behind what the
+	 * copy holds, which only applies some changes again.  A 6.0.0 provider
+	 * keeps progress in shared memory, which no snapshot bounds, so it is
+	 * read from the origin status as above and the check decides.
 	 */
-	if (!have_read_peer_progress)
+	read_origin_status = workers_paused || progress_in_shmem;
+	if (read_origin_status)
 	{
 		appendStringInfo(&query,
 						 "SELECT p.remote_node_id, p.remote_commit_ts, "
-						 "       COALESCE(ros.remote_lsn, '0/0'::pg_lsn) AS remote_commit_lsn, "
-						 "       GREATEST(p.remote_insert_lsn, COALESCE(ros.remote_lsn, '0/0'::pg_lsn)) AS remote_insert_lsn, "
-						 "       p.last_updated_ts, p.updated_by_decode "
+						 "       min(COALESCE(ros.remote_lsn, '0/0'::pg_lsn)) AS remote_commit_lsn, "
+						 "       GREATEST(p.remote_insert_lsn, min(COALESCE(ros.remote_lsn, '0/0'::pg_lsn))) AS remote_insert_lsn, "
+						 "       p.last_updated_ts, p.updated_by_decode, "
+						 "       max(ros.local_lsn) AS local_lsn "
 						 "FROM spock.subscription sub "
 						 "JOIN spock.progress p ON p.remote_node_id = sub.sub_origin "
 						 "                     AND p.node_id = sub.sub_target "
 						 "JOIN pg_replication_origin o ON o.roname = sub.sub_slot_name "
 						 "LEFT JOIN pg_replication_origin_status ros ON ros.local_id = o.roident "
-						 "WHERE sub.sub_target = %u AND sub.sub_origin <> %u",
+						 "WHERE sub.sub_target = %u AND sub.sub_origin <> %u "
+						 "GROUP BY p.remote_node_id, p.remote_commit_ts, "
+						 "         p.remote_insert_lsn, p.last_updated_ts, "
+						 "         p.updated_by_decode",
 						 origin_node_id, subscriber_node_id);
 	}
 	else
 	{
-		/*
-		 * read_peer_progress() also returns a header row (remote_node_id
-		 * NULL) and lsn/snapshot columns; neither is needed here because the
-		 * slot's LSN and snapshot were taken from CREATE_REPLICATION_SLOT.
-		 */
 		appendStringInfo(&query,
-						 "SELECT " PEER_PROGRESS_COLUMNS " "
-						 "FROM spock.read_peer_progress('%s', %u, %u) "
-						 "WHERE remote_node_id IS NOT NULL",
-						 "remote_commit_lsn",
-						 slot_name, origin_node_id, subscriber_node_id);
+						 "SELECT " PEER_PROGRESS_COLUMNS ", NULL::pg_lsn "
+						 "FROM spock.progress "
+						 "WHERE node_id = %u AND remote_node_id <> %u",
+						 provider_progress_has_commit_lsn(conn)
+						 ? "remote_commit_lsn" : "remote_lsn",
+						 origin_node_id, subscriber_node_id);
 	}
 	res = PQexec(conn, query.data);
 	resetStringInfo(&query);
@@ -864,6 +891,21 @@ spock_create_slot_and_read_progress(PGconn *conn, PGconn *repl_conn,
 		if (PQgetisnull(res, rno, PP_REMOTE_NODE_ID))
 			continue;			/* shouldn't happen but be safe */
 
+		if (read_origin_status && !PQgetisnull(res, rno, PP_UPDATED_BY_DECODE + 1))
+		{
+			XLogRecPtr	local_lsn;
+
+			local_lsn = DatumGetLSN(DirectFunctionCall1Coll(pg_lsn_in, InvalidOid,
+															CStringGetDatum(PQgetvalue(res, rno, PP_UPDATED_BY_DECODE + 1))));
+			if (local_lsn > *lsn_out)
+				ereport(ERROR,
+						(errmsg("SPOCK: apply worker on the origin committed at %X/%X, past the snapshot at %X/%X",
+								LSN_FORMAT_ARGS(local_lsn),
+								LSN_FORMAT_ARGS(*lsn_out)),
+						 errdetail("An apply worker on the origin committed after the slot's consistent point; its pause expired or did not take effect."),
+						 errhint("Increase spock.pause_timeout on the origin and retry.")));
+		}
+
 		sap = peer_progress_from_row(res, rno);
 
 		oldctx = MemoryContextSwitchTo(CacheMemoryContext);
@@ -882,9 +924,10 @@ spock_create_slot_and_read_progress(PGconn *conn, PGconn *repl_conn,
 	 * Resume apply workers now that slot and progress are captured. The
 	 * REPEATABLE READ transaction (and its snapshot) remain open for the COPY
 	 * phase; the workers can resume safely.  Nothing was paused on an origin
-	 * that lacks the function, so there is nothing to resume there either.
+	 * that lacks the function or where the pause failed, so there is nothing
+	 * to resume there either.
 	 */
-	if (can_pause_apply_workers)
+	if (workers_paused)
 	{
 		res = PQexec(conn, "SELECT spock.resume_apply_workers()");
 		if (PQresultStatus(res) != PGRES_TUPLES_OK)
