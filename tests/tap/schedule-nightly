@@ -45,3 +45,27 @@ test: 103_manager_worker_dboid_race
 test: 110_resync_node_info_warning
 test: 120_standby_holdback_quorum
 test: 121_exception_slot_exhausted
+
+# --bidirectional join failure paths, kept off the per-PR schedule to stay
+# inside the 30 minute TAP step limit in spockbench.yml.  076 and 080 are
+# matrices in which every case is a full join (~110s apiece); 072, 079 and 086
+# (~43s each) cover the utility being killed mid-catchup, the stall watchdog
+# aborting, and the source slot creation being cancelled.
+test: 072_bidir_join_crash_midcatchup
+test: 076_bidir_join_precondition_negatives
+test: 079_bidir_join_stall_abort
+test: 080_bidir_join_failure_matrix
+test: 086_create_subscriber_slot_cancel
+
+# Slow joins kept off the per-PR schedule for the same reason: 073 holds a
+# join back behind each lagging peer in turn (~66s), and 084 runs a full join
+# under each spock.exception_behaviour mode (~100s).
+test: 073_bidir_join_multipeer_lag
+test: 084_create_subscriber_exception_modes
+
+# --bidirectional join under sustained OLTP write load (pgedge-loadgen).
+# Not yet enabled here: needs its real-world runtime at
+# SPOCK_BIDIR_LOAD_LEVEL=medium/heavy characterized on CI hardware first,
+# and CI needs a pgedge-loadgen checkout (PGEDGE_LOADGEN_BIN) available --
+# it skip_alls cleanly without one. ~161s locally at the light default.
+#test: 071_bidir_join_under_load
