@@ -1746,6 +1746,7 @@ zodan_wait_ready_and_advance(ZodanAddCtx *ctx)
 		char	   *slot_name;
 		char	   *cur_lsn;
 		char	   *target_lsn;
+		char	   *sync_lsn;
 		PGconn	   *conn;
 
 		if (strcmp(rec->name, ctx->src_node_name) == 0 ||
@@ -1773,31 +1774,51 @@ zodan_wait_ready_and_advance(ZodanAddCtx *ctx)
 												 "WHERE p.node_id = (SELECT node_id FROM spock.node_info()) "
 												 "AND n.node_name = %s", quote_literal_cstr(rec->name)));
 
-		if (target_lsn != NULL)
-		{
-			if (zodan_parse_lsn(target_lsn) > zodan_parse_lsn(cur_lsn))
-			{
-				zodan_remote_command(conn, psprintf(
-													"SELECT pg_replication_slot_advance(%s, %s::pg_lsn)",
-													quote_literal_cstr(slot_name), quote_literal_cstr(target_lsn)));
+		/*
+		 * The copy seeds this row, and the subscription is READY, so it must
+		 * be here.  Without it there is no position known to be in the copy,
+		 * and the slot would be left where it was created, well before it.
+		 */
+		if (target_lsn == NULL)
+			ereport(ERROR,
+					(errmsg("no spock.progress entry for node %s on the new node",
+							rec->name)));
 
-				/* Advance the origin locally (it lives on the new node). */
-				zodan_local_command(psprintf(
-											 "DO $x$ BEGIN "
-											 "IF NOT EXISTS (SELECT 1 FROM pg_replication_origin WHERE roname = %s) THEN "
-											 "PERFORM pg_replication_origin_create(%s); END IF; "
-											 "PERFORM pg_replication_origin_advance(%s, %s::pg_lsn); END $x$",
-											 quote_literal_cstr(slot_name), quote_literal_cstr(slot_name),
-											 quote_literal_cstr(slot_name), quote_literal_cstr(target_lsn)));
-				ZNOTICE("    OK: advanced slot/origin %s to %s",
-						slot_name, target_lsn);
-			}
-			pfree(target_lsn);
+		/*
+		 * Phase 3 made the source apply up to the saved sync LSN before the
+		 * copy, so the copy holds at least that much.  A lower position means
+		 * the row is stale or wrong.
+		 */
+		sync_lsn = zodan_local_scalar(psprintf(
+											   "SELECT sync_lsn FROM temp_sync_lsns WHERE origin_node = %s",
+											   quote_literal_cstr(rec->name)));
+		if (sync_lsn != NULL)
+		{
+			if (zodan_parse_lsn(target_lsn) < zodan_parse_lsn(sync_lsn))
+				ereport(ERROR,
+						(errmsg("resume position %s for node %s is behind the sync LSN %s the source had applied before the copy",
+								target_lsn, rec->name, sync_lsn)));
+			pfree(sync_lsn);
 		}
-		else
-			ereport(WARNING,
-					(errmsg("no spock.progress entry for node %s, leaving slot %s at %s",
-							rec->name, slot_name, cur_lsn)));
+
+		if (zodan_parse_lsn(target_lsn) > zodan_parse_lsn(cur_lsn))
+		{
+			zodan_remote_command(conn, psprintf(
+												"SELECT pg_replication_slot_advance(%s, %s::pg_lsn)",
+												quote_literal_cstr(slot_name), quote_literal_cstr(target_lsn)));
+
+			/* Advance the origin locally (it lives on the new node). */
+			zodan_local_command(psprintf(
+										 "DO $x$ BEGIN "
+										 "IF NOT EXISTS (SELECT 1 FROM pg_replication_origin WHERE roname = %s) THEN "
+										 "PERFORM pg_replication_origin_create(%s); END IF; "
+										 "PERFORM pg_replication_origin_advance(%s, %s::pg_lsn); END $x$",
+										 quote_literal_cstr(slot_name), quote_literal_cstr(slot_name),
+										 quote_literal_cstr(slot_name), quote_literal_cstr(target_lsn)));
+			ZNOTICE("    OK: advanced slot/origin %s to %s",
+					slot_name, target_lsn);
+		}
+		pfree(target_lsn);
 		zodan_disconnect(conn);
 		pfree(cur_lsn);
 	}
@@ -2097,6 +2118,7 @@ zodan_enable_disabled_subs(ZodanAddCtx *ctx)
 		ZNode	   *rec = &ctx->nodes[i];
 		char	   *sub_name;
 		char	   *lsn;
+		PGconn	   *conn;
 
 		if (strcmp(rec->name, ctx->src_node_name) == 0 ||
 			strcmp(rec->name, ctx->new_node_name) == 0)
@@ -2108,14 +2130,22 @@ zodan_enable_disabled_subs(ZodanAddCtx *ctx)
 									 quote_literal_cstr(sub_name)));
 		SPI_commit();
 
-		lsn = zodan_local_scalar(psprintf(
-										  "SELECT sync_lsn FROM temp_sync_lsns WHERE origin_node = %s",
-										  quote_literal_cstr(rec->name)));
-		if (lsn != NULL)
-		{
-			zodan_local_wait_for_sync_event(ctx, rec->name, lsn);
-			pfree(lsn);
-		}
+		/*
+		 * Wait until the new node has applied everything this node has
+		 * committed so far.  The sync LSN stored in phase 3 is no use for
+		 * that: the copy already holds it, so a wait for it returns at once.
+		 * Trigger a new sync event now and wait for that one, so the backlog
+		 * since the snapshot is applied before the new node becomes a provider
+		 * in phase 10.
+		 */
+		conn = zodan_connect(rec->dsn, "sync");
+		lsn = zodan_remote_sync_event(conn, false);
+		zodan_disconnect(conn);
+		if (lsn == NULL)
+			ereport(ERROR, (errmsg("could not trigger sync event on node %s", rec->name)));
+
+		zodan_local_wait_for_sync_event(ctx, rec->name, lsn);
+		pfree(lsn);
 		ZNOTICE("    OK: enabled subscription %s", sub_name);
 	}
 }
