@@ -4584,10 +4584,10 @@ spock_pause_apply_workers(PG_FUNCTION_ARGS)
 	}
 
 	/*
-	 * Wait until every apply worker in this database has set its paused
-	 * flag.  A worker only does that between transactions, so one inside a
-	 * remote transaction, whether or not it has an xid yet, is waited for
-	 * until it commits.
+	 * Wait until every apply worker in this database has set its paused flag.
+	 * A worker only does that between transactions, so one inside a remote
+	 * transaction, whether or not it has an xid yet, is waited for until it
+	 * commits.
 	 */
 	while (waited_ms < max_wait_ms)
 	{
