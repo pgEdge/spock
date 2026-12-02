@@ -3938,8 +3938,8 @@ stream_replay:
 
 			/*
 			 * add_node pauses apply workers.  The checks in
-			 * begin_replication_step() and handle_commit() only run when
-			 * data arrives, so an idle worker pauses from here, between
+			 * begin_replication_step() and handle_commit() only run when data
+			 * arrives, so an idle worker pauses from here, between
 			 * transactions.
 			 */
 			if (!in_remote_transaction)

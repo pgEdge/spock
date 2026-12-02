@@ -734,9 +734,9 @@ spock_create_slot_and_read_progress(PGconn *conn, PGconn *repl_conn,
 	else
 	{
 		/*
-		 * The pause times out when a worker does not reach a pause point,
-		 * see spock_pause_apply_workers().  Go on without it; the read below
-		 * then falls back as described there.
+		 * The pause times out when a worker does not reach a pause point, see
+		 * spock_pause_apply_workers().  Go on without it; the read below then
+		 * falls back as described there.
 		 */
 		res = PQexec(conn, "SELECT spock.pause_apply_workers()");
 		if (PQresultStatus(res) == PGRES_TUPLES_OK)
@@ -822,12 +822,12 @@ spock_create_slot_and_read_progress(PGconn *conn, PGconn *repl_conn,
 	 * means a worker was not paused after all (its pause expired), and the
 	 * read is refused below rather than trusted.
 	 *
-	 * The provider may hold several subscriptions from the same peer, one
-	 * per set of replication sets, each with its own origin.  The lowest of
-	 * their positions is the only one every subscription has applied, so
-	 * the new node resumes from there and re-applies, rather than skips,
-	 * what only the others had.  An origin with no status yet has applied
-	 * nothing and counts as 0/0.
+	 * The provider may hold several subscriptions from the same peer, one per
+	 * set of replication sets, each with its own origin.  The lowest of their
+	 * positions is the only one every subscription has applied, so the new
+	 * node resumes from there and re-applies, rather than skips, what only
+	 * the others had.  An origin with no status yet has applied nothing and
+	 * counts as 0/0.
 	 *
 	 * The other columns come from spock.progress.  They seed lag tracking
 	 * only and are replaced by the first replicated message;
@@ -835,11 +835,11 @@ spock_create_slot_and_read_progress(PGconn *conn, PGconn *repl_conn,
 	 * behind a commit known to be applied.
 	 *
 	 * Without the pause (an origin older than 5.0.7, or a pause that timed
-	 * out) a provider whose spock.progress is still a table is read under
-	 * the slot's snapshot instead.  Its position is at or behind what the
-	 * copy holds, which only applies some changes again.  A 6.0.0 provider
-	 * keeps progress in shared memory, which no snapshot bounds, so it is
-	 * read from the origin status as above and the check decides.
+	 * out) a provider whose spock.progress is still a table is read under the
+	 * slot's snapshot instead.  Its position is at or behind what the copy
+	 * holds, which only applies some changes again.  A 6.0.0 provider keeps
+	 * progress in shared memory, which no snapshot bounds, so it is read from
+	 * the origin status as above and the check decides.
 	 */
 	read_origin_status = workers_paused || progress_in_shmem;
 	if (read_origin_status)
