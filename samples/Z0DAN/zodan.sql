@@ -2153,40 +2153,35 @@ BEGIN
 
                 CALL spock.enable_sub(new_node_dsn, sub_name, verb, true);
 
-                -- Wait for the sync event that was captured when subscription was created
-                -- This ensures the subscription starts replicating from the correct sync point
+                -- Wait until the new node has applied everything this node
+                -- has committed so far.  The sync LSN stored in Phase 3 is no
+                -- use for that: the copy already holds it, so a wait for it
+                -- returns at once.  Trigger a new sync event now and wait for
+                -- that one, so the backlog since the snapshot is applied
+                -- before the new node becomes a provider in Phase 10.
                 DECLARE
-                    sync_lsn text;
+                    sync_lsn pg_lsn;
+                    sync_ok text;
                     timeout_s integer := spock.sync_timeout();
                 BEGIN
-                    -- Get the stored sync LSN from when subscription was created
-                    SELECT tsl.sync_lsn INTO sync_lsn
-                    FROM temp_sync_lsns tsl
-                    WHERE tsl.origin_node = rec.node_name;
+                    SELECT * FROM dblink(rec.dsn, 'SELECT spock.sync_event()')
+                        AS t(lsn pg_lsn) INTO sync_lsn;
 
-                    IF sync_lsn IS NOT NULL THEN
-                        IF verb THEN
-                            RAISE NOTICE '    OK: %', rpad('Using stored sync event from origin node ' || rec.node_name || ' (LSN: ' || sync_lsn || ')...', 120, ' ');
-                        END IF;
+                    IF verb THEN
+                        RAISE NOTICE '    OK: %', rpad('Triggered sync event on node ' || rec.node_name || ' (LSN: ' || sync_lsn || ')...', 120, ' ');
+                    END IF;
 
-                        -- Wait for this sync event on the new node where the subscription exists
-                        DECLARE
-                            sync_ok text;
-                        BEGIN
-                            SELECT * INTO sync_ok FROM dblink(new_node_dsn,
-                                format('CALL spock.wait_for_sync_event(true, %L, %L::pg_lsn, %s, true)',
-                                       rec.node_name, sync_lsn, timeout_s)) AS t(result text);
+                    -- Wait for this sync event on the new node where the subscription exists
+                    SELECT * INTO sync_ok FROM dblink(new_node_dsn,
+                        format('CALL spock.wait_for_sync_event(true, %L, %L::pg_lsn, %s, true)',
+                               rec.node_name, sync_lsn, timeout_s)) AS t(result text);
 
-                            IF sync_ok IS NULL OR sync_ok::boolean IS NOT TRUE THEN
-                                RAISE EXCEPTION 'wait_for_sync_event timed out for % on new node %', rec.node_name, new_node_name;
-                            END IF;
+                    IF sync_ok IS NULL OR sync_ok::boolean IS NOT TRUE THEN
+                        RAISE EXCEPTION 'wait_for_sync_event timed out for % on new node %', rec.node_name, new_node_name;
+                    END IF;
 
-                            IF verb THEN
-                                RAISE NOTICE '    OK: %', rpad('Sync event from ' || rec.node_name || ' confirmed on new node ' || new_node_name, 120, ' ');
-                            END IF;
-                        END;
-                    ELSE
-                        RAISE NOTICE '    WARNING: %', rpad('No stored sync LSN found for ' || rec.node_name || ', skipping sync wait', 120, ' ');
+                    IF verb THEN
+                        RAISE NOTICE '    OK: %', rpad('Sync event from ' || rec.node_name || ' confirmed on new node ' || new_node_name, 120, ' ');
                     END IF;
                 END;
 
@@ -2451,52 +2446,47 @@ BEGIN
     RAISE NOTICE 'Phase 7: Checking commit timestamp and advancing replication slot';
 
     -- Wait for src->new COPY to complete so resume_lsn is written to spock.progress.
+    -- The slots of the other nodes are advanced below to that position.  Until
+    -- the copy is done it is not there, and going on without it would move a
+    -- slot past changes the new node does not have.  So a timeout stops here.
     v_sub_name := spock.gen_sub_name(src_node_name, new_node_name)::name;
     RAISE NOTICE '    - Waiting for subscription % to reach READY...', v_sub_name;
-    BEGIN
-        -- Avoid rare hangs in C-level sub_wait_for_sync by using a bounded SQL loop.
-        SELECT sub_id INTO v_subid
-        FROM spock.subscription
-        WHERE sub_name = v_sub_name;
 
-        IF v_subid IS NULL THEN
-            RAISE WARNING '    - Subscription % not found on new node; continuing', v_sub_name;
-        ELSE
-            v_wait_started := clock_timestamp();
-            LOOP
-                SELECT count(*) INTO v_pending_sync
-                FROM spock.local_sync_status
-                WHERE sync_subid = v_subid
-                  AND sync_status NOT IN ('y', 'r');
+    -- Avoid rare hangs in C-level sub_wait_for_sync by using a bounded SQL loop.
+    SELECT sub_id INTO v_subid
+    FROM spock.subscription
+    WHERE sub_name = v_sub_name;
 
-                SELECT status INTO v_sub_status
-                FROM spock.sub_show_status()
-                WHERE subscription_name = v_sub_name;
+    IF v_subid IS NULL THEN
+        RAISE EXCEPTION 'subscription % not found on new node %', v_sub_name, new_node_name;
+    END IF;
 
-                IF v_pending_sync = 0 THEN
-                    RAISE NOTICE '    - Subscription % is READY', v_sub_name;
-                    EXIT;
-                END IF;
+    v_wait_started := clock_timestamp();
+    LOOP
+        SELECT count(*) INTO v_pending_sync
+        FROM spock.local_sync_status
+        WHERE sync_subid = v_subid
+          AND sync_status NOT IN ('y', 'r');
 
-                -- Advisory wait: report and carry on rather than failing the
-                -- whole operation. Only the budget comes from the GUC.
-                IF clock_timestamp() - v_wait_started
-                       > make_interval(secs => spock.sync_timeout()) THEN
-                    RAISE WARNING '    - Timed out waiting for % to become READY (pending rows: %, status: %); continuing',
-                        v_sub_name, v_pending_sync, coalesce(v_sub_status, '<unknown>');
-                    EXIT;
-                END IF;
+        SELECT status INTO v_sub_status
+        FROM spock.sub_show_status()
+        WHERE subscription_name = v_sub_name;
 
-                PERFORM pg_sleep(1);
-            END LOOP;
+        IF v_pending_sync = 0 THEN
+            RAISE NOTICE '    - Subscription % is READY', v_sub_name;
+            EXIT;
         END IF;
-    EXCEPTION
-        WHEN OTHERS THEN
-            RAISE WARNING '    - READY wait for subscription % failed: %; proceeding anyway', v_sub_name, SQLERRM;
-            RAISE WARNING '    - Current subscription status snapshot: %',
-                coalesce((SELECT string_agg(subscription_name || ':' || status, ', ')
-                          FROM spock.sub_show_status()), '<none>');
-    END;
+
+        IF clock_timestamp() - v_wait_started
+               > make_interval(secs => spock.sync_timeout()) THEN
+            RAISE EXCEPTION 'timed out after % seconds waiting for subscription % to become READY (pending rows: %, status: %)',
+                spock.sync_timeout(), v_sub_name, v_pending_sync,
+                coalesce(v_sub_status, '<unknown>')
+                USING HINT = 'Raise spock.sync_timeout and run add_node again after removing the new node.';
+        END IF;
+
+        PERFORM pg_sleep(1);
+    END LOOP;
 
     -- Check src->new slot; only advance if it is NOT active (defensive).
     BEGIN
@@ -2625,6 +2615,7 @@ BEGIN
             DECLARE
                 current_lsn pg_lsn;
                 target_lsn pg_lsn;
+                saved_sync_lsn pg_lsn;
             BEGIN
                 SELECT * FROM dblink(rec.dsn, remotesql) AS t(lsn pg_lsn) INTO current_lsn;
 
@@ -2640,13 +2631,28 @@ BEGIN
                 JOIN spock.node n ON n.node_id = p.remote_node_id
                 WHERE n.node_name = rec.node_name;
 
+                -- The copy seeds this row.  Without it there is no position
+                -- that is known to be in the copy, and any other choice, such
+                -- as the node's current WAL position, would skip the changes
+                -- made since the snapshot.
                 IF target_lsn IS NULL THEN
-                    RAISE NOTICE '    WARNING: No spock.progress entry for %, falling back to pg_current_wal_lsn()', rec.node_name;
-                    remotesql := 'SELECT pg_current_wal_lsn()';
-                    SELECT * FROM dblink(rec.dsn, remotesql) AS t(lsn pg_lsn) INTO target_lsn;
+                    RAISE EXCEPTION 'no spock.progress entry for % on new node %',
+                        rec.node_name, new_node_name;
                 END IF;
 
-                IF target_lsn IS NULL OR target_lsn <= current_lsn THEN
+                -- Phase 3 made the source apply up to the saved sync LSN
+                -- before the copy, so the copy holds at least that much.  A
+                -- lower position means the row is stale or wrong.
+                SELECT tsl.sync_lsn::pg_lsn INTO saved_sync_lsn
+                FROM temp_sync_lsns tsl
+                WHERE tsl.origin_node = rec.node_name;
+
+                IF saved_sync_lsn IS NOT NULL AND target_lsn < saved_sync_lsn THEN
+                    RAISE EXCEPTION 'resume position % for % is behind the sync LSN % the source had applied before the copy',
+                        target_lsn, rec.node_name, saved_sync_lsn;
+                END IF;
+
+                IF target_lsn <= current_lsn THEN
                     RAISE NOTICE '    - Slot % already at or beyond resume_lsn LSN (current: %, target: %)', slot_name, current_lsn, target_lsn;
                     CONTINUE;
                 END IF;
