@@ -32,14 +32,10 @@ node), `n2`, `n3`, and the new node is `n4`.
       (3 minutes) for each wait for a sync event between nodes. If
       replication lag exceeds this window, the procedure will raise an
       exception. Ensure network latency and replication lag are within
-      acceptable limits before starting, or raise the budget for the
-      session with
-      [`spock.sync_timeout`](../../configuring.md#spock-sync_timeout), as
-      described in [Setting the Synchronisation
-      Timeout](#setting-the-synchronisation-timeout) below. When following
-      the manual workflow below, you call `spock.wait_for_sync_event()`
-      directly and supply your own timeout (the examples use 1200
-      seconds), so neither the default nor `spock.sync_timeout` applies.
+      acceptable limits before starting. When following the manual
+      workflow below, you call `spock.wait_for_sync_event()` directly and
+      supply your own timeout (the examples use 1200 seconds), so the
+      180-second limit does not apply.
 
 ## Creating a Node Manually
 
@@ -153,37 +149,6 @@ Should a problem occur during this process, you can source the
 remove the node or reverse partially completed steps. The
 `spock.remove_node` procedure should be called on the node being removed.
 
-### Setting the Synchronisation Timeout
-
-`spock.add_node()` waits at several points for the nodes to synchronise -
-for a sync event to arrive on a peer and for the new node to catch up.
-Each of those waits is allowed 180 seconds (3 minutes) by default, which is sized for a small cluster
-where a node joins in seconds. On a large database, catchup can
-legitimately take minutes or hours, and the procedure fails with a timeout
-long before the work is done.
-
-To raise the budget, set
-[`spock.sync_timeout`](../../configuring.md#spock-sync_timeout) in the
-same session, before calling the add_node procedure:
-
-```sql
-SET spock.sync_timeout = '2h';
-```
-
-The new value applies to those waits, and it reverts when the session
-ends, so a long-running node
-addition does not need a cluster-wide configuration change. To raise the
-limit for every session, set the parameter in `postgresql.conf` instead.
-
-One wait does not follow the setting: the wait for a subscription to
-start replicating is fixed at 180 seconds.
-
-The setting bounds a whole wait, not an individual probe of a remote node;
-steps that also bound each remote probe - so that one unresponsive peer
-cannot consume the entire budget - keep their own, much smaller limit for
-that purpose.
-
-
 ## Manually Adding a Node to a Cluster
 
 The steps that follow outline the process Zodan goes through
@@ -201,12 +166,8 @@ Before starting the node addition, check the Spock version on every node
 (n1, n2, n3, and n4):
 
 - Every node must run Spock 5.0.9 or later.
-- Patch versions may differ.
-- The new node may run a newer major.minor version than the existing
-  nodes (for example, a 6.0 node joining 5.0 nodes), but never an older
-  one.
-- The manual steps in this tutorial assume the new node, n4, runs Spock
-  6.0.0 or later.
+- The major.minor version must be the same on every node; patch versions
+  may differ.
 
 !!! info
 
@@ -224,7 +185,7 @@ FROM dblink(
     'host=127.0.0.1 dbname=inventory port=5435 user=pgedge password=1safepassword',
     'SELECT extversion FROM pg_extension WHERE extname = ''spock'''
 ) AS t(version text);
--- Returns: 6.0.0
+-- Returns: 5.0.15
 
 -- Check every node already in the cluster
 SELECT n.node_name, v.version
@@ -243,9 +204,9 @@ ORDER BY n.node_name;
 -- Expected output:
 --  node_name | version
 -- -----------+---------
---  n1        | 6.0.0
---  n2        | 6.0.0
---  n3        | 6.0.0
+--  n1        | 5.0.15
+--  n2        | 5.0.15
+--  n3        | 5.0.15
 ```
 
 ### Validate Prerequisites
@@ -260,8 +221,8 @@ Perform safety checks to ensure node `n4` is a clean slate:
 - Verify that a node named n4 does not already exist in the cluster.
 - Every role on n1 must also exist on n4.
 - Every subscription already in the cluster must be enabled.
-- If the cluster replicates large objects with lolor, n4 must have the
-  lolor extension installed and its lolor tables must be empty.
+- The lolor extension must not be installed on n4, and no lolor tables
+  may be left there.
 
 !!! info
 
@@ -301,7 +262,7 @@ SELECT count(*)
 FROM dblink(
     'host=127.0.0.1 dbname=inventory port=5435 user=pgedge password=1safepassword',
     'SELECT count(*) FROM pg_tables
-     WHERE schemaname NOT IN (''information_schema'', ''pg_catalog'', ''pg_toast'', ''spock'', ''lolor'')
+     WHERE schemaname NOT IN (''information_schema'', ''pg_catalog'', ''pg_toast'', ''spock'')
      AND schemaname NOT LIKE ''pg_temp_%''
      AND schemaname NOT LIKE ''pg_toast_temp_%'''
 ) AS t(count integer);
@@ -353,36 +314,19 @@ CROSS JOIN LATERAL dblink(
 -- Expected: no rows
 ```
 
-#### Check lolor, if the Cluster Uses It
+#### Confirm that lolor Is Not Installed on n4
 
-Skip this step if the lolor extension is not installed on n1. If n1
-replicates the lolor tables, n4 needs the extension too, and its lolor
-tables must be empty so the large objects from n1 can be copied in.
+Do not run `CREATE EXTENSION lolor` on n4 before adding it. If n1 uses
+lolor, the structure copy creates the extension on n4.
+`spock.add_node()` aborts if n4 already has tables in the `lolor` schema,
+whether from an installed extension or left over from an earlier one.
 
 ```sql
--- On n1: are lolor tables in a replication set?
-SELECT count(*)
+SELECT count
 FROM dblink(
-    'host=127.0.0.1 dbname=inventory port=5432 user=pgedge password=1safepassword',
-    'SELECT count(*) FROM spock.tables
-     WHERE nspname = ''lolor'' AND set_name IS NOT NULL'
+    'host=127.0.0.1 dbname=inventory port=5435 user=pgedge password=1safepassword',
+    'SELECT count(*) FROM pg_tables WHERE schemaname = ''lolor'''
 ) AS t(count integer);
--- If greater than 0, lolor must be installed on n4
-
--- On n4: is lolor installed?
-SELECT installed
-FROM dblink(
-    'host=127.0.0.1 dbname=inventory port=5435 user=pgedge password=1safepassword',
-    'SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = ''lolor'')'
-) AS t(installed boolean);
-
--- On n4, if lolor is installed: are its tables empty?
-SELECT row_count
-FROM dblink(
-    'host=127.0.0.1 dbname=inventory port=5435 user=pgedge password=1safepassword',
-    'SELECT (SELECT count(*) FROM lolor.pg_largeobject)
-          + (SELECT count(*) FROM lolor.pg_largeobject_metadata)'
-) AS t(row_count bigint);
 -- Expected: 0
 ```
 
@@ -553,12 +497,13 @@ the slot starts collecting changes immediately. This ensures no data is
 lost between now and when the subscription is enabled.
 
 The slot name follows the pattern `spk_<database>_<provider>_<subscription>`.
-On PostgreSQL 17 and later, create the slot with `failover := true` so
-that native slot sync (`sync_replication_slots = on`) copies it to any
-physical standby of n2. Spock 6.0.0 and later sets this flag on the
-slots it creates through `spock.sub_create()`; a slot you create by hand
-does not get it unless you ask for it. On PostgreSQL 15 and 16, leave the
-`failover` argument out.
+The example creates an ordinary slot. On PostgreSQL 17 and later, if
+[`spock.use_native_failover_slots`](../../configuring.md#logical-slot-failover-ha-standby)
+is on for n2, add `failover := true` to the call, so that native slot
+sync (`sync_replication_slots = on`) copies the slot to any physical
+standby of n2. `spock.add_node()` does the same. With the setting off,
+the default, or on PostgreSQL 15 and 16, leave the `failover` argument
+out.
 
 Keep the returned LSN; it is the slot LSN for n2.
 
@@ -572,8 +517,7 @@ FROM dblink(
     'SELECT slot_name, lsn
      FROM pg_create_logical_replication_slot(
          slot_name := ''spk_inventory_n2_sub_n2_n4'',
-         plugin := ''spock_output'',
-         failover := true
+         plugin := ''spock_output''
      )'
 ) AS t(slot_name text, lsn pg_lsn);
 
@@ -624,10 +568,10 @@ is at or past the sync LSN. Apply is in commit order, so once n1 is past
 the marker it has every n2 commit from before the slot was created, and
 the copy from n1 to n4 later on will include them.
 
-Use `remote_commit_lsn` here. `received_lsn` is not safe for this check
-because it also moves on keepalive messages, before any n2 change has
-been applied on n1. On nodes running Spock older than 6.0.0 the column
-is named `remote_lsn`.
+Use `remote_lsn` here: it is the commit position of the last n2
+transaction that n1 has applied. The table is written at most once a
+second, so it can trail what n1 has applied by up to that; the loop then
+just waits a little longer.
 
 The loop gives up after 1200 seconds. If it does, replication from n2 to
 n1 is not working. Fix that before going on, because the copy from n1
@@ -643,7 +587,7 @@ BEGIN
         SELECT lsn INTO applied
         FROM dblink(
             'host=127.0.0.1 dbname=inventory port=5432 user=pgedge password=1safepassword',
-            'SELECT p.remote_commit_lsn
+            'SELECT p.remote_lsn
              FROM spock.progress p
              JOIN spock.node n ON n.node_id = p.remote_node_id
              WHERE p.node_id = (SELECT node_id FROM spock.node_info())
@@ -691,6 +635,8 @@ FROM dblink(
 
 The examples below show the three built-in sets. If the query returns
 more, add them to the `replication_sets` array of each subscription.
+`spock.add_node()` subscribes to the three built-in sets only, so if you
+use other sets, add the node with these manual steps.
 
 Then drop the stale origin and create the subscription:
 
@@ -739,8 +685,7 @@ FROM dblink(
     'SELECT slot_name, lsn
      FROM pg_create_logical_replication_slot(
          slot_name := ''spk_inventory_n3_sub_n3_n4'',
-         plugin := ''spock_output'',
-         failover := true
+         plugin := ''spock_output''
      )'
 ) AS t(slot_name text, lsn pg_lsn);
 -- Returns: spk_inventory_n3_sub_n3_n4 | 0/1B8E2F0
@@ -770,7 +715,7 @@ BEGIN
         SELECT lsn INTO applied
         FROM dblink(
             'host=127.0.0.1 dbname=inventory port=5432 user=pgedge password=1safepassword',
-            'SELECT p.remote_commit_lsn
+            'SELECT p.remote_lsn
              FROM spock.progress p
              JOIN spock.node n ON n.node_id = p.remote_node_id
              WHERE p.node_id = (SELECT node_id FROM spock.node_info())
@@ -923,12 +868,8 @@ This is the big data copy step.
 
 Query the n4 `information_schema` to find all user-created schemas
 (excluding system schemas like `pg_catalog`, `information_schema`,
-`spock`, `public`, `lolor`). If schemas like `mgmt_tools` or `monitoring`
+`spock`, `public`). If schemas like `mgmt_tools` or `monitoring`
 are found, they will be excluded from replication.
-
-Keep `lolor` out of this list. Spock already leaves it out of the
-structure copy, and adding it to `skip_schema` would also leave the lolor
-tables out of the initial data copy.
 
 In the following example, the query detects existing schemas on n4:
 
@@ -938,7 +879,7 @@ FROM dblink(
     'host=127.0.0.1 dbname=inventory port=5435 user=pgedge password=1safepassword',
     'SELECT schema_name
      FROM information_schema.schemata
-     WHERE schema_name NOT IN (''information_schema'', ''pg_catalog'', ''pg_toast'', ''spock'', ''public'', ''lolor'')
+     WHERE schema_name NOT IN (''information_schema'', ''pg_catalog'', ''pg_toast'', ''spock'', ''public'')
      AND schema_name NOT LIKE ''pg_temp_%''
      AND schema_name NOT LIKE ''pg_toast_temp_%'''
 ) AS t(schema_name text);
@@ -996,6 +937,9 @@ OR NOT EXISTS (
 );
 -- Expected: no rows
 ```
+
+`spock.add_node()` does not run this check, so run it before calling
+the procedure too.
 
 None of these tables may be in a schema you are about to list in
 `skip_schema`, and any row or column filter in
@@ -1140,12 +1084,13 @@ had applied when the copy was taken. That is only right when the copy
 covered every table n2 and n3 replicate, which you confirmed before
 creating `sub_n1_n4`.
 
-This relies on n4 running Spock 6.0.0 or later, which takes the position
-from the replication origins on n1 when the copy snapshot is taken.
-Spock 5.0.x on the new node reads it from n1's `spock.progress` table
-instead, which can trail the commits included in the copy, so a change
-could be applied twice after the slot is advanced. To add a node that
-runs 5.0.x, follow the documentation and `zodan.sql` of that release.
+Spock takes that position from the replication origins on n1 while the
+apply workers on n1 are paused, right after the copy snapshot is taken,
+so it is exact. If n1 cannot pause its apply workers, Spock reads n1's
+`spock.progress` table under the copy snapshot instead. That position can
+trail the commits included in the copy, so a few changes may be applied a
+second time after the slot is advanced; conflict resolution handles
+them.
 
 !!! info
 
@@ -1181,7 +1126,7 @@ Read the last n2 commit contained in the copy from `spock.progress` on n4.
 SELECT lsn
 FROM dblink(
     'host=127.0.0.1 dbname=inventory port=5435 user=pgedge password=1safepassword',
-    'SELECT p.remote_commit_lsn
+    'SELECT p.remote_lsn
      FROM spock.progress p
      JOIN spock.node n ON n.node_id = p.remote_node_id
      WHERE n.node_name = ''n2'''
@@ -1239,7 +1184,7 @@ to n4:
 SELECT lsn
 FROM dblink(
     'host=127.0.0.1 dbname=inventory port=5435 user=pgedge password=1safepassword',
-    'SELECT p.remote_commit_lsn
+    'SELECT p.remote_lsn
      FROM spock.progress p
      JOIN spock.node n ON n.node_id = p.remote_node_id
      WHERE n.node_name = ''n3'''
@@ -1276,35 +1221,43 @@ definitions and memberships. n4 needs them before it starts acting as a
 provider for n1, n2, and n3, or it would only send what happened to land
 in the built-in sets.
 
-`zodan.sql` includes a helper that copies them from n1. Load `zodan.sql`
-on n4 and call it there:
-
-```sql
-SELECT *
-FROM dblink(
-    'host=127.0.0.1 dbname=inventory port=5435 user=pgedge password=1safepassword',
-    'SELECT spock.sync_repsets_from_source(
-        ''host=127.0.0.1 dbname=inventory port=5432 user=pgedge password=1safepassword'',
-        ''n4'', true)'
-) AS t(summary text);
-```
-
-You can also do this by hand with `spock.repset_create()`,
-`spock.repset_add_table()` and `spock.repset_add_seq()` on n4, matching
-what `spock.replication_set`, `spock.replication_set_table` and
-`spock.replication_set_seq` show on n1.
+`spock.add_node()` does not do this step. Do it by hand with
+`spock.repset_create()`, `spock.repset_add_table()` and
+`spock.repset_add_seq()` on n4, matching what `spock.replication_set`,
+`spock.replication_set_table` and `spock.replication_set_seq` show on n1.
+If you only use the built-in sets, Spock already put each table in one of
+them when it was created, but check that the memberships match.
 
 If someone changes a replication set on n1 while the node is being added,
-n4 does not pick that up. Compare the sets on both nodes when you are done
-and fix any difference with `spock.repset_add_table()` or
-`spock.repset_remove_table()` on n4. `zodan.sql` has a helper for the
-comparison, which lists every entry that only one of the two nodes has:
+n4 does not pick that up. Compare the table memberships on both nodes
+when you are done and fix any difference with `spock.repset_add_table()`
+or `spock.repset_remove_table()` on n4. The following query lists every
+entry that only one of the two nodes has:
 
 ```sql
-SELECT side, entry
-FROM spock.repset_diff(
-    'host=127.0.0.1 dbname=inventory port=5432 user=pgedge password=1safepassword',
-    'host=127.0.0.1 dbname=inventory port=5435 user=pgedge password=1safepassword');
+(SELECT 'only on n1' AS side, *
+ FROM dblink(
+     'host=127.0.0.1 dbname=inventory port=5432 user=pgedge password=1safepassword',
+     'SELECT set_name, nspname, relname FROM spock.tables WHERE set_name IS NOT NULL'
+ ) AS t(set_name text, nspname text, relname text)
+ EXCEPT
+ SELECT 'only on n1', *
+ FROM dblink(
+     'host=127.0.0.1 dbname=inventory port=5435 user=pgedge password=1safepassword',
+     'SELECT set_name, nspname, relname FROM spock.tables WHERE set_name IS NOT NULL'
+ ) AS t(set_name text, nspname text, relname text))
+UNION ALL
+(SELECT 'only on n4', *
+ FROM dblink(
+     'host=127.0.0.1 dbname=inventory port=5435 user=pgedge password=1safepassword',
+     'SELECT set_name, nspname, relname FROM spock.tables WHERE set_name IS NOT NULL'
+ ) AS t(set_name text, nspname text, relname text)
+ EXCEPT
+ SELECT 'only on n4', *
+ FROM dblink(
+     'host=127.0.0.1 dbname=inventory port=5432 user=pgedge password=1safepassword',
+     'SELECT set_name, nspname, relname FROM spock.tables WHERE set_name IS NOT NULL'
+ ) AS t(set_name text, nspname text, relname text));
 -- Expected: no rows
 ```
 
@@ -1564,12 +1517,15 @@ SELECT * FROM dblink(
 
 #### Check the Failover Flag on the New Slots
 
-Skip this step on PostgreSQL 15 and 16, or if n4 has no physical standby.
+Skip this step on PostgreSQL 15 and 16, if n4 has no physical standby,
+or if
+[`spock.use_native_failover_slots`](../../configuring.md#logical-slot-failover-ha-standby)
+is off.
 
 On PostgreSQL 17 and later, the slots just created on n4 are marked for
-failover when the subscribing node runs Spock 6.0.0 or later. A
-subscriber on an older version may create its slot without the flag, and
-native slot sync does not copy such a slot to a standby.
+failover when `spock.use_native_failover_slots` is on for the subscribing
+node. A subscriber with the setting off creates its slot without the
+flag, and native slot sync does not copy such a slot to a standby.
 
 `spock.sub_create()` returns before the subscription has created its slot
 on n4. Repeat the following query until it lists all three slots, then
@@ -1593,14 +1549,10 @@ FROM dblink(
 --  spk_inventory_n4_sub_n4_n3 | t      | t
 ```
 
-For a slot that shows `failover` as `f`:
-
-1. Disable the subscription that uses it, on the subscribing node.
-2. Repeat the query above until the slot shows `active` as `f`. The
-   helper skips a slot that is still in use.
-3. Run `SELECT spock.slot_enable_failover();` on n4 as a superuser.
-4. Run the query again and confirm that `failover` is now `t`.
-5. Enable the subscription again.
+For a slot that shows `failover` as `f`, turn
+`spock.use_native_failover_slots` on for the subscribing node, as the
+configuration documentation describes, then drop that subscription and
+create it again with the same command.
 
 ### Monitor Replication Lag
 
@@ -1851,18 +1803,13 @@ SELECT * FROM pg_stat_replication;
 ### Node Addition Fails with a Timeout
 
 If `spock.add_node()` raises a timeout while waiting for a sync event or
-for the new node to catch up, the node is likely larger than the default
-3-minute budget allows for. Remove the partially added node with
-`spock.remove_node`, then retry with a longer budget, as described in
-[Setting the Synchronisation
-Timeout](#setting-the-synchronisation-timeout):
+for the new node to catch up, the node needs more than the fixed 3-minute
+limit of each wait. Remove the partially added node with
+`spock.remove_node`. Then either reduce the replication lag and retry, or
+add the node with the manual steps above, where you choose the timeout of
+each wait yourself.
 
-```sql
-SET spock.sync_timeout = '2h';
-```
-
-Use the lag query below to gauge how long catchup actually takes before
-choosing a value.
+Use the lag query below to gauge how long catchup actually takes.
 
 ### Replication Lag Too High
 
