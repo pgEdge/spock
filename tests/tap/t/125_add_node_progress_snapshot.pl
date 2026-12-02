@@ -151,8 +151,6 @@ ok(poll_query_until(2,
     "AND mode = 'AccessExclusiveLock' AND granted)", 't', 30),
     'pg_replication_origin is locked on n2');
 
-my $rows_at_snapshot = count_load(1);
-
 psql_or_bail(2, "SELECT spock.sub_create('sub_n2_n1', '" . dsn(1) . "', " .
     "$repsets, true, true)");
 
@@ -160,6 +158,10 @@ ok(poll_query_until(2,
     "SELECT EXISTS (SELECT 1 FROM pg_locks " .
     "WHERE relation = 'pg_replication_origin'::regclass AND NOT granted)",
     't', 60), 'the sync has its snapshot and waits before the copy');
+
+# Counted after the snapshot is taken, so every row past this count was
+# applied on n1 after it and is not in the copy.
+my $rows_at_snapshot = count_load(1);
 
 # Hold until n1 has applied and flushed a clear block of further rows from
 # n3.  spock.progress is flushed about once a second, so a run of a few
