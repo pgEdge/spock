@@ -64,7 +64,10 @@ $$;
 --           step gets connect_timeout for a keyword DSN and for a URI alike.
 --           A shorter positive value in the DSN is kept; none, zero or a
 --           longer one is replaced, and the last setting in a DSN wins.
---           A cancel request also closes the connection before it goes on.
+--           On a timeout the connection is closed and the remote query is
+--           not asked to stop: that request opens a second connection and
+--           can block on a dead network for as long as the first one did.
+--           When the caller is cancelled the connection is closed as well.
 -- ============================================================================
 CREATE OR REPLACE FUNCTION spock.remote_lsn_with_timeout(
     p_dsn text,
@@ -101,7 +104,6 @@ BEGIN
 
         WHILE dblink_is_busy(v_conn) = 1 LOOP
             IF clock_timestamp() - v_started > make_interval(secs => p_timeout_s) THEN
-                PERFORM dblink_cancel_query(v_conn);
                 RAISE EXCEPTION 'no answer within % seconds', p_timeout_s;
             END IF;
             PERFORM pg_sleep(0.1);
@@ -301,6 +303,11 @@ $$;
 --           the work of another subscription cannot hide a stall.  With
 --           spock.channel_counters off there are none, and a transaction
 --           that takes longer than the window to apply looks like a stall.
+--           The counters also go up for rows of a transaction that fails
+--           and is tried again.  A failed transaction restarts the apply
+--           worker, so rows count only for the worker that was running when
+--           the origin last moved.  After a restart only the origin counts,
+--           and a transaction that keeps failing is seen as a stall.
 -- ============================================================================
 CREATE OR REPLACE FUNCTION spock.wait_for_origin_catchup(
     p_origin_node text,
@@ -314,8 +321,10 @@ DECLARE
     v_subid         oid;
     v_lsn           pg_lsn;
     v_rows          numeric;
-    v_activity      text;
-    v_last_activity text;
+    v_last_rows     numeric;
+    v_ref_lsn       pg_lsn;
+    v_pid           integer;
+    v_ref_pid       integer;
     v_started       timestamptz := clock_timestamp();
     v_last_progress timestamptz := clock_timestamp();
     v_last_report   timestamptz := clock_timestamp();
@@ -348,11 +357,27 @@ BEGIN
         FROM spock.get_channel_stats()
         WHERE subid = v_subid;
 
-        v_activity := concat_ws('|', v_lsn, v_rows);
-        IF v_activity IS DISTINCT FROM v_last_activity THEN
-            v_last_activity := v_activity;
+        -- The apply worker of this subscription.  The status is read from
+        -- a per-transaction copy, so drop that first.
+        PERFORM pg_stat_clear_snapshot();
+        SELECT a.pid INTO v_pid
+        FROM pg_stat_activity a
+        JOIN pg_database d ON d.oid = a.datid
+        WHERE d.datname = current_database()
+          AND a.application_name = format('spock apply %s:%s', d.oid, v_subid);
+
+        IF v_lsn IS DISTINCT FROM v_ref_lsn THEN
+            v_ref_lsn := v_lsn;
+            v_ref_pid := v_pid;
+            v_last_progress := clock_timestamp();
+        ELSIF v_ref_pid IS NULL THEN
+            -- No worker was running at the reference point; take the first
+            -- one that shows up.
+            v_ref_pid := v_pid;
+        ELSIF v_pid = v_ref_pid AND v_rows IS DISTINCT FROM v_last_rows THEN
             v_last_progress := clock_timestamp();
         END IF;
+        v_last_rows := v_rows;
 
         IF clock_timestamp() - v_last_progress > make_interval(secs => v_window) THEN
             RETURN false;
