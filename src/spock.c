@@ -1346,7 +1346,7 @@ _PG_init(void)
 							 "in spock.toast_suspect.",
 							 &spock_toast_divergence_detection,
 							 false,
-							 PGC_USERSET,
+							 PGC_SIGHUP,
 							 0,
 							 NULL, NULL, NULL);
 

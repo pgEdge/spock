@@ -668,7 +668,7 @@ AutoDDL gives every node the same stamps instead, which hides a difference
 between values of the same size; see
 [Detecting TOAST Divergence](toast_divergence.md). Tables at
 `REPLICA IDENTITY FULL` are never recorded. Nothing is recorded with
-`track_commit_timestamp` off.
+`track_commit_timestamp` off. Settable at runtime with `SIGHUP` (reload).
 
 ### `spock.toast_divergence_stamps`
 

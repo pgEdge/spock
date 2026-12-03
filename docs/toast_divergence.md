@@ -167,12 +167,24 @@ on.
 
 ## Repairing
 
-To repair a row, for example with ACE's table repair using
-`--preserve-origin`, remove the entry afterwards:
+To repair a row, for example with ACE's `table-repair`, remove the entry
+afterwards:
 
 ```sql
 SELECT spock.toast_divergence_clear('public.orders', '{"id": "42"}');
 ```
+
+Run `table-repair` with `--preserve-origin`, so that the repaired row keeps
+its origin and commit timestamp. Without it, the repaired value's version
+stamp names this node and the time of the repair, which no other node's copy
+has, so later updates from other nodes record the row again.
+
+Even with `--preserve-origin`, the repaired value takes the row's stamp,
+not the stamp of the transaction that wrote the value. The two differ when
+the row was updated after the value was written, in another column. The row
+can then be recorded again by later updates from other nodes, until the
+column itself is written again. Compare such a row with ACE before clearing
+it.
 
 ## What this does not cover
 

@@ -14,7 +14,7 @@
 
 ### New GUCs
 
-* `spock.toast_divergence_detection` (bool, default `off`, `USERSET`):
+* `spock.toast_divergence_detection` (bool, default `off`, `SIGHUP`):
   record rows whose TOAST columns may have diverged after a conflict.
 * `spock.toast_divergence_stamps` (bool, default `on`, `SIGHUP`): send
   the version stamp of each unchanged TOAST column.
