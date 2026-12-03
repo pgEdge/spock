@@ -1394,7 +1394,9 @@ _PG_init(void)
 							"legitimately takes longer than those routines assume. "
 							"Zero, the default, leaves each routine on its own built-in "
 							"limit. This bounds a whole wait, not an individual probe "
-							"of a remote node.",
+							"of a remote node. The add_node waits for the initial "
+							"copy and for the catch-up after it use it as the "
+							"longest time without progress.",
 							&spock_sync_timeout,
 							0,
 							0,
