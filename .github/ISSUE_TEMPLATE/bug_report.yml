@@ -6,12 +6,13 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting! Only the Spock version is required. Fill in whatever else you can.
+        Thanks for reporting! Only the Spock version and a short description are required. Fill in whatever else you can.
 
   - type: input
     id: spock-version
     attributes:
       label: Spock version
+      description: Run `SELECT spock.spock_version();` on the node that has the problem.
       placeholder: e.g. 5.0.0
     validations:
       required: true
@@ -20,6 +21,7 @@ body:
     id: postgres-version
     attributes:
       label: Postgres version
+      description: Run `SELECT version();`. Tell us if the nodes run different versions.
       placeholder: e.g. 17.2
     validations:
       required: false
@@ -42,6 +44,9 @@ body:
         - Error message
         - Wrong or missing data
         - Replication lag or conflicts
+        - Adding or removing a node
+        - DDL replication
+        - Install, build or upgrade
         - Performance
         - Other
     validations:
@@ -53,7 +58,7 @@ body:
       label: What went wrong?
       description: Describe what you saw, including any error messages.
     validations:
-      required: false
+      required: true
 
   - type: textarea
     id: steps
@@ -87,10 +92,27 @@ body:
     validations:
       required: false
 
+  - type: input
+    id: last-good-version
+    attributes:
+      label: Last version where this worked (if any)
+      placeholder: e.g. worked on 5.0.3, broke after upgrade to 5.0.4
+    validations:
+      required: false
+
+  - type: textarea
+    id: configuration
+    attributes:
+      label: Spock configuration (if applicable)
+      description: If you can, paste the output of `SELECT name, setting FROM pg_settings WHERE name LIKE 'spock.%';` and `SELECT * FROM spock.sub_show_status();`. Remove passwords from any DSN.
+      render: text
+    validations:
+      required: false
+
   - type: textarea
     id: logs
     attributes:
       label: Logs
-      description: Paste relevant log output, or drag and drop a log file here.
+      description: Paste relevant log output, or drag and drop a log file here. Remove passwords, host names and private row data first.
     validations:
       required: false
