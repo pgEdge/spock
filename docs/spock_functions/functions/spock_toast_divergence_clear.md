@@ -21,6 +21,11 @@ The key is the JSON object shown in the `pkey` column of
 `spock.toast_divergence`: the replica identity key columns (normally the
 primary key) by name, with values in their text form.
 
+The entry is removed whatever its `detect_count`, including a detection
+recorded after the repair. Note `detect_count` in `spock.toast_divergence`
+before repairing the row; if it has grown by the time you clear the entry,
+compare the row again instead of clearing it.
+
 ### ARGUMENTS
 
 relation

@@ -186,6 +186,12 @@ can then be recorded again by later updates from other nodes, until the
 column itself is written again. Compare such a row with ACE before clearing
 it.
 
+A detection that arrives while you compare and repair a row updates its
+existing entry, and clearing the entry then removes that detection too.
+Note the entry's `detect_count` before comparing the row with ACE. If it has
+grown by the time you clear the entry, the row was detected again in the
+meantime; compare it again instead of clearing it.
+
 ## What this does not cover
 
 Detection is forward-only. Rows that diverged before this feature was
