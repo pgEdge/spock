@@ -260,6 +260,29 @@ static XLogRecPtr skip_xact_finish_lsn = InvalidXLogRecPtr;
 /* How often the apply worker runs spock_cleanup_resolutions() (milliseconds). */
 #define RESOLUTIONS_CLEANUP_INTERVAL_MS (86400L * 1000L)
 
+/* Poll interval for releasing commits held for the sync standby */
+#define SYNC_HOLD_POLL_MS 50L
+
+/*
+ * Is a synchronous standby configured?
+ *
+ * The checkpointer evaluates synchronous_standby_names into
+ * sync_standbys_status and sets SYNC_STANDBY_INIT when done.  Until then
+ * DEFINED is not meaningful, so fall back to the GUC value, as core does.
+ * Treating the uninitialized state as "none" would let a starting worker
+ * report positions the standby has not flushed.
+ */
+static bool
+sync_standby_configured(void)
+{
+	uint8		status = WalSndCtl->sync_standbys_status;
+
+	if (status & SYNC_STANDBY_INIT)
+		return (status & SYNC_STANDBY_DEFINED) != 0;
+
+	return SyncRepStandbyNames != NULL && SyncRepStandbyNames[0] != '\0';
+}
+
 /*
  * Whereas MessageContext is used for the duration of a transaction,
  * ApplyOperationContext can be used for individual operations
@@ -1250,7 +1273,7 @@ handle_commit(StringInfo s)
 				   (xact_had_exception || MyApplyWorker->use_try_block)))
 			spock_monitor_count(SPOCK_MONITOR_XACTS_APPLIED, 1);
 
-		if (WalSndCtl->sync_standbys_status & SYNC_STANDBY_DEFINED)
+		if (sync_standby_configured())
 			append_feedback_position(XactLastCommitEnd, end_lsn);
 
 		remoteTransactionStopTimestamp = 0;
@@ -3567,6 +3590,12 @@ get_flush_position(XLogRecPtr *write, XLogRecPtr *flush)
  *                        WAL stream we have processed, flush/write are the
  *                        equivalent positions returned by get_flush_position
  *                        once the local commit is durable).
+ *
+ * Note that the publisher's slot does not advance past a held commit until
+ * the sync standby has flushed it.  If the standby is unavailable while
+ * synchronous_standby_names is still set, holds accumulate, the publisher's
+ * slot stays pinned and it retains WAL until the standby returns or
+ * synchronous_standby_names is changed.
  */
 static void
 append_feedback_position(XLogRecPtr local_commit_lsn, XLogRecPtr remote_commit_lsn)
@@ -3576,7 +3605,23 @@ append_feedback_position(XLogRecPtr local_commit_lsn, XLogRecPtr remote_commit_l
 	RemoteSyncPosition *syncpos;
 	MemoryContext oldctx;
 
-	Assert(WalSndCtl->sync_standbys_status & SYNC_STANDBY_DEFINED);
+	Assert(sync_standby_configured());
+
+	/*
+	 * A commit that wrote no WAL leaves XactLastCommitEnd unchanged (it is
+	 * zero in a fresh worker), so it can be below the local LSN of a hold
+	 * already queued, such as the startup hold.  The queue must stay ordered
+	 * by local LSN so that no later hold is released ahead of an earlier one.
+	 */
+	if (!dlist_is_empty(&sync_replica_lsn))
+	{
+		RemoteSyncPosition *tail;
+
+		tail = dlist_container(RemoteSyncPosition, node,
+							   dlist_tail_node(&sync_replica_lsn));
+		if (local_commit_lsn < tail->local_commit_lsn)
+			local_commit_lsn = tail->local_commit_lsn;
+	}
 
 	if (get_flush_position(&remote_writepos, &remote_flushpos))
 	{
@@ -3608,6 +3653,55 @@ append_feedback_position(XLogRecPtr local_commit_lsn, XLogRecPtr remote_commit_l
 }
 
 /*
+ * Reconstruct the sync-standby hold for a freshly started apply worker.
+ *
+ * The hold queue lives in memory, but the replication origin the worker
+ * resumes from already includes commits that an earlier worker applied and
+ * that the sync standby may not have flushed yet.  With an empty queue the
+ * first feedback message would report everything up to the origin position,
+ * and the publisher would advance its slot past changes a failover of this
+ * node could lose.
+ *
+ * Queue a barrier hold instead.  Every commit made by a previous worker
+ * ends at or before the current WAL insert position, so gate the barrier on
+ * the standby having flushed that far, and report the origin's start
+ * position once it has.  Until then nothing beyond the (still clamped) slot
+ * position is reported.
+ *
+ * The standby only receives WAL that has been flushed locally, and the WAL
+ * writer may leave the tail unflushed on an idle node.  Flush up to the end
+ * of the last inserted record and gate on the resulting flush position.  The
+ * insert position (start of the next record) cannot be used: at a page
+ * boundary it lies after the next page's header, which XLogFlush() cannot
+ * reach, and the standby cannot flush to it either. */
+static void
+queue_startup_sync_hold(XLogRecPtr remote_startpos)
+{
+	RemoteSyncPosition *syncpos;
+	MemoryContext oldctx;
+
+	if (!sync_standby_configured() ||
+		remote_startpos == InvalidXLogRecPtr)
+		return;
+
+	oldctx = MemoryContextSwitchTo(TopMemoryContext);
+	syncpos = (RemoteSyncPosition *) palloc0(sizeof(RemoteSyncPosition));
+	MemoryContextSwitchTo(oldctx);
+
+	XLogFlush(GetXLogInsertEndRecPtr());
+	syncpos->local_commit_lsn = GetFlushRecPtr(NULL);
+	syncpos->remote_recvpos = remote_startpos;
+	syncpos->remote_writepos = remote_startpos;
+	syncpos->remote_flushpos = remote_startpos;
+	dlist_push_tail(&sync_replica_lsn, &syncpos->node);
+	elog(DEBUG2,
+		 "SPOCK %s: queued startup sync-hold local=%X/%X remote=%X/%X",
+		 MySubscription->name,
+		 LSN_FORMAT_ARGS(syncpos->local_commit_lsn),
+		 LSN_FORMAT_ARGS(remote_startpos));
+}
+
+/*
  * Walk the queue of sync-replica holds populated by append_feedback_position()
  * and release any whose LOCAL commit has been flushed on the local sync
  * standby.  For each released entry we overwrite the caller's *recvpos /
@@ -3620,7 +3714,7 @@ get_feedback_position(XLogRecPtr *recvpos, XLogRecPtr *writepos, XLogRecPtr *flu
 	dlist_mutable_iter iter1;
 	RemoteSyncPosition *syncpos;
 
-	Assert(WalSndCtl->sync_standbys_status & SYNC_STANDBY_DEFINED);
+	Assert(sync_standby_configured());
 	if (dlist_is_empty(&sync_replica_lsn))
 		return;
 
@@ -3642,9 +3736,20 @@ get_feedback_position(XLogRecPtr *recvpos, XLogRecPtr *writepos, XLogRecPtr *flu
 		 */
 		if (syncpos->local_commit_lsn <= WalSndCtl->lsn[SYNC_REP_WAIT_FLUSH])
 		{
-			*recvpos = syncpos->remote_recvpos;
-			*writepos = syncpos->remote_writepos;
-			*flushpos = syncpos->remote_flushpos;
+
+			/*
+			 * The standby has flushed this commit and everything before it,
+			 * so acknowledge up to its own remote end position.  The
+			 * write/flush snapshots taken when it was queued can be lower, or
+			 * zero when an earlier commit was not yet flushed locally.  Keep
+			 * the highest value when several holds release in one call.
+			 */
+			if (syncpos->remote_recvpos > *recvpos)
+				*recvpos = syncpos->remote_recvpos;
+			if (syncpos->remote_recvpos > *writepos)
+				*writepos = syncpos->remote_recvpos;
+			if (syncpos->remote_recvpos > *flushpos)
+				*flushpos = syncpos->remote_recvpos;
 			elog(DEBUG2,
 				 "SPOCK %s: releasing sync-hold local=%X/%X -> remote recv=%X/%X write=%X/%X flush=%X/%X",
 				 MySubscription->name,
@@ -3673,15 +3778,54 @@ send_feedback(PGconn *conn, XLogRecPtr recvpos, int64 now, bool force)
 	static XLogRecPtr last_writepos = InvalidXLogRecPtr;
 	static XLogRecPtr last_flushpos = InvalidXLogRecPtr;
 
+	/* Highest positions the sync standby has released so far */
+	static XLogRecPtr released_recvpos = InvalidXLogRecPtr;
+	static XLogRecPtr released_writepos = InvalidXLogRecPtr;
+	static XLogRecPtr released_flushpos = InvalidXLogRecPtr;
+
 	XLogRecPtr	writepos;
 	XLogRecPtr	flushpos;
+	bool		sync_defined;
+
+	sync_defined = sync_standby_configured();
 
 	/*
-	 * In case of any syncrounoun replica is attached get the  LSN from the
-	 * list
+	 * Holds only matter while synchronous_standby_names is set.  Drop what is
+	 * queued when it is cleared, so entries do not outlive the setting and
+	 * get released all at once if it is set again.
 	 */
-	if (WalSndCtl->sync_standbys_status & SYNC_STANDBY_DEFINED)
-		get_feedback_position(&recvpos, &writepos, &flushpos, &max_recvpos);
+	if (!sync_defined)
+	{
+		while (!dlist_is_empty(&sync_replica_lsn))
+		{
+			dlist_node *node = dlist_pop_head_node(&sync_replica_lsn);
+
+			pfree(dlist_container(RemoteSyncPosition, node, node));
+		}
+	}
+
+	/*
+	 * If a synchronous replica is attached, release the holds whose local
+	 * commit the standby has flushed.  Remember the highest released remote
+	 * positions: get_flush_position() below only knows about the local flush
+	 * and must not be allowed to report beyond them while holds are queued.
+	 * The caller's recvpos is deliberately left alone here; it is bounded by
+	 * released_recvpos below.
+	 */
+	if (sync_defined)
+	{
+		XLogRecPtr	rel_recv = InvalidXLogRecPtr;
+		XLogRecPtr	rel_write = InvalidXLogRecPtr;
+		XLogRecPtr	rel_flush = InvalidXLogRecPtr;
+
+		get_feedback_position(&rel_recv, &rel_write, &rel_flush, &max_recvpos);
+		if (rel_recv > released_recvpos)
+			released_recvpos = rel_recv;
+		if (rel_write > released_writepos)
+			released_writepos = rel_write;
+		if (rel_flush > released_flushpos)
+			released_flushpos = rel_flush;
+	}
 
 	/* It's legal to not pass a recvpos */
 	if (recvpos < last_recvpos)
@@ -3694,6 +3838,29 @@ send_feedback(PGconn *conn, XLogRecPtr recvpos, int64 now, bool force)
 		 * received position. This is important for synchronous replication.
 		 */
 		flushpos = writepos = recvpos;
+	}
+
+	/*
+	 * While a commit is still held waiting for the sync standby, never report
+	 * a position beyond what the standby has released, in any of the write,
+	 * flush and apply fields, so that every synchronous_commit level on the
+	 * publisher honours the hold.  Otherwise the publisher could advance its
+	 * slot past changes that a failover of this node would lose.  When
+	 * nothing is held, the above behaviour is kept so that positions carrying
+	 * no applied change are still acknowledged.
+	 */
+	if (sync_defined && !dlist_is_empty(&sync_replica_lsn))
+	{
+		if (recvpos > released_recvpos)
+			recvpos = released_recvpos;
+		if (writepos > released_writepos)
+			writepos = released_writepos;
+		if (flushpos > released_flushpos)
+			flushpos = released_flushpos;
+
+		/* Never go backwards relative to what was already reported */
+		if (recvpos < last_recvpos)
+			recvpos = last_recvpos;
 	}
 
 	if (writepos < last_writepos)
@@ -3784,12 +3951,24 @@ request_initial_status_update(PGconn *conn, XLogRecPtr startpos)
 {
 	StringInfoData msg;
 	int64		now = GetCurrentTimestamp();
+	XLogRecPtr	reportpos = startpos;
+
+	/*
+	 * With a synchronous standby the origin position may include commits the
+	 * standby has not flushed yet, which queue_startup_sync_hold() holds
+	 * back.  Do not report it here, or the publisher would advance its slot
+	 * past them.  The reply is still requested; the positions are
+	 * InvalidXLogRecPtr, which the publisher ignores for slot confirmation.
+	 */
+	if (sync_standby_configured() &&
+		startpos != InvalidXLogRecPtr)
+		reportpos = InvalidXLogRecPtr;
 
 	initStringInfo(&msg);
 	pq_sendbyte(&msg, 'r');
-	pq_sendint64(&msg, startpos);	/* write */
-	pq_sendint64(&msg, startpos);	/* flush */
-	pq_sendint64(&msg, startpos);	/* apply */
+	pq_sendint64(&msg, reportpos);	/* write */
+	pq_sendint64(&msg, reportpos);	/* flush */
+	pq_sendint64(&msg, reportpos);	/* apply */
 	pq_sendint64(&msg, now);	/* sendTime */
 	pq_sendbyte(&msg, true);	/* replyRequested */
 
@@ -3888,6 +4067,7 @@ stream_replay:
 		while (!got_SIGTERM)
 		{
 			int			rc;
+			long		wait_ms;
 
 			MySpockWorker->worker_status = SPOCK_WORKER_STATUS_RUNNING;
 
@@ -3919,10 +4099,20 @@ stream_replay:
 			 * way the background process goes away immediately in an
 			 * emergency.
 			 */
+
+			/*
+			 * Nothing wakes this worker when the local sync standby flushes,
+			 * so poll for the release of held commits.  A publisher that
+			 * lists this subscription in synchronous_standby_names holds its
+			 * commit on that release and sends nothing else meanwhile.
+			 */
+			wait_ms = dlist_is_empty(&sync_replica_lsn) ? 1000L :
+				SYNC_HOLD_POLL_MS;
+
 			rc = WaitLatchOrSocket(&MyProc->procLatch,
 								   WL_SOCKET_READABLE | WL_LATCH_SET |
 								   WL_TIMEOUT | WL_POSTMASTER_DEATH,
-								   fd, 1000L);
+								   fd, wait_ms);
 
 			ResetLatch(&MyProc->procLatch);
 
@@ -5270,6 +5460,9 @@ spock_apply_main(Datum main_arg)
 
 	/* Initialize the wait queue for replicated LSNs */
 	dlist_init(&sync_replica_lsn);
+
+	/* Commits applied by a previous worker may still be unflushed on standby */
+	queue_startup_sync_hold(origin_startpos);
 
 	apply_work(streamConn);
 
