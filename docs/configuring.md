@@ -319,6 +319,14 @@ that additionally bound each remote probe - so that one unresponsive peer
 cannot consume the entire budget - keep their own, much smaller limit for that
 purpose.
 
+Two waits of `spock.add_node()` are different: the wait for the initial copy
+and the wait for the new node to apply the changes made during the copy. They
+last as long as the data needs, so for them this value is the longest time
+without progress, not a limit on the whole wait. Both stop at once if the
+subscription is disabled. Some steps of the copy show no progress for a while,
+such as the dump of the structure on the source, so do not set the value too
+low.
+
 ```ini
 spock.sync_timeout = 0
 ```
