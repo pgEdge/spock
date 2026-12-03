@@ -104,7 +104,7 @@ body:
     id: configuration
     attributes:
       label: Spock configuration (if applicable)
-      description: If you can, paste the output of `SELECT name, setting FROM pg_settings WHERE name LIKE 'spock.%';` and `SELECT * FROM spock.sub_show_status();`. Remove passwords from any DSN.
+      description: If you can, paste the output of `SELECT name, setting FROM pg_settings WHERE name LIKE 'spock.%';` and `SELECT * FROM spock.sub_show_status();`. Remove passwords and host names from any DSN.
       render: text
     validations:
       required: false
