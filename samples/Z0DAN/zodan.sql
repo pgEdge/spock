@@ -61,7 +61,10 @@ $$;
 -- Notes   : statement_timeout cannot bound a dblink call made from inside a
 --           running statement: its timer is set when the statement starts.
 --           So the query is sent without waiting and polled.  The connect
---           step gets connect_timeout when the DSN does not set one.
+--           step gets connect_timeout for a keyword DSN and for a URI alike.
+--           A shorter positive value in the DSN is kept; none, zero or a
+--           longer one is replaced, and the last setting in a DSN wins.
+--           A cancel request also closes the connection before it goes on.
 -- ============================================================================
 CREATE OR REPLACE FUNCTION spock.remote_lsn_with_timeout(
     p_dsn text,
@@ -73,9 +76,17 @@ DECLARE
     v_dsn     text := p_dsn;
     v_started timestamptz := clock_timestamp();
     v_lsn     pg_lsn;
+    v_ct      integer;
 BEGIN
-    IF position('://' in v_dsn) = 0 AND v_dsn !~* 'connect_timeout' THEN
-        v_dsn := v_dsn || ' connect_timeout=' || p_timeout_s;
+    v_ct := substring(v_dsn from '(?i)connect_timeout\s*=\s*''?(\d+)')::integer;
+    IF v_ct IS NULL OR v_ct = 0 OR v_ct > p_timeout_s THEN
+        IF position('://' in v_dsn) > 0 THEN
+            v_dsn := v_dsn
+                || CASE WHEN position('?' in v_dsn) > 0 THEN '&' ELSE '?' END
+                || 'connect_timeout=' || p_timeout_s;
+        ELSE
+            v_dsn := v_dsn || ' connect_timeout=' || p_timeout_s;
+        END IF;
     END IF;
 
     IF v_conn = ANY (coalesce(dblink_get_connections(), '{}')) THEN
@@ -98,7 +109,8 @@ BEGIN
 
         SELECT lsn INTO v_lsn FROM dblink_get_result(v_conn) AS t(lsn pg_lsn);
     EXCEPTION
-        WHEN OTHERS THEN
+        -- OTHERS does not take a cancel request, so it is named.
+        WHEN query_canceled OR OTHERS THEN
             PERFORM dblink_disconnect(v_conn);
             RAISE;
     END;
@@ -118,11 +130,15 @@ $$;
 --           counters look stuck for a caller that never commits.
 --           Any change counts, not only an increase: the COPY counters start
 --           again for each table.  A role that may not read the progress
---           views gets NULLs there; those add nothing, and the status and
---           the WAL position still show progress.
---           The WAL position covers the steps the views do not: the restore
---           of the structure, the constraints, a large transaction being
---           applied.
+--           views gets NULLs there; those add nothing, and the status still
+--           shows progress.
+--           Only the backends of the copy count: its COPY connections, which
+--           spock names <subscription>_copy, and pg_restore.  Other work on
+--           the node, such as a write that moves the WAL position, must not
+--           hide a copy that has stopped.  The statement start times of
+--           those backends cover the steps the views do not, such as the
+--           restore of the structure.  One long statement there, a foreign
+--           key check for example, shows nothing until it ends.
 -- ============================================================================
 CREATE OR REPLACE FUNCTION spock.sync_activity(p_sub_id oid)
 RETURNS text LANGUAGE plpgsql VOLATILE AS $$
@@ -131,6 +147,7 @@ DECLARE
     v_tables text;
     v_copy   text;
     v_index  text;
+    v_work   text;
 BEGIN
     PERFORM pg_stat_clear_snapshot();
 
@@ -143,18 +160,28 @@ BEGIN
     FROM spock.local_sync_status
     WHERE sync_subid = p_sub_id;
 
-    SELECT string_agg(concat_ws(':', pid, relid, bytes_processed, tuples_processed),
-                      ',' ORDER BY pid)
+    SELECT string_agg(concat_ws(':', c.pid, c.relid, c.bytes_processed, c.tuples_processed),
+                      ',' ORDER BY c.pid)
       INTO v_copy
-    FROM pg_stat_progress_copy;
+    FROM pg_stat_progress_copy c
+    JOIN pg_stat_activity a ON a.pid = c.pid
+    WHERE a.application_name LIKE '%\_copy';
 
-    SELECT string_agg(concat_ws(':', pid, index_relid, phase, blocks_done, tuples_done),
-                      ',' ORDER BY pid)
+    SELECT string_agg(concat_ws(':', i.pid, i.index_relid, i.phase, i.blocks_done, i.tuples_done),
+                      ',' ORDER BY i.pid)
       INTO v_index
-    FROM pg_stat_progress_create_index;
+    FROM pg_stat_progress_create_index i
+    JOIN pg_stat_activity a ON a.pid = i.pid
+    WHERE a.application_name = 'pg_restore';
 
-    RETURN concat_ws('|', v_status, v_tables, v_copy, v_index,
-                     pg_current_wal_lsn());
+    SELECT string_agg(concat_ws(':', pid, xact_start, query_start, state_change),
+                      ',' ORDER BY pid)
+      INTO v_work
+    FROM pg_stat_activity
+    WHERE application_name = 'pg_restore'
+       OR application_name LIKE '%\_copy';
+
+    RETURN concat_ws('|', v_status, v_tables, v_copy, v_index, v_work);
 END;
 $$;
 
@@ -205,6 +232,16 @@ BEGIN
         WHERE sync_subid = v_subid
           AND sync_status NOT IN ('y', 'r');
 
+        -- Checked before the exit below: a subscription that was disabled
+        -- after its copy still has all its sync rows done, and the caller
+        -- must not go on to move slots for it.
+        IF NOT v_enabled AND v_pending = 0 THEN
+            RAISE EXCEPTION 'subscription % is disabled', p_sub_name
+                USING HINT = 'Check the server log of the new node and spock.exception_log. '
+                             'Remove the new node before running add_node again; until then '
+                             'the slots created for it on the other nodes hold WAL.';
+        END IF;
+
         EXIT WHEN v_pending = 0;
 
         IF NOT v_enabled THEN
@@ -234,7 +271,10 @@ BEGIN
 
         IF verb AND clock_timestamp() - v_last_report > interval '60 seconds' THEN
             v_last_report := clock_timestamp();
-            SELECT sum(bytes_processed) INTO v_copied FROM pg_stat_progress_copy;
+            SELECT sum(c.bytes_processed) INTO v_copied
+            FROM pg_stat_progress_copy c
+            JOIN pg_stat_activity a ON a.pid = c.pid
+            WHERE a.application_name LIKE '%\_copy';
             RAISE NOTICE '    - Still copying for %: status %, pending rows %, elapsed %, current table %',
                 p_sub_name, coalesce(v_status, '<unknown>'), v_pending,
                 date_trunc('second', clock_timestamp() - v_started),
@@ -254,10 +294,13 @@ $$;
 --           for spock.sync_timeout seconds.  The caller decides what a stall
 --           means.  A disabled subscription is an error: it will not move.
 -- Notes   : The backlog can be large after a long copy, so there is no limit
---           on the whole wait.  The origin moves only at a commit, so the WAL
---           position of this node counts as progress too; one large
---           transaction would otherwise look like a stall while it is
---           applied.
+--           on the whole wait.  The origin moves only at a commit, so the
+--           rows this subscription has applied count as progress too; one
+--           large transaction would otherwise look like a stall while it is
+--           applied.  The counters are those of this subscription only, so
+--           the work of another subscription cannot hide a stall.  With
+--           spock.channel_counters off there are none, and a transaction
+--           that takes longer than the window to apply looks like a stall.
 -- ============================================================================
 CREATE OR REPLACE FUNCTION spock.wait_for_origin_catchup(
     p_origin_node text,
@@ -268,7 +311,9 @@ CREATE OR REPLACE FUNCTION spock.wait_for_origin_catchup(
 DECLARE
     v_enabled       boolean;
     v_slot          name;
+    v_subid         oid;
     v_lsn           pg_lsn;
+    v_rows          numeric;
     v_activity      text;
     v_last_activity text;
     v_started       timestamptz := clock_timestamp();
@@ -277,7 +322,7 @@ DECLARE
     v_window        integer := spock.sync_timeout();
 BEGIN
     LOOP
-        SELECT sub_enabled, sub_slot_name INTO v_enabled, v_slot
+        SELECT sub_enabled, sub_slot_name, sub_id INTO v_enabled, v_slot, v_subid
         FROM spock.subscription
         WHERE sub_name = p_sub_name;
 
@@ -299,7 +344,11 @@ BEGIN
             RETURN true;
         END IF;
 
-        v_activity := concat_ws('|', v_lsn, pg_current_wal_lsn());
+        SELECT sum(n_tup_ins + n_tup_upd + n_tup_del) INTO v_rows
+        FROM spock.get_channel_stats()
+        WHERE subid = v_subid;
+
+        v_activity := concat_ws('|', v_lsn, v_rows);
         IF v_activity IS DISTINCT FROM v_last_activity THEN
             v_last_activity := v_activity;
             v_last_progress := clock_timestamp();
@@ -2334,6 +2383,7 @@ DECLARE
     rec      RECORD;
 	sub_name text;
     v_hint   text;
+    v_unconfirmed text[];
 BEGIN
     RAISE NOTICE 'Phase 9: Enabling disabled subscriptions';
 
@@ -2445,21 +2495,32 @@ BEGIN
                 -- that does not answer, is only reported: the subscription is
                 -- enabled and catches up on its own, and stopping here would
                 -- throw away the whole copy.  A disabled subscription is still
-                -- an error, because it does not catch up.
+                -- an error, because it does not catch up.  The nodes whose
+                -- changes were not confirmed are named again at the end of
+                -- this phase, so the join is not taken for a confirmed one.
                 DECLARE
                     sync_lsn pg_lsn;
+                    v_try integer;
                 BEGIN
-                    BEGIN
-                        -- Bound the remote call so a node that does not
-                        -- answer cannot hang the join.
-                        sync_lsn := spock.remote_lsn_with_timeout(
-                            rec.dsn, 'SELECT spock.sync_event()', 30);
-                    EXCEPTION
-                        WHEN OTHERS THEN
-                            sync_lsn := NULL;
-                            RAISE WARNING 'could not trigger a sync event on node %: %; not waiting for new node % to catch up with it',
-                                rec.node_name, SQLERRM, new_node_name;
-                    END;
+                    -- Bound the remote call so a node that does not answer
+                    -- cannot hang the join, and try a few times before
+                    -- giving up on the confirmation.
+                    FOR v_try IN 1..3 LOOP
+                        BEGIN
+                            sync_lsn := spock.remote_lsn_with_timeout(
+                                rec.dsn, 'SELECT spock.sync_event()', 30);
+                        EXCEPTION
+                            WHEN OTHERS THEN
+                                sync_lsn := NULL;
+                                RAISE WARNING 'could not trigger a sync event on node % (attempt % of 3): %',
+                                    rec.node_name, v_try, SQLERRM;
+                        END;
+                        EXIT WHEN sync_lsn IS NOT NULL;
+                    END LOOP;
+
+                    IF sync_lsn IS NULL THEN
+                        v_unconfirmed := array_append(v_unconfirmed, rec.node_name);
+                    END IF;
 
                     IF sync_lsn IS NOT NULL THEN
                         IF verb THEN
@@ -2471,6 +2532,7 @@ BEGIN
                                 RAISE NOTICE '    OK: %', rpad('Sync event from ' || rec.node_name || ' confirmed on new node ' || new_node_name, 120, ' ');
                             END IF;
                         ELSE
+                            v_unconfirmed := array_append(v_unconfirmed, rec.node_name);
                             RAISE WARNING 'new node % has made no progress on the changes of % for % seconds and is still behind LSN %',
                                 new_node_name, rec.node_name, spock.sync_timeout(), sync_lsn
                                 USING HINT = 'The subscription stays enabled. Check its lag and the server log of the new node.';
@@ -2491,6 +2553,12 @@ BEGIN
 
             IF subscription_count = 0 THEN
                 RAISE NOTICE '    - %', rpad('No subscriptions to enable', 120, ' ');
+            END IF;
+
+            IF v_unconfirmed IS NOT NULL THEN
+                RAISE WARNING 'new node % is not confirmed to have the changes that % made during the copy',
+                    new_node_name, array_to_string(v_unconfirmed, ', ')
+                    USING HINT = 'The subscriptions are enabled and keep applying. Wait until their lag is gone before the new node is put to use.';
             END IF;
         END;
     EXCEPTION
