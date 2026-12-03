@@ -82,6 +82,11 @@ extern bool SpockRelationFindReplTupleByIndex(EState *estate,
 											  TupleTableSlot *searchslot,
 											  TupleTableSlot *outslot);
 
+#if PG_VERSION_NUM < 160000
+extern bool spock_walsender_slot_is_logical(pid_t pid);
+#endif
+extern bool spock_physical_sync_standby_configured(void);
+extern XLogRecPtr spock_physical_sync_flush_lsn(void);
 extern void read_buf(int fd, void *buf, size_t nbytes, const char *filename);
 extern void write_buf(int fd, const void *buf, size_t nbytes, const char *filename);
 extern TimestampTz str_to_timestamptz(const char *s);

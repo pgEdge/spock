@@ -264,7 +264,12 @@ static XLogRecPtr skip_xact_finish_lsn = InvalidXLogRecPtr;
 #define SYNC_HOLD_POLL_MS 50L
 
 /*
- * Is a synchronous standby configured?
+ * Is a physical synchronous standby configured?
+ *
+ * Holds protect a failover of this node to its physical standby, so a
+ * synchronous_standby_names that names only subscribers of other nodes does
+ * not count: waiting on them is what the other node waits on in turn.  A
+ * physical standby that is named but down does count.
  *
  * The checkpointer evaluates synchronous_standby_names into
  * sync_standbys_status and sets SYNC_STANDBY_INIT when done.  Until then
@@ -276,11 +281,14 @@ static bool
 sync_standby_configured(void)
 {
 	uint8		status = WalSndCtl->sync_standbys_status;
+	bool		defined;
 
 	if (status & SYNC_STANDBY_INIT)
-		return (status & SYNC_STANDBY_DEFINED) != 0;
+		defined = (status & SYNC_STANDBY_DEFINED) != 0;
+	else
+		defined = SyncRepStandbyNames != NULL && SyncRepStandbyNames[0] != '\0';
 
-	return SyncRepStandbyNames != NULL && SyncRepStandbyNames[0] != '\0';
+	return defined && spock_physical_sync_standby_configured();
 }
 
 /*
@@ -3605,8 +3613,6 @@ append_feedback_position(XLogRecPtr local_commit_lsn, XLogRecPtr remote_commit_l
 	RemoteSyncPosition *syncpos;
 	MemoryContext oldctx;
 
-	Assert(sync_standby_configured());
-
 	/*
 	 * A commit that wrote no WAL leaves XactLastCommitEnd unchanged (it is
 	 * zero in a fresh worker), so it can be below the local LSN of a hold
@@ -3673,7 +3679,8 @@ append_feedback_position(XLogRecPtr local_commit_lsn, XLogRecPtr remote_commit_l
  * of the last inserted record and gate on the resulting flush position.  The
  * insert position (start of the next record) cannot be used: at a page
  * boundary it lies after the next page's header, which XLogFlush() cannot
- * reach, and the standby cannot flush to it either. */
+ * reach, and the standby cannot flush to it either.
+ */
 static void
 queue_startup_sync_hold(XLogRecPtr remote_startpos)
 {
@@ -3713,13 +3720,21 @@ get_feedback_position(XLogRecPtr *recvpos, XLogRecPtr *writepos, XLogRecPtr *flu
 {
 	dlist_mutable_iter iter1;
 	RemoteSyncPosition *syncpos;
+	XLogRecPtr	standby_flush;
 
-	Assert(sync_standby_configured());
 	if (dlist_is_empty(&sync_replica_lsn))
 		return;
 
-	/* Acquire lock to update the sync position */
-	LWLockAcquire(SyncRepLock, LW_EXCLUSIVE);
+	/*
+	 * The flush position of the physical standbys, not
+	 * WalSndCtl->lsn[SYNC_REP_WAIT_FLUSH]: that one also depends on the
+	 * feedback of subscribers named in synchronous_standby_names, which are
+	 * themselves held on ours.  Nothing is released while too few physical
+	 * standbys are streaming.
+	 */
+	standby_flush = spock_physical_sync_flush_lsn();
+	if (standby_flush == InvalidXLogRecPtr)
+		return;
 
 	/* Iterate through the wait queue and update positions */
 	dlist_foreach_modify(iter1, &sync_replica_lsn)
@@ -3729,12 +3744,11 @@ get_feedback_position(XLogRecPtr *recvpos, XLogRecPtr *writepos, XLogRecPtr *flu
 			break;
 
 		/*
-		 * Gate on the LOCAL commit reaching the sync standby's flush LSN
-		 * (WalSndCtl->lsn[SYNC_REP_WAIT_FLUSH] is a LOCAL LSN).  Once that
-		 * holds, it is safe to tell the publisher about the corresponding
-		 * REMOTE position.
+		 * Gate on the LOCAL commit reaching the physical standbys' flush LSN
+		 * (a LOCAL LSN).  Once that holds, it is safe to tell the publisher
+		 * about the corresponding REMOTE position.
 		 */
-		if (syncpos->local_commit_lsn <= WalSndCtl->lsn[SYNC_REP_WAIT_FLUSH])
+		if (syncpos->local_commit_lsn <= standby_flush)
 		{
 
 			/*
@@ -3764,8 +3778,6 @@ get_feedback_position(XLogRecPtr *recvpos, XLogRecPtr *writepos, XLogRecPtr *flu
 		if (syncpos != NULL)
 			*max_recvpos = syncpos->remote_recvpos;
 	}
-	/* Release the lock */
-	LWLockRelease(SyncRepLock);
 }
 
 static bool

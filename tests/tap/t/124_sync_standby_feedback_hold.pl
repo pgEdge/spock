@@ -311,6 +311,81 @@ my $resumed = wait_until(15, 1, sub {
 ok($resumed, 'publisher slot advances after the sync standby resumes');
 
 # ==========================================================================
+# 10. A subscriber of another node named next to the physical standby
+#
+# n1 subscribes to n2 and n2 lists that subscription together with the
+# standby.  The subscriber is not a failover target, so the hold must still
+# wait for the standby alone.
+# ==========================================================================
+psql_or_bail(1, "SELECT spock.sub_create(
+    'sub_n1_n2',
+    'host=$host dbname=$dbname port=$subscriber_port user=$db_user password=$db_password',
+    ARRAY['default','default_insert_only','ddl_sql'],
+    false, false
+)");
+my $sub2_up = wait_until(60, 2, sub {
+    my $s = scalar_query(1,
+        "SELECT sub_enabled FROM spock.subscription WHERE sub_name = 'sub_n1_n2'");
+    $s =~ s/\s+//g;
+    return $s eq 't';
+});
+ok($sub2_up, 'Subscription sub_n1_n2 active on n1');
+
+my $sub2_slot = scalar_query(1,
+    "SELECT sub_slot_name FROM spock.subscription WHERE sub_name = 'sub_n1_n2'");
+$sub2_slot =~ s/\s+//g;
+psql_or_bail(2,
+    "ALTER SYSTEM SET synchronous_standby_names = 'walreceiver, $sub2_slot'");
+psql_or_bail(2, "SELECT pg_reload_conf()");
+my $sub2_walsender = wait_until(30, 1, sub {
+    my $c = scalar_query(2,
+        "SELECT count(*) FROM pg_stat_replication WHERE application_name = '$sub2_slot'");
+    $c =~ s/\s+//g;
+    return $c > 0;
+});
+ok($sub2_walsender, 'n1 subscription is connected to n2 and named as a standby');
+
+$wr_pid = qport($pg_bin, $host, $standby_port, $dbname, $db_user,
+    "SELECT pid FROM pg_stat_wal_receiver");
+$wr_pid =~ s/\s+//g;
+$wr_stopped = 1;
+kill('STOP', $wr_pid);
+
+psql_or_bail(1, "INSERT INTO hold_test VALUES (3, 'held_mixed')");
+my $applied3 = wait_until(30, 1, sub {
+    my $v = scalar_query(2, "SELECT v FROM hold_test WHERE id = 3");
+    $v =~ s/\s+//g;
+    return $v eq 'held_mixed';
+});
+ok($applied3, 'second held row applied locally on n2');
+
+my $held_lsn3 = scalar_query(2,
+    "SELECT max(remote_lsn) FROM pg_replication_origin_status "
+  . "WHERE external_id <> ''");
+$held_lsn3 =~ s/\s+//g;
+
+ok(wait_feedback_cycles(3),
+    'publisher received feedback while the commit is held (mixed names)');
+my $advanced3 = scalar_query(1,
+    "SELECT bool_or(confirmed_flush_lsn >= '$held_lsn3'::pg_lsn) "
+  . "FROM pg_replication_slots WHERE $slot_where");
+$advanced3 =~ s/\s+//g;
+is($advanced3, 'f',
+    'publisher slot did NOT advance while the physical standby is behind, '
+  . 'although the subscriber is a listed standby');
+
+kill('CONT', $wr_pid);
+$wr_stopped = 0;
+my $resumed3 = wait_until(15, 1, sub {
+    my $r = scalar_query(1,
+        "SELECT bool_and(confirmed_flush_lsn >= '$held_lsn3'::pg_lsn) "
+      . "FROM pg_replication_slots WHERE $slot_where");
+    $r =~ s/\s+//g;
+    return $r eq 't';
+});
+ok($resumed3, 'publisher slot advances after the physical standby resumes (mixed names)');
+
+# ==========================================================================
 # Cleanup
 # ==========================================================================
 system_maybe("$pg_bin/psql", '-h', $host, '-p', $subscriber_port,

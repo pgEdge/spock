@@ -3839,6 +3839,7 @@ SyncRequestHandler
 SyncRequestType
 SyncStandbyScan
 SyncStandbySlotsConfigData
+SyncWalSndCand
 SyscacheCallbackFunction
 SysCacheIdentifier
 SysFKRelationship

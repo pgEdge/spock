@@ -194,6 +194,14 @@ monitoring view.
     - A row that was confirmed can still be overwritten later by conflict
       resolution.
 
+    A node with a physical standby named in `synchronous_standby_names` also
+    holds back the feedback of its own apply workers until that standby has
+    flushed the commit. A subscription of this node, named by its slot, is
+    not waited for in this hold, so nodes that name each other's
+    subscription do not wait for each other. Any other name counts as a
+    physical standby, connected or not: while it is down, the feedback stays
+    held until it connects or `synchronous_standby_names` changes.
+
 Use `spock.sub_wait_for_sync(subscription_name)` to wait for the
 subscription to asynchronously start replicating and complete any needed
 schema and/or data sync.

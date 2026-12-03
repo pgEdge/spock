@@ -975,6 +975,11 @@ or `NOTHING` is also rejected.
   retains WAL until the standby returns or `synchronous_standby_names` is
   changed.  If the publisher sets `max_slot_wal_keep_size`, a long enough
   outage invalidates the slot and the subscription must be recreated.
+  Only physical standbys are waited for: a Spock subscription of another
+  node named in `synchronous_standby_names` is not counted, so two nodes that
+  name each other's subscription do not wait for each other.  A name that is
+  not the slot of a subscription of this node is taken to be a physical
+  standby.
   Commits made before `synchronous_standby_names` was set are not covered.
 
 ### Security
