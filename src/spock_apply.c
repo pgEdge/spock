@@ -1756,26 +1756,87 @@ log_insert_exception(bool failed, char *errmsg, SpockRelation *rel,
 }
 
 /*
- * True for sqlerrcodes that apply_work()'s own PG_CATCH already retries
- * indefinitely rather than treating as a permanent, discardable data fault
- * (connection loss, deadlock/lock timeout, resource exhaustion -- see the
- * detailed rationale on that PG_CATCH). Used by the read-time exception
- * guards in handle_insert/handle_update/handle_delete below so a transient
- * failure while decoding a message is never mistaken for a permanent one
- * and wrongly discarded.
+ * True for sqlerrcodes that apply_work()'s own PG_CATCH retries indefinitely
+ * rather than treating as a permanent, discardable data fault: connection
+ * loss (shared with apply_work() through spock_monitor_is_connection_error()),
+ * deadlock/lock timeout, and resource exhaustion.  The decode-time guards
+ * below use it so a transient failure while decoding a message is never
+ * mistaken for a permanent one and wrongly discarded.
  */
 static bool
 is_transient_apply_sqlerrcode(int sqlerrcode)
 {
-	return sqlerrcode == ERRCODE_CONNECTION_FAILURE ||
-		sqlerrcode == ERRCODE_CONNECTION_EXCEPTION ||
-		sqlerrcode == ERRCODE_CONNECTION_DOES_NOT_EXIST ||
-		sqlerrcode == ERRCODE_ADMIN_SHUTDOWN ||
-		sqlerrcode == ERRCODE_CRASH_SHUTDOWN ||
-		sqlerrcode == ERRCODE_CANNOT_CONNECT_NOW ||
+	return spock_monitor_is_connection_error(sqlerrcode) ||
 		sqlerrcode == ERRCODE_T_R_DEADLOCK_DETECTED ||
 		sqlerrcode == ERRCODE_LOCK_NOT_AVAILABLE ||
 		ERRCODE_TO_CATEGORY(sqlerrcode) == ERRCODE_INSUFFICIENT_RESOURCES;
+}
+
+/*
+ * Success path of the decode-time subtransaction used by handle_insert(),
+ * handle_update() and handle_delete() during replay.
+ *
+ * A decode-time fault (e.g. a schema mismatch between providers, see
+ * spock_read_tuple()'s internal-format type check) recurs identically on every
+ * replay attempt, and replay-of-replay is fatal, so replay decodes each change
+ * inside a subtransaction and discards it on error instead of crash-looping
+ * the worker (see handle_decode_exception()).
+ *
+ * spock_read_*() opens the target relation as a side effect, and the caller
+ * closes that reference later.  ReleaseCurrentSubTransaction() would warn
+ * about it as a leak and force-close it, so move the reference to the parent
+ * resource owner first: take one there, then drop the subtransaction's own.
+ */
+static void
+release_decode_subxact(SpockRelation *rel)
+{
+	if (rel != NULL)
+	{
+		ResourceOwner subxact_owner = CurrentResourceOwner;
+
+		CurrentResourceOwner = ResourceOwnerGetParent(subxact_owner);
+		RelationIncrementReferenceCount(rel->rel);
+		CurrentResourceOwner = subxact_owner;
+		RelationDecrementReferenceCount(rel->rel);
+	}
+
+	ReleaseCurrentSubTransaction();
+
+	/* We are now in the parent's memory context; return to ours. */
+	MemoryContextSwitchTo(ApplyOperationContext);
+}
+
+/*
+ * Error path of the decode-time subtransaction: roll it back, reset the Spock
+ * relation cache (it still points at a relcache entry the rollback released),
+ * and record the exception.  Transient errors are re-thrown for apply_work()
+ * to retry.  Leaves ApplyOperationContext current; the caller discards the
+ * change and returns.
+ *
+ * Under TRANSDISCARD the whole transaction is discarded in handle_commit(),
+ * which only happens when xact_had_exception is unset, so leave it alone.
+ */
+static void
+handle_decode_exception(const char *action_name)
+{
+	ErrorData  *read_edata;
+
+	MemoryContextSwitchTo(ApplyOperationContext);
+	read_edata = CopyErrorData();
+	FlushErrorState();
+	RollbackAndReleaseCurrentSubTransaction();
+	spock_relation_cache_reset();
+	MemoryContextSwitchTo(ApplyOperationContext);
+
+	if (is_transient_apply_sqlerrcode(read_edata->sqlerrcode))
+		ReThrowError(read_edata);
+
+	if (exception_behaviour != TRANSDISCARD)
+		xact_had_exception = true;
+	exception_command_counter++;
+	exception_log_ptr[my_exception_log_index].local_tuple = NULL;
+	log_insert_exception(true, errmsg_with_sqlstate(read_edata), NULL,
+						 NULL, NULL, action_name);
 }
 
 /*
@@ -1809,89 +1870,19 @@ handle_insert(StringInfo s)
 	if (MyApplyWorker->use_try_block)
 	{
 		/*
-		 * During replay, a decode-time fault (e.g. a schema mismatch between
-		 * providers -- see spock_read_tuple()'s internal-format type check)
-		 * must not be allowed to propagate uncaught: unlike an apply-time
-		 * fault, it recurs identically on every replay attempt since the same
-		 * wire bytes get re-decoded each time, and replay-of-replay is fatal
-		 * (see the "error during exception handling" path in apply_work()'s
-		 * own PG_CATCH), producing an unbounded crash-restart loop instead of
-		 * a clean discard. Catch it here exactly like the existing rel==NULL
-		 * ("can't find relation") case just below already does for a
-		 * different kind of unreadable message -- but re-throw anything the
-		 * outer PG_CATCH already knows is transient and retries indefinitely,
-		 * so a genuinely transient failure (e.g. lock contention while
-		 * opening the relation) is never mistaken for a permanent one.
+		 * During replay, discard a decode-time fault instead of letting it
+		 * crash-loop the worker; see release_decode_subxact().
 		 */
 		PG_TRY();
 		{
 			BeginInternalSubTransaction(NULL);
 			rel = spock_read_insert(s, RowExclusiveLock, &newtup);
-
-			/*
-			 * spock_read_insert() opens the target relation as a side effect
-			 * of decoding the tuple, and that reference is meant to outlive
-			 * this subtransaction -- the caller closes it itself once the
-			 * change (or, for spock.queue, the queued message) has been
-			 * applied. ReleaseCurrentSubTransaction() doesn't know that: it
-			 * treats any relcache reference still open under the
-			 * subtransaction's resource owner as a leak, warns "resource was
-			 * not closed", and force-closes it -- leaving the caller's later
-			 * spock_relation_close() to fail with "relcache reference ... is
-			 * not owned by resource owner TopTransaction", since the
-			 * reference was never registered under the parent owner. Take a
-			 * second reference under the parent before releasing, so one
-			 * survives for the caller; the subtransaction's own reference
-			 * still gets force-closed (and still logs the warning) below,
-			 * which is expected and harmless.
-			 */
-			if (rel != NULL)
-			{
-				ResourceOwner subxact_owner = CurrentResourceOwner;
-
-				CurrentResourceOwner = ResourceOwnerGetParent(subxact_owner);
-				RelationIncrementReferenceCount(rel->rel);
-				CurrentResourceOwner = subxact_owner;
-			}
-
-			ReleaseCurrentSubTransaction();
-
-			/*
-			 * Releasing the subtransaction leaves us in the parent's
-			 * transaction context; get back to the per-operation context.
-			 */
-			MemoryContextSwitchTo(ApplyOperationContext);
+			release_decode_subxact(rel);
 		}
 		PG_CATCH();
 		{
-			ErrorData  *read_edata;
-
-			MemoryContextSwitchTo(ApplyOperationContext);
-			read_edata = CopyErrorData();
-			FlushErrorState();
-			RollbackAndReleaseCurrentSubTransaction();
-
-			/*
-			 * spock_read_*() opened the relation inside the subtransaction
-			 * just rolled back, which released the relcache reference but
-			 * left the Spock relation cache holding a dangling ->rel; the
-			 * next transaction would reuse it and fail to close it ("not
-			 * owned by resource owner TopTransaction"), discarding an
-			 * unrelated good transaction. Invalidate so the next open
-			 * re-resolves the relation.
-			 */
-			spock_relation_cache_reset();
+			handle_decode_exception("INSERT");
 			MemoryContextSwitchTo(oldcontext);
-
-			if (is_transient_apply_sqlerrcode(read_edata->sqlerrcode))
-				ReThrowError(read_edata);
-
-			xact_had_exception = true;
-			exception_command_counter++;
-			exception_log_ptr[my_exception_log_index].local_tuple = NULL;
-			log_insert_exception(true, errmsg_with_sqlstate(read_edata), NULL,
-								 NULL, NULL, "INSERT");
-
 			MemoryContextReset(ApplyOperationContext);
 			end_replication_step();
 			return;
@@ -2090,63 +2081,16 @@ handle_update(StringInfo s)
 
 	if (MyApplyWorker->use_try_block)
 	{
-		/* See the matching block in handle_insert() for the full rationale. */
+		/* Decode inside a subtransaction; see release_decode_subxact(). */
 		PG_TRY();
 		{
 			BeginInternalSubTransaction(NULL);
 			rel = spock_read_update(s, RowExclusiveLock, &hasoldtup, &oldtup, &newtup);
-
-			/*
-			 * See the matching block in handle_insert() for the full
-			 * rationale.
-			 */
-			if (rel != NULL)
-			{
-				ResourceOwner subxact_owner = CurrentResourceOwner;
-
-				CurrentResourceOwner = ResourceOwnerGetParent(subxact_owner);
-				RelationIncrementReferenceCount(rel->rel);
-				CurrentResourceOwner = subxact_owner;
-			}
-
-			ReleaseCurrentSubTransaction();
-
-			/*
-			 * Releasing the subtransaction leaves us in the parent's
-			 * transaction context; get back to the per-operation context.
-			 */
-			MemoryContextSwitchTo(ApplyOperationContext);
+			release_decode_subxact(rel);
 		}
 		PG_CATCH();
 		{
-			ErrorData  *read_edata;
-
-			MemoryContextSwitchTo(ApplyOperationContext);
-			read_edata = CopyErrorData();
-			FlushErrorState();
-			RollbackAndReleaseCurrentSubTransaction();
-
-			/*
-			 * spock_read_*() opened the relation inside the subtransaction
-			 * just rolled back, which released the relcache reference but
-			 * left the Spock relation cache holding a dangling ->rel; the
-			 * next transaction would reuse it and fail to close it ("not
-			 * owned by resource owner TopTransaction"), discarding an
-			 * unrelated good transaction. Invalidate so the next open
-			 * re-resolves the relation.
-			 */
-			spock_relation_cache_reset();
-			MemoryContextSwitchTo(ApplyOperationContext);
-
-			if (is_transient_apply_sqlerrcode(read_edata->sqlerrcode))
-				ReThrowError(read_edata);
-
-			xact_had_exception = true;
-			exception_command_counter++;
-			exception_log_ptr[my_exception_log_index].local_tuple = NULL;
-			log_insert_exception(true, errmsg_with_sqlstate(read_edata), NULL,
-								 NULL, NULL, "UPDATE");
-
+			handle_decode_exception("UPDATE");
 			MemoryContextReset(ApplyOperationContext);
 			end_replication_step();
 			return;
@@ -2292,63 +2236,16 @@ handle_delete(StringInfo s)
 
 	if (MyApplyWorker->use_try_block)
 	{
-		/* See the matching block in handle_insert() for the full rationale. */
+		/* Decode inside a subtransaction; see release_decode_subxact(). */
 		PG_TRY();
 		{
 			BeginInternalSubTransaction(NULL);
 			rel = spock_read_delete(s, RowExclusiveLock, &oldtup);
-
-			/*
-			 * See the matching block in handle_insert() for the full
-			 * rationale.
-			 */
-			if (rel != NULL)
-			{
-				ResourceOwner subxact_owner = CurrentResourceOwner;
-
-				CurrentResourceOwner = ResourceOwnerGetParent(subxact_owner);
-				RelationIncrementReferenceCount(rel->rel);
-				CurrentResourceOwner = subxact_owner;
-			}
-
-			ReleaseCurrentSubTransaction();
-
-			/*
-			 * Releasing the subtransaction leaves us in the parent's
-			 * transaction context; get back to the per-operation context.
-			 */
-			MemoryContextSwitchTo(ApplyOperationContext);
+			release_decode_subxact(rel);
 		}
 		PG_CATCH();
 		{
-			ErrorData  *read_edata;
-
-			MemoryContextSwitchTo(ApplyOperationContext);
-			read_edata = CopyErrorData();
-			FlushErrorState();
-			RollbackAndReleaseCurrentSubTransaction();
-
-			/*
-			 * spock_read_*() opened the relation inside the subtransaction
-			 * just rolled back, which released the relcache reference but
-			 * left the Spock relation cache holding a dangling ->rel; the
-			 * next transaction would reuse it and fail to close it ("not
-			 * owned by resource owner TopTransaction"), discarding an
-			 * unrelated good transaction. Invalidate so the next open
-			 * re-resolves the relation.
-			 */
-			spock_relation_cache_reset();
-			MemoryContextSwitchTo(ApplyOperationContext);
-
-			if (is_transient_apply_sqlerrcode(read_edata->sqlerrcode))
-				ReThrowError(read_edata);
-
-			xact_had_exception = true;
-			exception_command_counter++;
-			exception_log_ptr[my_exception_log_index].local_tuple = NULL;
-			log_insert_exception(true, errmsg_with_sqlstate(read_edata), NULL,
-								 NULL, NULL, "DELETE");
-
+			handle_decode_exception("DELETE");
 			MemoryContextReset(ApplyOperationContext);
 			end_replication_step();
 			return;
