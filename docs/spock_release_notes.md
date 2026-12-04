@@ -59,8 +59,8 @@ will be removed at general availability.
   Running the commands on a node that already has beta 2's
   catalog changes nothing.  These two update steps will be removed at general
   availability.
-* The upgrade from 5.0.x now starts at 5.0.14.  A 5.0.11, 5.0.12 or 5.0.13
-  node still upgrades in one `ALTER EXTENSION spock UPDATE`, through 5.0.14.
+* The upgrade from 5.0.x now starts at 5.0.15.  A 5.0.11 to 5.0.14 node
+  still upgrades in one `ALTER EXTENSION spock UPDATE`, through 5.0.15.
 * On a server with PostgreSQL's fix for CVE-2026-6471, `spock_output` must be
   listed in `output_plugin_libraries`.  See *Upgrading* below.
 * On PostgreSQL 18, `spock.pg_standby_slot_names` did nothing on beta 1, so a
@@ -1302,9 +1302,9 @@ fixes are listed under *Other changes* in the 6.0.0-beta.2 notes above.
 
 ### Upgrading
 
-The upgrade from 5.0.14 to 6.0.0 is a single `ALTER EXTENSION spock UPDATE`
+The upgrade from 5.0.15 to 6.0.0 is a single `ALTER EXTENSION spock UPDATE`
 once the binaries are swapped.  Earlier 5.0.x releases upgrade in the same
-single step, through 5.0.14.  The upgrade:
+single step, through 5.0.15.  The upgrade:
 
 * drops the legacy `spock.progress` table and recreates it as a view,
 * replaces the `spock.lag_tracker` view definition,
@@ -1348,6 +1348,53 @@ The apply worker now restarts and tries again after a temporary error such
 as a deadlock or lock timeout.  If the problem never clears, expect the
 worker to restart every `spock.restart_delay_default` (5 seconds by default)
 instead of a disabled subscription or a discarded transaction.
+
+## Spock 5.0.15
+
+### Upgrade Notes
+* There are no schema changes in 5.0.15.
+
+### Bug Fixes
+* When a standby was built while the primary was idle, the failover slot
+  worker kept each new slot copy temporary for as long as the primary stayed
+  idle. The copy started at the standby's own position, ahead of the
+  primary's slot, and an idle primary never moved its slot past that point.
+  A temporary copy is dropped at promotion, so after an unplanned failover
+  the promoted node had no slot and the subscriber failed with `replication
+  slot ... does not exist`. A new copy now starts at the primary slot's
+  `restart_lsn`, as PostgreSQL's own slot sync does, and is made permanent
+  on the same pass when the standby still has that WAL. A copy is created
+  only once the standby has received that position.
+* Where the standby could not decode a slot copy's WAL, the failover slot
+  worker could move an existing copy's `restart_lsn` past the end of the WAL
+  the standby had received. A promotion then left the slot pointing at WAL
+  the node never had, and until the standby caught up the worker logged
+  `synchronization would move it backward`. The copy's `restart_lsn` now
+  stays where it is until the standby has received the position it would
+  move to.
+* After one failed connection to `spock.failover_slots_database`, the
+  failover slot worker synchronized slot copies without the consistent
+  snapshot check until the server was restarted, even when the cause was
+  temporary. The worker now tries again as soon as the database exists and
+  accepts connections. If connecting fails for another reason, it tries
+  again at once the first time and then after a wait of one to five minutes.
+  The worker is also restarted 15 seconds after it exits, down from 60.
+* When the subscriber had a synchronous physical standby, the apply worker
+  reported its write, flush and apply positions to the publisher as soon as
+  the change was committed locally, without waiting for the standby to flush
+  it. The publisher advanced the subscription's slot, and a commit waiting
+  in `remote_write` or `remote_apply` mode returned to its client, so a
+  failover of the subscriber to its standby could permanently lose the
+  change. The apply worker now reports positions only up to what the
+  synchronous standby has flushed, and releases them within about a second
+  of the standby catching up. A restarted apply worker holds its feedback
+  until the standby has flushed everything the subscriber had written when
+  the worker started, so a restart cannot bypass the wait.
+  While the standby is unavailable but still named in
+  `synchronous_standby_names`, the publisher's slot does not advance, its
+  replication lag grows, and it retains WAL until the standby returns or
+  `synchronous_standby_names` is changed. Commits made before
+  `synchronous_standby_names` was set are not covered.
 
 ## Spock 5.0.14
 
