@@ -1,5 +1,31 @@
 # Spock Release Notes
 
+## Spock 6.1.0
+
+### Highlights
+
+* **Group replication slots**: an opt-in, internally managed slot that keeps
+  WAL for the whole replication group. Each Spock database maintains one
+  inactive logical slot, which a background worker moves only when every
+  required member has fresh progress for the current membership generation.
+  The slot does not move during a join or a part, while a member's progress
+  is stale, or while a member is in an unknown state. New GUCs
+  (`spock.group_slots_enabled`, `spock.group_slots_worker_interval`,
+  `spock.group_slots_progress_staleness_timeout`,
+  `spock.group_slots_safety_mode`), catalog tables, and SQL functions
+  (`spock.local_group_slot_name()`, `spock.group_slot_status()`,
+  `spock.advance_group_slot()`, `spock.repair_group_slot()`,
+  `spock.drop_group_slot()`) are added. The feature is disabled by default
+  and does not change replication behaviour when off. Turning it off again
+  leaves the slot in place until `spock.drop_group_slot()` is run. See
+  [Group replication slots](managing/group_slots.md).
+
+### Upgrading
+
+Run `ALTER EXTENSION spock UPDATE TO '6.1.0';` (or `ALTER EXTENSION spock
+UPDATE;`). The upgrade only adds new, dormant objects; no existing behaviour
+changes until `spock.group_slots_enabled` is turned on.
+
 ## Spock 6.0.0-beta.2
 
 This section lists what changed since 6.0.0-beta.1, for those testing the
