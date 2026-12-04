@@ -1591,6 +1591,78 @@ spock_sync_tmpfile_cleanup_cb(int code, Datum arg)
 			 tmpfile);
 }
 
+/*
+ * Is this subscription marked ready although its slot was never made?
+ *
+ * spock.sub_create() with enabled = false marks the subscription ready at
+ * once and leaves the provider slot to the caller: the add-node procedure
+ * creates and positions that slot itself before it enables the
+ * subscription.  When no one did, the apply worker would fail forever on the
+ * missing slot.
+ *
+ * Only a subscription that took no structure or data sync and whose origin
+ * exists and is still at 0/0 is checked.  An origin that has moved means a
+ * slot was in use, and making a new one would silently skip the changes in
+ * between, so a missing slot keeps failing then.  The origin also moves when
+ * another subscription forwards this provider's changes; such a subscription
+ * is left alone too, and still needs its slot made by hand.
+ *
+ * A slot that exists is used as it is, and the origin is moved to the
+ * slot's confirmed position.  Streaming starts there anyway, and with the
+ * origin off 0/0 a later loss of that slot is reported, not papered over.
+ *
+ * The init path this leads to drops an inactive slot of the same name
+ * before making its own, so if init keeps failing, a slot made by hand in
+ * the meantime is replaced.  That is the init path's existing behavior.
+ */
+static bool
+subscription_slot_never_created(SpockSubscription *sub, SpockSyncStatus *sync)
+{
+	RepOriginId originid;
+	XLogRecPtr	origin_lsn = InvalidXLogRecPtr;
+	XLogRecPtr	confirmed_flush;
+	PGconn	   *conn;
+	bool		exists;
+
+	if (sync->status != SYNC_STATUS_READY || sync->kind != SYNC_KIND_INIT)
+		return false;
+
+	StartTransactionCommand();
+	originid = replorigin_by_name(sub->slot_name, true);
+	if (originid != InvalidRepOriginId)
+		origin_lsn = replorigin_get_progress(originid, false);
+	CommitTransactionCommand();
+
+	/*
+	 * sub_create() always makes the origin, so a missing one was lost, which
+	 * says nothing about the slot.  Leave that to fail as it did before.
+	 */
+	if (originid == InvalidRepOriginId || origin_lsn != InvalidXLogRecPtr)
+		return false;
+
+	conn = spock_connect(sub->origin_if->dsn, sub->name, "slotcheck");
+	exists = spock_remote_slot_exists(conn, sub->slot_name, &confirmed_flush);
+	PQfinish(conn);
+
+	if (exists && confirmed_flush != InvalidXLogRecPtr)
+	{
+		Relation	replorigin_rel;
+
+		StartTransactionCommand();
+		replorigin_rel = table_open(ReplicationOriginRelationId,
+									RowExclusiveLock);
+		replorigin_advance(originid, confirmed_flush, InvalidXLogRecPtr,
+						   false, true);
+		table_close(replorigin_rel, RowExclusiveLock);
+		CommitTransactionCommand();
+
+		elog(LOG, "SPOCK %s: moved origin \"%s\" to the position %X/%X of the existing slot",
+			 sub->name, sub->slot_name, LSN_FORMAT_ARGS(confirmed_flush));
+	}
+
+	return !exists;
+}
+
 void
 spock_sync_subscription(SpockSubscription *sub)
 {
@@ -1613,6 +1685,28 @@ spock_sync_subscription(SpockSubscription *sub)
 	CommitTransactionCommand();
 
 	status = sync->status;
+
+	/*
+	 * A subscription created disabled whose slot nobody made: run the
+	 * initialization, which creates the slot and moves the origin to it.
+	 * With no structure or data sync requested it copies nothing.
+	 */
+	if (subscription_slot_never_created(sub, sync))
+	{
+		ereport(WARNING,
+				(errmsg("SPOCK %s: replication slot \"%s\" does not exist on the provider, creating it",
+						sub->name, sub->slot_name),
+				 errdetail("Changes made on the provider before the slot is created are not replicated.")));
+		spock_monitor_record_event(SPOCK_EVENT_SYNC_STARTED, sub->id,
+								   InvalidXLogRecPtr,
+								   "creating missing slot %s; earlier provider changes are not replicated",
+								   sub->slot_name);
+
+		status = SYNC_STATUS_INIT;
+		StartTransactionCommand();
+		set_subscription_sync_status(sub->id, status);
+		CommitTransactionCommand();
+	}
 
 	switch (status)
 	{

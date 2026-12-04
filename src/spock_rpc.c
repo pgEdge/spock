@@ -22,6 +22,7 @@
 
 #include "utils/rel.h"
 #include "utils/builtins.h"
+#include "utils/pg_lsn.h"
 
 #include "spock_relcache.h"
 #include "spock_repset.h"
@@ -232,6 +233,48 @@ spock_remote_slot_active(PGconn *conn, const char *slot_name)
 
 	ret = (strcmp(PQgetvalue(res, 0, 1), "t") == 0);
 
+	PQclear(res);
+
+	return ret;
+}
+
+/*
+ * Does the remote node have a replication slot with this name?  If so,
+ * *confirmed_flush is set to its confirmed_flush_lsn, or to
+ * InvalidXLogRecPtr when that is null.
+ */
+bool
+spock_remote_slot_exists(PGconn *conn, const char *slot_name,
+						 XLogRecPtr *confirmed_flush)
+{
+	PGresult   *res;
+	const char *values[1];
+	Oid			types[1] = {TEXTOID};
+	bool		ret;
+
+	values[0] = slot_name;
+	*confirmed_flush = InvalidXLogRecPtr;
+
+	res = PQexecParams(conn,
+					   "SELECT confirmed_flush_lsn "
+					   "FROM pg_catalog.pg_replication_slots "
+					   "WHERE slot_name = $1",
+					   1, types, values, NULL, NULL, 0);
+
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+	{
+		PQclear(res);
+		ereport(ERROR,
+				(errmsg("getting remote slot info failed"),
+				 errdetail("SELECT FROM pg_catalog.pg_replication_slots failed with: %s",
+						   PQerrorMessage(conn))));
+	}
+
+	ret = PQntuples(res) > 0;
+	if (ret && !PQgetisnull(res, 0, 0))
+		*confirmed_flush =
+			DatumGetLSN(DirectFunctionCall1Coll(pg_lsn_in, InvalidOid,
+												CStringGetDatum(PQgetvalue(res, 0, 0))));
 	PQclear(res);
 
 	return ret;

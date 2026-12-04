@@ -12,6 +12,7 @@
 #ifndef SPOCK_RPC_H
 #define SPOCK_RPC_H
 
+#include "access/xlogdefs.h"
 #include "libpq-fe.h"
 #include "spock_node.h"
 
@@ -21,6 +22,8 @@ extern SpockRemoteRel *spock_get_remote_repset_table(PGconn *conn,
 													 RangeVar *rv, List *replication_sets);
 
 extern bool spock_remote_slot_active(PGconn *conn, const char *slot_name);
+extern bool spock_remote_slot_exists(PGconn *conn, const char *slot_name,
+									 XLogRecPtr *confirmed_flush);
 extern void spock_drop_remote_slot(PGconn *conn, const char *slot_name);
 extern SpockNode *spock_remote_node_info(PGconn *conn, char **sysid,
 										 char **dbname, char **replication_sets);

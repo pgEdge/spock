@@ -3024,6 +3024,20 @@ BEGIN
 
                 IF target_lsn <= current_lsn THEN
                     RAISE NOTICE '    - Slot % already at or beyond resume_lsn LSN (current: %, target: %)', slot_name, current_lsn, target_lsn;
+                    -- Still move the origin off 0/0.  The apply worker
+                    -- creates the slot itself for a subscription whose
+                    -- origin never moved, and that must not happen if this
+                    -- slot is lost later.  Streaming still starts at the
+                    -- slot's own position, which is not behind target_lsn.
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_replication_origin WHERE roname = slot_name
+                    ) THEN
+                        PERFORM pg_replication_origin_create(slot_name);
+                    END IF;
+                    IF coalesce(pg_replication_origin_progress(slot_name, false), '0/0') < target_lsn THEN
+                        PERFORM pg_replication_origin_advance(slot_name, target_lsn);
+                        RAISE NOTICE '    OK: %', rpad('Advanced replication origin ' || slot_name || ' on new node to ' || target_lsn, 120, ' ');
+                    END IF;
                     CONTINUE;
                 END IF;
 

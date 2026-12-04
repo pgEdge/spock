@@ -90,6 +90,17 @@ enabled
     If true, the subscription is enabled immediately. If false, the
     subscription is created but not activated. Default is true.
 
+    A subscription created disabled cannot synchronize structure or data,
+    and no replication slot is created on the provider yet.  When the
+    subscription is enabled with spock.sub_enable(), its apply worker
+    creates the slot if it does not exist and replicates changes made from
+    then on; changes made on the provider before that are not copied.  A
+    slot that already exists under the subscription's slot name is used as
+    it is.  The slot is not created if the subscription's replication
+    origin has already moved, for example because another subscription
+    with forward_origins has applied this provider's changes; create the
+    slot on the provider by hand in that case.
+
 skip_schema
 
     An array of schema names to exclude from structure and data
