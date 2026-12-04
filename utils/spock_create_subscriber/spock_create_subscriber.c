@@ -341,6 +341,10 @@ static void check_backup_disk_space(PGconn *source_conn);
 static void check_new_node_config(PGconn *source_conn, SubscriberCreateContext *ctx);
 static void check_replication_set_equivalence(PGconn *source_conn,
 											  PeerNodeInfo *peers, int num_peers);
+static bool cleanup_partial_state(BidirectionalState *state, const char *subscriber_name,
+								  const char *dbname, const char *source_dsn);
+static void stop_postgres_in_data_dir(void);
+static bool check_sysid_matches(PGconn *conn, const char *expected_sysid);
 static void maybe_test_pause_before(const char *step_name);
 
 static void capture_catalog_state(PGconn *conn, Oid source_nodeid,
@@ -1022,6 +1026,51 @@ check_preconditions(PGconn *source_conn, const char *source_node_name,
 #define POSTMASTER_START_WAIT_SECS	60
 
 /*
+ * If data_dir holds a running postmaster, stop it (fast mode) and wait
+ * for shutdown.  No-op if data_dir is unset, doesn't exist, or has no
+ * postmaster.pid.
+ */
+static void
+stop_postgres_in_data_dir(void)
+{
+	struct stat st;
+
+	if (data_dir == NULL || !data_dir[0] || !file_exists(data_dir))
+		return;
+
+	snprintf(pid_file, MAXPGPATH, "%s/postmaster.pid", data_dir);
+	if (stat(pid_file, &st) == 0)
+	{
+		print_msg(VERBOSITY_NORMAL,
+				  _("  stopping postgres in %s ...\n"), data_dir);
+		run_pg_ctl("stop -m fast");
+		wait_postmaster_shutdown();
+	}
+}
+
+/*
+ * Check whether conn's system_identifier (from pg_control_system())
+ * matches expected_sysid.  Any failure to confirm -- query error, no
+ * row, or an outright mismatch -- returns false.
+ */
+static bool
+check_sysid_matches(PGconn *conn, const char *expected_sysid)
+{
+	PGresult   *res;
+	bool		matches;
+
+	res = debug_exec(conn, "SELECT system_identifier FROM pg_control_system()");
+	if (PQresultStatus(res) != PGRES_TUPLES_OK || PQntuples(res) != 1)
+	{
+		PQclear(res);
+		return false;
+	}
+	matches = strcmp(PQgetvalue(res, 0, 0), expected_sysid) == 0;
+	PQclear(res);
+	return matches;
+}
+
+/*
  * Outcome of an idempotent drop-if-exists cleanup operation.  A plain bool
  * can't tell "nothing to do" apart from "confirmed gone", which callers
  * that gate further action (or --cleanup's own retry decision) on actual
@@ -1083,6 +1132,521 @@ drop_logical_slot_if_exists(PGconn *conn, const char *slot_name, const char *nod
 }
 
 /*
+ * Drop the reverse subscription named "sub_<node_name>_<subscriber_name>"
+ * on conn, via spock.sub_drop(..., ifexists := true) -- an absent
+ * subscription is not an error.  node_label identifies the node in
+ * progress/warning messages.  spock.sub_drop() itself returns whether it
+ * found and dropped a subscription, which is read back here to distinguish
+ * CLEANUP_DROP_ABSENT from CLEANUP_DROP_REMOVED; CLEANUP_DROP_FAILED (and a
+ * warning) is returned only on an actual query failure.  spock.sub_drop()
+ * is declared RETURNS oid in the catalog (sql/spock--6.0.0.sql) even
+ * though its C implementation (spock_drop_subscription) returns a bool
+ * Datum, so the wire text is "0"/"1", not "f"/"t" -- compare against "0"
+ * rather than checking for boolean-formatted text.
+ */
+static CleanupDropOutcome
+drop_reverse_sub(PGconn *conn, const char *node_name, const char *subscriber_name,
+				 const char *node_label)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PGresult   *res;
+	char	   *reverse_sub = sub_name_for(node_name, subscriber_name);
+	CleanupDropOutcome outcome;
+
+	printfPQExpBuffer(query, "SELECT spock.sub_drop(%s, true)",
+					  PQescapeLiteral(conn, reverse_sub, strlen(reverse_sub)));
+	res = debug_exec(conn, query->data);
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+	{
+		print_msg(VERBOSITY_NORMAL,
+				  _("warning: could not drop reverse subscription %s on %s: %s\n"),
+				  reverse_sub, node_label, PQerrorMessage(conn));
+		outcome = CLEANUP_DROP_FAILED;
+	}
+	else if (strcmp(PQgetvalue(res, 0, 0), "0") != 0)
+	{
+		print_msg(VERBOSITY_NORMAL,
+				  _("  dropped reverse subscription %s on %s\n"),
+				  reverse_sub, node_label);
+		outcome = CLEANUP_DROP_REMOVED;
+	}
+	else
+		outcome = CLEANUP_DROP_ABSENT;
+	PQclear(res);
+
+	pg_free(reverse_sub);
+	destroyPQExpBuffer(query);
+	return outcome;
+}
+
+/*
+ * True if sub_name is n3's subscription from a peer whose slot this run did
+ * not record as created, yet a slot of that name exists on the peer.  Such a
+ * slot belongs to something else; spock.sub_drop() would drop it along with
+ * the subscription.  Returns false when that cannot be established, e.g. the
+ * peer is unreachable.
+ */
+static bool
+peer_slot_not_ours(BidirectionalState *state, const char *sub_name)
+{
+	int			i;
+
+	for (i = 0; i < state->num_peers; i++)
+	{
+		PeerNodeInfo *peer = &state->peers[i];
+		PQExpBuffer query;
+		PGconn	   *conn;
+		PGresult   *res;
+		bool		exists = false;
+
+		if (!peer->sub_name || strcmp(peer->sub_name, sub_name) != 0)
+			continue;
+		if (peer->slot_creation_lsn && peer->slot_creation_lsn[0])
+			return false;
+		if (!peer->dsn || !peer->dsn[0] || !peer->slot_name || !peer->slot_name[0])
+			return false;
+
+		conn = PQconnectdb(peer->dsn);
+		if (PQstatus(conn) == CONNECTION_OK)
+		{
+			query = createPQExpBuffer();
+			printfPQExpBuffer(query,
+							  "SELECT 1 FROM pg_catalog.pg_replication_slots WHERE slot_name = %s",
+							  PQescapeLiteral(conn, peer->slot_name, strlen(peer->slot_name)));
+			res = PQexec(conn, query->data);
+			exists = PQresultStatus(res) == PGRES_TUPLES_OK && PQntuples(res) > 0;
+			PQclear(res);
+			destroyPQExpBuffer(query);
+		}
+		PQfinish(conn);
+		return exists;
+	}
+	return false;
+}
+
+/*
+ * Drop every subscription this run may have created on n3 itself: the
+ * catchup subscription to the source and any disabled peer subscriptions.
+ * A freshly-provisioned n3 has no other legitimate spock.subscription
+ * rows, so it's safe to drop everything found -- but only once node_sysid
+ * confirms node_dsn still reaches that same n3, since a manifest can
+ * outlive the node it describes (DNS change, load balancer, reused port).
+ * node_dsn is only set once node_create() has run, so its absence just
+ * means there's nothing on n3 yet, and this returns true without doing
+ * anything.  spock.sub_drop() on n3 kills that subscription's local apply
+ * worker and drops the matching remote slot on its origin itself, so n3
+ * never needs to be stopped just to release a slot it holds open
+ * elsewhere.
+ */
+static bool
+cleanup_verified_subscriber_node(BidirectionalState *state, const char *subscriber_name)
+{
+	PGconn	   *n3_conn;
+	PGresult   *res;
+	PQExpBuffer query;
+	int			i;
+	bool		fully_cleaned = true;
+
+	if (!state->node_dsn || !state->node_dsn[0])
+		return true;
+
+	n3_conn = PQconnectdb(state->node_dsn);
+	if (PQstatus(n3_conn) != CONNECTION_OK)
+	{
+		print_msg(VERBOSITY_NORMAL,
+				  _("warning: cannot connect to subscriber \"%s\"; its "
+					"subscription(s) may still exist: %s\n"),
+				  subscriber_name, PQerrorMessage(n3_conn));
+		PQfinish(n3_conn);
+		return false;
+	}
+
+	if (!state->node_sysid || !state->node_sysid[0] ||
+		!check_sysid_matches(n3_conn, state->node_sysid))
+	{
+		print_msg(VERBOSITY_NORMAL,
+				  _("warning: node_dsn for subscriber \"%s\" cannot be "
+					"confirmed to still identify the node this run "
+					"created (missing or mismatched system identifier); "
+					"refusing to drop subscriptions there. Investigate "
+					"manually.\n"), subscriber_name);
+		PQfinish(n3_conn);
+		return false;
+	}
+
+	query = createPQExpBuffer();
+	res = debug_exec(n3_conn, "SELECT sub_name FROM spock.subscription");
+	if (PQresultStatus(res) == PGRES_TUPLES_OK)
+	{
+		for (i = 0; i < PQntuples(res); i++)
+		{
+			char	   *sub_name = PQgetvalue(res, i, 0);
+			PGresult   *drop_res;
+
+			if (peer_slot_not_ours(state, sub_name))
+			{
+				print_msg(VERBOSITY_NORMAL,
+						  _("warning: left subscriber subscription %s in place: its "
+							"slot on the peer was not created by this run; remove "
+							"or rename that slot, then run --cleanup again\n"),
+						  sub_name);
+				fully_cleaned = false;
+				continue;
+			}
+
+			printfPQExpBuffer(query, "SELECT spock.sub_drop(%s, true)",
+							  PQescapeLiteral(n3_conn, sub_name, strlen(sub_name)));
+			drop_res = debug_exec(n3_conn, query->data);
+			if (PQresultStatus(drop_res) == PGRES_TUPLES_OK)
+				print_msg(VERBOSITY_NORMAL,
+						  _("  dropped subscriber subscription %s\n"),
+						  sub_name);
+			else
+			{
+				print_msg(VERBOSITY_NORMAL,
+						  _("warning: could not drop subscriber "
+							"subscription %s: %s\n"),
+						  sub_name, PQerrorMessage(n3_conn));
+				fully_cleaned = false;
+			}
+			PQclear(drop_res);
+		}
+	}
+	else
+	{
+		print_msg(VERBOSITY_NORMAL,
+				  _("warning: could not list subscriptions on "
+					"subscriber \"%s\": %s\n"),
+				  subscriber_name, PQerrorMessage(n3_conn));
+		fully_cleaned = false;
+	}
+	PQclear(res);
+	destroyPQExpBuffer(query);
+
+	/*
+	 * A join that died while n3 ran under sub_disable left that in n3's
+	 * postgresql.auto.conf; put the configured value back (best effort: this
+	 * must not keep the rest of the cleanup from finishing).
+	 */
+	if (state->exception_behaviour_orig != NULL)
+	{
+		char	   *orig = pg_strdup(state->exception_behaviour_orig);
+
+		if (!restore_exception_behaviour(n3_conn, state, false))
+			print_msg(VERBOSITY_NORMAL,
+					  _("warning: spock.exception_behaviour on subscriber "
+						"\"%s\" may still be 'sub_disable'; its configured "
+						"value was '%s'.  Put it back with ALTER SYSTEM when "
+						"the node is used.\n"),
+					  subscriber_name, orig);
+		pg_free(orig);
+	}
+	PQfinish(n3_conn);
+
+	return fully_cleaned;
+}
+
+/*
+ * Drop resources this run may have created on the source and each peer:
+ * the source's replication slot and reverse subscription (if recorded as
+ * created), and each peer's replication slot and reverse subscription.
+ * Unlike n3 (a freshly-provisioned node with no unrelated subscriptions,
+ * see cleanup_verified_subscriber_node()), the source and peers have their
+ * own pre-existing state that must not be touched -- so every drop here is
+ * gated by a flag or an LSN this run itself recorded, and reverse
+ * subscriptions are targeted by name via drop_reverse_sub() rather than
+ * dropping everything found.
+ */
+static bool
+cleanup_upstream_node_resources(BidirectionalState *state, const char *subscriber_name,
+								const char *source_dsn)
+{
+	PGconn	   *source_conn;
+	PGresult   *res;
+	int			i;
+	bool		fully_cleaned = true;
+
+	source_conn = PQconnectdb(source_dsn);
+	if (PQstatus(source_conn) != CONNECTION_OK)
+	{
+		if (state->source_slot_name && state->source_slot_name[0])
+		{
+			print_msg(VERBOSITY_NORMAL,
+					  _("warning: cannot connect to source node; slot %s "
+						"may still exist: %s\n"),
+					  state->source_slot_name, PQerrorMessage(source_conn));
+			fully_cleaned = false;
+		}
+		PQfinish(source_conn);
+		source_conn = NULL;
+	}
+
+	/* Drop source replication slot if it was created */
+	if (source_conn && state->source_slot_name && state->source_slot_name[0])
+	{
+		if (drop_logical_slot_if_exists(source_conn, state->source_slot_name,
+										"the source") == CLEANUP_DROP_FAILED)
+			fully_cleaned = false;
+	}
+
+	/*
+	 * Drop the reverse subscription on the source if this run recorded having
+	 * created it.  Unlike n3 (whose block drops every subscription it finds,
+	 * since a fresh n3 has no other legitimate ones), the source has its own
+	 * pre-existing, unrelated subscriptions that must not be touched -- so
+	 * this is gated by the flag and targets the specific reverse subscription
+	 * by name.
+	 */
+	if (source_conn && state->source_reverse_sub_created)
+	{
+		res = debug_exec(source_conn, "SELECT node_name FROM spock.node_info()");
+		if (PQresultStatus(res) != PGRES_TUPLES_OK || PQntuples(res) != 1)
+		{
+			PQclear(res);
+			print_msg(VERBOSITY_NORMAL,
+					  _("warning: could not determine the source's node name; "
+						"its reverse subscription may still exist: %s\n"),
+					  PQerrorMessage(source_conn));
+			fully_cleaned = false;
+		}
+		else
+		{
+			char	   *source_node_name = pg_strdup(PQgetvalue(res, 0, 0));
+
+			PQclear(res);
+			if (drop_reverse_sub(source_conn, source_node_name, subscriber_name,
+								 "the source") == CLEANUP_DROP_FAILED)
+				fully_cleaned = false;
+			pg_free(source_node_name);
+		}
+	}
+
+	/* Per-peer: drop slot and any reverse subscription */
+	for (i = 0; i < state->num_peers; i++)
+	{
+		PeerNodeInfo *peer = &state->peers[i];
+		PGconn	   *peer_conn;
+
+		bool		recorded;
+
+		/*
+		 * Only attempt to drop -- and only require connectivity for --
+		 * resources this run actually recorded as created.  Slot/sub names
+		 * are deterministic, not per-run unique, so --cleanup must not touch
+		 * a same-named resource from an unrelated join, nor report
+		 * "incomplete" over a peer that was never touched.
+		 */
+		recorded = (peer->slot_creation_lsn && peer->slot_creation_lsn[0]) ||
+			peer->reverse_sub_created;
+		if (!recorded)
+			continue;
+
+		/* a record without an address cannot be cleaned up; do not claim to */
+		if (!peer->dsn || !peer->dsn[0])
+		{
+			print_msg(VERBOSITY_NORMAL,
+					  _("warning: the record for peer \"%s\" lists resources but "
+						"no address; remove them by hand\n"),
+					  peer->node_name ? peer->node_name : "?");
+			fully_cleaned = false;
+			continue;
+		}
+
+		peer_conn = PQconnectdb(peer->dsn);
+		if (PQstatus(peer_conn) != CONNECTION_OK)
+		{
+			print_msg(VERBOSITY_NORMAL,
+					  _("warning: cannot connect to peer \"%s\"; its slot/"
+						"subscription may still exist: %s\n"),
+					  peer->node_name, PQerrorMessage(peer_conn));
+			fully_cleaned = false;
+			PQfinish(peer_conn);
+			continue;
+		}
+
+		if (peer->slot_creation_lsn && peer->slot_creation_lsn[0] &&
+			peer->slot_name && peer->slot_name[0])
+		{
+			if (drop_logical_slot_if_exists(peer_conn, peer->slot_name,
+											peer->node_name) == CLEANUP_DROP_FAILED)
+				fully_cleaned = false;
+		}
+
+		/*
+		 * Drop the reverse subscription (peer -> new subscriber) only if this
+		 * run recorded having created it.  The sub_drop second argument is
+		 * ifexists=true, so an absent subscription is not an error -- only an
+		 * actual query failure counts against fully_cleaned.
+		 */
+		if (peer->reverse_sub_created)
+		{
+			if (drop_reverse_sub(peer_conn, peer->node_name, subscriber_name,
+								 peer->node_name) == CLEANUP_DROP_FAILED)
+				fully_cleaned = false;
+		}
+
+		PQfinish(peer_conn);
+		print_msg(VERBOSITY_NORMAL,
+				  _("  cleaned up peer %s\n"), peer->node_name);
+	}
+
+	if (source_conn)
+		PQfinish(source_conn);
+
+	return fully_cleaned;
+}
+
+/*
+ * Start the subscriber's postmaster from data_dir if node_dsn is not
+ * reachable, so the drops on n3 can run.  A failed join stops n3, and an
+ * earlier --cleanup stops it again after running.  No-op when there is no
+ * node_dsn, no initialized data_dir, or n3 already answers.
+ */
+static void
+ensure_subscriber_running_for_cleanup(BidirectionalState *state)
+{
+	PGconn	   *conn;
+	char		version_file[MAXPGPATH];
+
+	if (!state->node_dsn || !state->node_dsn[0] ||
+		data_dir == NULL || !data_dir[0])
+		return;
+
+	conn = PQconnectdb(state->node_dsn);
+	if (PQstatus(conn) == CONNECTION_OK)
+	{
+		PQfinish(conn);
+		return;
+	}
+	PQfinish(conn);
+
+	snprintf(version_file, MAXPGPATH, "%s/PG_VERSION", data_dir);
+	if (!file_exists(version_file))
+		return;
+
+	print_msg(VERBOSITY_NORMAL,
+			  _("  starting postgres in %s to clean up the subscriber ...\n"),
+			  data_dir);
+	if (run_pg_ctl("start -l \"spock_create_subscriber_postgres.log\"") != 0)
+		print_msg(VERBOSITY_NORMAL,
+				  _("warning: could not start postgres in %s\n"), data_dir);
+}
+
+/*
+ * Idempotently remove bidirectional join state from all reachable nodes:
+ * n3 itself, the source, and each peer, via
+ * cleanup_verified_subscriber_node() and cleanup_upstream_node_resources().
+ * Connectivity and drop failures are logged as warnings, not fatal, so
+ * cleanup attempts every remaining resource -- but each failure is
+ * tracked, and the function returns true only if every recorded resource
+ * was confirmed gone.  The manifest/sidecar record (the only way to
+ * retry) is removed only on a true return; an incomplete cleanup keeps
+ * it and the caller exits non-zero.
+ */
+static bool
+cleanup_partial_state(BidirectionalState *state, const char *subscriber_name,
+					  const char *dbname, const char *source_dsn)
+{
+	bool		fully_cleaned = true;
+
+	print_msg(VERBOSITY_NORMAL,
+			  _("Cleaning up partial bidirectional join state ...\n"));
+
+	ensure_subscriber_running_for_cleanup(state);
+
+	if (!cleanup_verified_subscriber_node(state, subscriber_name))
+		fully_cleaned = false;
+
+	if (!cleanup_upstream_node_resources(state, subscriber_name, source_dsn))
+		fully_cleaned = false;
+
+	/*
+	 * Stop n3's postmaster.  check_data_dir() and
+	 * check_reused_data_dir_is_safe() explicitly support running a join into
+	 * this same data_dir after a failed attempt, and that path (main(), the
+	 * "start -l ..." pg_ctl call before catchup) assumes postgres is not
+	 * already running here; leaving it up after `--cleanup` would make the
+	 * very next retry fail outright.  The data directory itself is never
+	 * removed: that is left to the operator.  Every drop above already ran
+	 * while n3 was still reachable -- including the source's and each peer's
+	 * reverse subscription, whose provider is n3, so dropping them needs a
+	 * live connection back to it -- so this is just shutdown, not a
+	 * substitute for them.
+	 */
+	stop_postgres_in_data_dir();
+
+	if (!fully_cleaned)
+	{
+		print_msg(VERBOSITY_NORMAL,
+				  _("Cleanup incomplete: some resource(s) above could not be "
+					"confirmed removed. Keeping the manifest/sidecar record "
+					"so --cleanup can be retried.\n"));
+		return false;
+	}
+
+	/*
+	 * Every remote/local resource above was confirmed gone; now remove the
+	 * retry record(s) themselves.  An unexpected removal failure here
+	 * (anything but ENOENT, i.e. already gone) must also flip fully_cleaned
+	 * -- otherwise the caller reports success and exits 0 while a stale
+	 * record that still references now-removed resources lingers on disk,
+	 * which a later --cleanup could misread as current.
+	 */
+	if (state->manifest_path && state->manifest_path[0])
+	{
+		if (unlink(state->manifest_path) == 0)
+			print_msg(VERBOSITY_NORMAL,
+					  _("  removed manifest %s\n"), state->manifest_path);
+		else if (errno != ENOENT)
+		{
+			print_msg(VERBOSITY_NORMAL,
+					  _("warning: could not remove manifest %s: %s\n"),
+					  state->manifest_path, strerror(errno));
+			fully_cleaned = false;
+		}
+	}
+
+	/*
+	 * Also remove any pending-cleanup sidecar, even if it wasn't the file
+	 * that drove this cleanup: a stale one left behind by an earlier run
+	 * whose own sidecar-unlink failed could otherwise be misread as current
+	 * by a later --cleanup once the manifest above is gone, reporting
+	 * resources as still-pending that were, in fact, already confirmed
+	 * removed here.
+	 */
+	if (data_dir != NULL && data_dir[0])
+	{
+		char		sidecar_path[MAXPGPATH];
+
+		snprintf(sidecar_path, MAXPGPATH, "%s.spock_bidir_pending.json", data_dir);
+		if (unlink(sidecar_path) == 0)
+			print_msg(VERBOSITY_NORMAL,
+					  _("  removed pending sidecar %s\n"), sidecar_path);
+		else if (errno != ENOENT)
+		{
+			print_msg(VERBOSITY_NORMAL,
+					  _("warning: could not remove pending sidecar %s: %s\n"),
+					  sidecar_path, strerror(errno));
+			fully_cleaned = false;
+		}
+	}
+
+	if (!fully_cleaned)
+	{
+		print_msg(VERBOSITY_NORMAL,
+				  _("Cleanup incomplete: the manifest or sidecar record could "
+					"not be removed even though every resource it tracked "
+					"was confirmed gone. Retry --cleanup to remove the "
+					"stale record.\n"));
+		return false;
+	}
+
+	print_msg(VERBOSITY_NORMAL, _("Cleanup complete.\n"));
+	return true;
+}
+
+
+/*
  * Phase 1: parse command-line options into ctx, then validate them and
  * derive the bidirectional manifest/sidecar paths.  Handles --help
  * directly (exits).  Self-contained -- no phase runs before this one.
@@ -1112,6 +1676,7 @@ parse_options(int argc, char **argv, SubscriberCreateContext *ctx)
 		{"bidirectional", no_argument, NULL, 12},
 		{"stall-timeout", required_argument, NULL, 13},
 		{"max-wait", required_argument, NULL, 14},
+		{"cleanup", no_argument, NULL, 15},
 		{"postgresql-auto-conf", required_argument, NULL, 17},
 		{"skip-disk-space-check", no_argument, NULL, 18},
 		{NULL, 0, NULL, 0}
@@ -1200,6 +1765,9 @@ parse_options(int argc, char **argv, SubscriberCreateContext *ctx)
 				if (ctx->bidir.max_wait < 0)
 					die(_("--max-wait must be a non-negative integer"));
 				break;
+			case 15:
+				ctx->bidir.cleanup_mode = true;
+				break;
 			case 17:
 				ctx->postgresql_auto_conf = validated_existing_path(optarg, "postgresql.auto.conf");
 				break;
@@ -1223,16 +1791,20 @@ parse_options(int argc, char **argv, SubscriberCreateContext *ctx)
 		fprintf(stderr, _("Try \"%s --help\" for more information.\n"), progname);
 		exit(1);
 	}
-	else if (ctx->subscriber_name == NULL)
+	else if (ctx->subscriber_name == NULL && !ctx->bidir.cleanup_mode)
 	{
 		fprintf(stderr, _("No subscriber name specified\n"));
 		fprintf(stderr, _("Try \"%s --help\" for more information.\n"), progname);
 		exit(1);
 	}
 
-	if (!ctx->base_prov_connstr || !strlen(ctx->base_prov_connstr))
+	if (ctx->bidir.cleanup_mode && !ctx->bidir.enabled)
+		die(_("--cleanup requires --bidirectional.\n"));
+
+	if (!ctx->bidir.cleanup_mode && (!ctx->base_prov_connstr || !strlen(ctx->base_prov_connstr)))
 		die(_("Provider connection string must be specified.\n"));
-	if (!ctx->base_sub_connstr || !strlen(ctx->base_sub_connstr))
+	if (!ctx->bidir.cleanup_mode &&
+		(!ctx->base_sub_connstr || !strlen(ctx->base_sub_connstr)))
 		die(_("Subscriber connection string must be specified: --subscriber-dsn "
 			  "is used both for the tool's own connection to the newly "
 			  "created node and, with --bidirectional, as the externally-"
@@ -1267,7 +1839,7 @@ parse_options(int argc, char **argv, SubscriberCreateContext *ctx)
 		ctx->replication_sets = "default,default_insert_only,ddl_sql";
 
 	/* Build the manifest path from --pgdata */
-	if (ctx->bidir.enabled)
+	if (ctx->bidir.enabled || ctx->bidir.cleanup_mode)
 	{
 		snprintf(ctx->bidir_manifest_path, MAXPGPATH,
 				 "%s/" BIDIR_MANIFEST_NAME, data_dir);
@@ -1290,6 +1862,110 @@ parse_options(int argc, char **argv, SubscriberCreateContext *ctx)
 		 */
 		shutdown_wait_limit = Max(shutdown_wait_limit, ctx->bidir.stall_timeout);
 	}
+}
+
+/*
+ * Phase 2: if --cleanup was requested, read the manifest (or, failing
+ * that, the pending-cleanup sidecar), remove partial join state, and
+ * exit -- this phase never returns when ctx->bidir.cleanup_mode is set.
+ * A no-op otherwise.
+ */
+static void
+run_cleanup_mode_if_requested(SubscriberCreateContext *ctx)
+{
+	char	   *sub_name = NULL;
+	char	   *db = NULL;
+	char	   *src_dsn = NULL;
+
+	if (!ctx->bidir.cleanup_mode)
+		return;
+
+	/*
+	 * A backup that failed part-way may have left the source's own manifest
+	 * in the data directory, next to this run's pending record.  They name
+	 * different nodes then; do not guess which one to act on.
+	 */
+	if (file_exists(ctx->bidir.manifest_path) &&
+		file_exists(ctx->bidir_pending_path))
+	{
+		BidirectionalState scratch_m;
+		BidirectionalState scratch_p;
+		char	   *m_name = NULL;
+		char	   *p_name = NULL;
+		char	   *ignored_db = NULL;
+		char	   *ignored_dsn = NULL;
+
+		memset(&scratch_m, 0, sizeof(scratch_m));
+		memset(&scratch_p, 0, sizeof(scratch_p));
+		if (read_manifest(ctx->bidir.manifest_path, &scratch_m, &m_name,
+						  &ignored_db, &ignored_dsn) &&
+			read_manifest(ctx->bidir_pending_path, &scratch_p, &p_name,
+						  &ignored_db, &ignored_dsn) &&
+			strcmp(m_name, p_name) != 0)
+			die(_("manifest %s belongs to node \"%s\" but the pending record "
+				  "%s belongs to \"%s\"; the manifest was probably copied "
+				  "from the source by an interrupted backup. Remove it and "
+				  "run --cleanup again.\n"),
+				ctx->bidir.manifest_path, m_name,
+				ctx->bidir_pending_path, p_name);
+	}
+
+	if (read_manifest(ctx->bidir.manifest_path, &ctx->bidir, &sub_name, &db, &src_dsn))
+	{
+		if (ctx->subscriber_name != NULL &&
+			strcmp(ctx->subscriber_name, sub_name) != 0)
+			die(_("manifest %s belongs to node \"%s\", not \"%s\"; refusing "
+				  "to clean up another node's state.\n"),
+				ctx->bidir.manifest_path, sub_name, ctx->subscriber_name);
+
+		/*
+		 * A completed join is a live cluster member.  --cleanup is for what a
+		 * failed or interrupted join left behind; it never takes a healthy
+		 * node out of the cluster.
+		 */
+		if (ctx->bidir.join_complete)
+		{
+			fprintf(stderr,
+					_("Manifest %s records a completed join: node \"%s\" is a live "
+					  "cluster member, and --cleanup does not remove one.\n"
+					  "To remove it by hand: drop its subscriptions with "
+					  "spock.sub_drop(), the reverse subscriptions on the other "
+					  "nodes the same way, and the node with spock.node_drop(); "
+					  "then stop it and remove its data directory.\n"
+					  "If you are sure the manifest is stale, delete it and "
+					  "run --cleanup again.\n"),
+					ctx->bidir.manifest_path, sub_name);
+			exit(1);
+		}
+		exit(cleanup_partial_state(&ctx->bidir, sub_name, db, src_dsn) ? 0 : 1);
+	}
+
+	/*
+	 * No full manifest -- basebackup may never have completed.  Fall back to
+	 * the pending-cleanup sidecar written right after source slot creation,
+	 * so a slot orphaned by a failed/interrupted backup is still reachable by
+	 * --cleanup.
+	 */
+	if (read_manifest(ctx->bidir_pending_path, &ctx->bidir, &sub_name, &db, &src_dsn))
+	{
+		if (ctx->subscriber_name != NULL &&
+			strcmp(ctx->subscriber_name, sub_name) != 0)
+			die(_("pending record %s belongs to node \"%s\", not \"%s\"; "
+				  "refusing to clean up another node's state.\n"),
+				ctx->bidir_pending_path, sub_name, ctx->subscriber_name);
+
+		/* cleanup_partial_state() removes the sidecar itself on success. */
+		exit(cleanup_partial_state(&ctx->bidir, sub_name, db, src_dsn) ? 0 : 1);
+	}
+
+	/*
+	 * Neither record exists -- there's no slot/subscription bookkeeping to
+	 * act on, e.g. because the run died before the pending sidecar was even
+	 * written.
+	 */
+	fprintf(stderr, _("No manifest found at %s or %s; nothing to clean up.\n"),
+			ctx->bidir.manifest_path, ctx->bidir_pending_path);
+	exit(0);
 }
 
 /*
@@ -2292,6 +2968,7 @@ main(int argc, char **argv)
 #endif
 
 	parse_options(argc, argv, &ctx);
+	run_cleanup_mode_if_requested(&ctx);	/* exits if --cleanup was given */
 
 	resolve_database_targets(&ctx);
 	validate_connection_strings(&ctx);
@@ -2369,6 +3046,9 @@ usage(void)
 	printf(_("  --max-wait=SECS         hard ceiling on post-connection catchup wait, seconds\n"));
 	printf(_("                          (default: unbounded); does not bound PostgreSQL's own\n"));
 	printf(_("                          startup\n"));
+	printf(_("  --cleanup               idempotently remove partial join state and exit;\n"));
+	printf(_("                          stops postgres if it is running in --pgdata, keeps\n"));
+	printf(_("                          the data directory; a completed join is refused\n"));
 	printf(_("  --skip-disk-space-check do not compare the free space in --pgdata's filesystem\n"));
 	printf(_("                          with the size of the source before the base backup\n"));
 	printf(_("\nDuring the join, this node must be network-quarantined (private address /\n"));

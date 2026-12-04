@@ -84,6 +84,7 @@ typedef struct BidirectionalState
 	bool		join_complete;	/* manifest status "complete": the join
 								 * finished and the node is a live cluster
 								 * member */
+	bool		cleanup_mode;
 	char	   *manifest_path;
 } BidirectionalState;
 
