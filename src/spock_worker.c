@@ -61,6 +61,9 @@ typedef struct signal_worker_item
 } signal_worker_item;
 static List *signal_workers = NIL;
 
+/* A commit must wake the manager and the supervisor, with no subscription. */
+static bool wake_pending = false;
+
 volatile sig_atomic_t got_SIGTERM = false;
 
 HTAB	   *SpockHash = NULL;
@@ -182,6 +185,13 @@ spock_worker_register(SpockWorker *worker)
 				 "spock sync %*s %u:%u", NAMEDATALEN - 37,
 				 shorten_hash(NameStr(worker->worker.sync.relname), NAMEDATALEN - 37),
 				 worker->dboid, worker->worker.sync.apply.subid);
+	}
+	else if (worker->worker_type == SPOCK_WORKER_GROUP_SLOT)
+	{
+		snprintf(bgw.bgw_function_name, BGW_MAXLEN,
+				 "spock_group_slot_main");
+		snprintf(bgw.bgw_name, BGW_MAXLEN,
+				 "spock group_slot %u", worker->dboid);
 	}
 	else
 	{
@@ -514,6 +524,26 @@ spock_manager_find(Oid dboid)
 }
 
 /*
+ * Find the group-slot worker for given database.
+ */
+SpockWorker *
+spock_group_slot_find(Oid dboid)
+{
+	int			i;
+
+	Assert(LWLockHeldByMe(SpockCtx->lock));
+
+	for (i = 0; i < SpockCtx->total_workers; i++)
+	{
+		if (SpockCtx->workers[i].worker_type == SPOCK_WORKER_GROUP_SLOT &&
+			dboid == SpockCtx->workers[i].dboid)
+			return &SpockCtx->workers[i];
+	}
+
+	return NULL;
+}
+
+/*
  * Find the apply worker for given subscription.
  */
 SpockWorker *
@@ -682,7 +712,7 @@ spock_worker_kill(SpockWorker *worker)
 static void
 signal_worker_xact_callback(XactEvent event, void *arg)
 {
-	if (list_length(signal_workers) == 0)
+	if (list_length(signal_workers) == 0 && !wake_pending)
 		return;
 
 	if (event == XACT_EVENT_PARALLEL_COMMIT ||
@@ -742,6 +772,7 @@ signal_worker_xact_callback(XactEvent event, void *arg)
 
 		list_free_deep(signal_workers);
 		signal_workers = NIL;
+		wake_pending = false;
 	}
 	else if (event == XACT_EVENT_ABORT)
 	{
@@ -751,6 +782,7 @@ signal_worker_xact_callback(XactEvent event, void *arg)
 		 */
 		list_free_deep(signal_workers);
 		signal_workers = NIL;
+		wake_pending = false;
 	}
 	LWLockRelease(SpockCtx->lock);
 }
@@ -792,6 +824,23 @@ spock_subscription_changed(Oid subid, bool kill)
 
 		MemoryContextSwitchTo(oldcxt);
 	}
+}
+
+/*
+ * Ask for the manager of this database and the supervisor to be woken when
+ * the transaction commits, when no subscription changed.  The supervisor then
+ * starts a manager for the database if it has none.
+ */
+void
+spock_wake_manager_at_commit(void)
+{
+	if (!xact_cb_installed)
+	{
+		RegisterXactCallback(signal_worker_xact_callback, NULL);
+		xact_cb_installed = true;
+	}
+
+	wake_pending = true;
 }
 
 static Size
@@ -924,6 +973,8 @@ spock_worker_type_name(SpockWorkerType type)
 			return "apply";
 		case SPOCK_WORKER_SYNC:
 			return "sync";
+		case SPOCK_WORKER_GROUP_SLOT:
+			return "group_slot";
 		default:
 			Assert(false);
 			return NULL;

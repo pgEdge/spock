@@ -39,6 +39,7 @@
 #include "replication/origin.h"
 #include "replication/reorderbuffer.h"
 
+#include "postmaster/interrupt.h"
 #include "storage/ipc.h"
 #include "storage/proc.h"
 #include "tcop/tcopprot.h"		/* debug_query_string */
@@ -58,6 +59,7 @@
 #endif
 #include "spock_executor.h"
 #include "spock_group.h"
+#include "spock_group_slot.h"
 #include "spock_monitor.h"
 #include "spock_node.h"
 #include "spock_conflict.h"
@@ -163,6 +165,13 @@ static const struct config_enum_entry apply_change_logging_options[] = {
 	{NULL, 0, false}
 };
 
+static const struct config_enum_entry group_slots_safety_mode_options[] = {
+	{"strict", SPOCK_GROUP_SLOT_SAFETY_STRICT, false},
+	{"repair", SPOCK_GROUP_SLOT_SAFETY_REPAIR, false},
+	{"off", SPOCK_GROUP_SLOT_SAFETY_OFF, false},
+	{NULL, 0, false}
+};
+
 bool		spock_synchronous_commit = false;
 char	   *spock_temp_directory = "";
 static char *spock_temp_directory_config;
@@ -188,6 +197,12 @@ int			log_origin_change = SPOCK_ORIGIN_NONE;
 int			spock_apply_idle_timeout = 300;
 int			spock_log_verbosity = SPOCK_LOG_VERBOSITY_NORMAL;
 int			spock_apply_change_logging = SPOCK_APPLY_CHANGE_LOG_NONE;
+
+/* Group slots (opt-in; conservative defaults) */
+bool		spock_group_slots_enabled = false;
+int			spock_group_slots_worker_interval = 5;	/* seconds */
+int			spock_group_slots_staleness_timeout = 60;	/* seconds */
+int			spock_group_slots_safety_mode = SPOCK_GROUP_SLOT_SAFETY_STRICT;
 
 static emit_log_hook_type prev_emit_log_hook = NULL;
 
@@ -917,6 +932,7 @@ spock_supervisor_main(Datum main_arg)
 {
 	/* Establish signal handlers. */
 	pqsignal(SIGTERM, handle_sigterm);
+	pqsignal(SIGHUP, SignalHandlerForConfigReload);
 	BackgroundWorkerUnblockSignals();
 
 	before_shmem_exit(spock_supervisor_on_exit, (Datum) 0);
@@ -950,6 +966,20 @@ spock_supervisor_main(Datum main_arg)
 
 		CHECK_FOR_INTERRUPTS();
 
+		/*
+		 * With group slots enabled, every database with a local node needs a
+		 * manager, also one without a subscription: the manager starts the
+		 * group-slot worker.  Nothing wakes the supervisor for such a
+		 * database when the setting is turned on, so look after a reload.
+		 */
+		if (ConfigReloadPending)
+		{
+			ConfigReloadPending = false;
+			ProcessConfigFile(PGC_SIGHUP);
+			if (spock_group_slots_enabled)
+				SpockCtx->subscriptions_changed = true;
+		}
+
 		if (SpockCtx->subscriptions_changed)
 		{
 			/*
@@ -980,6 +1010,14 @@ spock_supervisor_main(Datum main_arg)
 		/* emergency bailout if postmaster has died */
 		if (rc & WL_POSTMASTER_DEATH)
 			proc_exit(1);
+
+		/*
+		 * A wake can come while a manager that found no local node is still
+		 * on its way out, and is lost then.  With group slots enabled, look
+		 * again at each timeout, so that such a database gets its manager.
+		 */
+		if ((rc & WL_TIMEOUT) && spock_group_slots_enabled)
+			SpockCtx->subscriptions_changed = true;
 	}
 
 	VALGRIND_PRINTF("SPOCK: supervisor exit\n");
@@ -1515,6 +1553,59 @@ _PG_init(void)
 							NULL,
 							NULL,
 							NULL);
+
+	DefineCustomBoolVariable("spock.group_slots_enabled",
+							 "Enable group replication slots.",
+							 "When enabled, each Spock database maintains one "
+							 "internally managed, inactive logical replication "
+							 "slot that tracks the oldest safe WAL position for "
+							 "the whole replication group. Disabled by default; "
+							 "when off, no group slot is created and normal "
+							 "replication behaviour is unchanged.",
+							 &spock_group_slots_enabled,
+							 false,
+							 PGC_SIGHUP,
+							 0,
+							 NULL, NULL, NULL);
+
+	DefineCustomIntVariable("spock.group_slots_worker_interval",
+							"Interval in seconds between group-slot maintenance ticks.",
+							"How often the per-database group-slot worker "
+							"recomputes the group-safe horizon and, when safe, "
+							"advances the group slot.",
+							&spock_group_slots_worker_interval,
+							5,
+							1,
+							3600,
+							PGC_SIGHUP,
+							GUC_UNIT_S,
+							NULL, NULL, NULL);
+
+	DefineCustomIntVariable("spock.group_slots_progress_staleness_timeout",
+							"Seconds after which a member's progress is considered stale.",
+							"If a required member has not reported fresh progress "
+							"within this many seconds, the group slot refuses to "
+							"advance and records a blocked reason.",
+							&spock_group_slots_staleness_timeout,
+							60,
+							1,
+							86400,
+							PGC_SIGHUP,
+							GUC_UNIT_S,
+							NULL, NULL, NULL);
+
+	DefineCustomEnumVariable("spock.group_slots_safety_mode",
+							 gettext_noop("Controls how conservatively the group slot is managed."),
+							 gettext_noop("'strict' (default) refuses any unsafe "
+										  "advancement or repair. 'repair' additionally "
+										  "allows guarded recreate/relink of a damaged "
+										  "group slot. 'off' keeps metadata up to date "
+										  "but never advances the slot."),
+							 &spock_group_slots_safety_mode,
+							 SPOCK_GROUP_SLOT_SAFETY_STRICT,
+							 group_slots_safety_mode_options,
+							 PGC_SIGHUP, 0,
+							 NULL, NULL, NULL);
 
 	/*
 	 * Spock resource manager.
