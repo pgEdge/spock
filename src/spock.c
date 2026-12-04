@@ -963,6 +963,14 @@ spock_supervisor_main(Datum main_arg)
 			CommitTransactionCommand();
 		}
 
+		/*
+		 * A wake that came during the sweep has set the flag again, but the
+		 * latch it also set can be gone: starting a manager waits on this
+		 * latch and resets it.  Do not sleep on such a wake.
+		 */
+		if (SpockCtx->subscriptions_changed)
+			continue;
+
 		rc = WaitLatch(&MyProc->procLatch,
 					   WL_LATCH_SET | WL_TIMEOUT | WL_POSTMASTER_DEATH,
 					   180000L);
