@@ -58,6 +58,7 @@
 #include "catalog/pg_control.h"
 #include "common/controldata_utils.h"
 #include "common/file_utils.h"
+#include "common/jsonapi.h"
 #include "common/logging.h"
 #include "mb/pg_wchar.h"
 #include "port.h"
@@ -81,6 +82,46 @@ typedef struct RemoteInfo
 } RemoteInfo;
 
 /*
+ * Replication-set / table-membership / sequence state captured from the
+ * source's catalog before DROP EXTENSION spock removes it.  Utility-side
+ * memory only; never written to the manifest.
+ */
+typedef struct RepsetCapture
+{
+	char	   *set_name;
+	bool		replicate_insert;
+	bool		replicate_update;
+	bool		replicate_delete;
+	bool		replicate_truncate;
+} RepsetCapture;
+
+typedef struct RepsetTableCapture
+{
+	char	   *set_name;
+	char	   *qualified_table;	/* rts.set_reloid::regclass */
+	char	   *columns;		/* rts.set_att_list, NULL if all columns */
+	char	   *row_filter;		/* pg_get_expr(...), NULL if none */
+} RepsetTableCapture;
+
+typedef struct SequenceCapture
+{
+	char	   *set_name;
+	char	   *qualified_seq;
+	int64		last_value;
+	bool		is_called;
+} SequenceCapture;
+
+typedef struct CatalogCapture
+{
+	RepsetCapture *repsets;
+	int			num_repsets;
+	RepsetTableCapture *tables;
+	int			num_tables;
+	SequenceCapture *sequences;
+	int			num_sequences;
+} CatalogCapture;
+
+/*
  * main()'s working state, threaded by pointer through each lifecycle
  * phase function below (parse_options() through
  * restart_with_spock_and_activate()) in the same order those phases run.
@@ -102,9 +143,13 @@ typedef struct SubscriberCreateContext
 	char	   *recovery_conf;
 	int			apply_delay;
 	bool		force_text_transfer;
+	bool		skip_disk_space_check;
 	bool		stop;
 	bool		drop_slot_if_exists;
 	char	   *extra_basebackup_args;
+	BidirectionalState bidir;
+	char		bidir_manifest_path[MAXPGPATH];
+	char		bidir_pending_path[MAXPGPATH];
 
 	/* Resolved database targets */
 	char	  **database_list;
@@ -117,6 +162,7 @@ typedef struct SubscriberCreateContext
 	bool		use_existing_data_dir;
 	RemoteInfo *remote_info;
 	char	   *remote_lsn;
+	CatalogCapture capture;
 } SubscriberCreateContext;
 
 static char *argv0 = NULL;
@@ -197,8 +243,9 @@ check_slot_usable(PGconn *conn, const char *slot_name, const char *what)
 }
 
 /*
- * Provider slots created by this run that no subscription uses yet.  die()
- * drops them.
+ * Provider slots created by the plain (non-bidirectional) path that no
+ * subscription uses yet.  die() drops them; a bidirectional join records its
+ * slots in the manifest instead.
  */
 typedef struct PendingSlot
 {
@@ -219,6 +266,8 @@ static int	run_pg_ctl(const char *arg);
 static int	run_interruptible(const char *cmd);
 static void run_basebackup(const char *provider_connstr, const char *data_dir,
 						   const char *extra_basebackup_args);
+static char *reset_subscriber_sysid(const char *data_dir);
+static void run_pg_resetwal(const char *data_dir);
 static void wait_postmaster_connection(const char *connstr);
 static void wait_primary_connection(const char *connstr, int stall_timeout, int max_wait);
 static void wait_postmaster_shutdown(void);
@@ -235,6 +284,11 @@ static char *create_logical_slot(PGconn *conn, const char *slot_name,
 static char *initialize_replication_slot(PGconn *conn, char *dbname,
 										 char *provider_node_name, char *subscription_name,
 										 bool drop_slot_if_exists, int max_wait);
+static char *create_peer_slot(PGconn *peer_conn, const char *peer_slot_name,
+							  int max_wait);
+static char *sub_name_for(const char *local_node_name, const char *provider_node_name);
+static char *get_origin_name_for_node(PGconn *conn, const char *upstream_node_name,
+									  const char *conn_label, char **sub_name_out);
 static void spock_subscribe(PGconn *conn, char *subscriber_name,
 							char *subscriber_dsn,
 							char *provider_connstr,
@@ -253,25 +307,100 @@ static void CopyConfFile(char *fromfile, char *tofile, bool append);
 static void WriteRecoveryConf(PQExpBuffer contents);
 static void ensure_output_plugin_libraries_has_spock(const char *data_dir);
 static char *read_postgres_guc(const char *data_dir, const char *name);
-static void check_subscriber_config(const char *data_dir);
+static void check_subscriber_config(const char *data_dir, bool bidirectional);
 static void initialize_data_dir(char *data_dir, char *connstr,
 								char *postgresql_conf, char *postgresql_auto_conf,
 								char *pg_hba_conf, char *extra_basebackup_args);
 static bool check_data_dir(char *data_dir, RemoteInfo *remoteinfo);
-static void check_reused_data_dir_is_safe(const char *data_dir, RemoteInfo *remoteinfo);
+static void check_reused_data_dir_is_safe(const char *data_dir, RemoteInfo *remoteinfo,
+										  bool bidirectional);
+static void check_reused_standby(SubscriberCreateContext *ctx,
+								 const char *data_dir, PGconn *provider_conn);
 
 static char *read_sysid(const char *data_dir);
 
 
 
+static void check_sidecar_dir_writable(const char *sidecar_path);
 static void reset_catchup_recovery_settings(const char *connstr);
 static char *find_other_exec_or_die(const char *argv0, const char *target);
 static bool postmaster_is_alive(pid_t pid);
 static long get_pgpid(void);
 static void check_connected_to_local_postmaster(PGconn *conn);
 
+static int	discover_peer_nodes(PGconn *source_conn, const char *source_node_name,
+								const char *subscriber_name, const char *dbname,
+								PeerNodeInfo **peers_out);
+static void check_preconditions(PGconn *source_conn, const char *source_node_name,
+								const char *subscriber_name,
+								PeerNodeInfo *peers, int num_peers,
+								int source_slots_needed,
+								const char *source_slot_name);
+static void check_backup_disk_space(PGconn *source_conn);
+static void check_new_node_config(PGconn *source_conn, SubscriberCreateContext *ctx);
+static void check_replication_set_equivalence(PGconn *source_conn,
+											  PeerNodeInfo *peers, int num_peers);
 static void maybe_test_pause_before(const char *step_name);
 
+static void capture_catalog_state(PGconn *conn, Oid source_nodeid,
+								  CatalogCapture *capture);
+static void remove_unwanted_data_bidir(PGconn *conn, CatalogCapture *capture);
+static void restore_replication_sets(PGconn *conn, CatalogCapture *capture);
+static void verify_replication_sets_restored(PGconn *conn, CatalogCapture *capture);
+static void create_catchup_subscription(PGconn *subscriber_conn, const char *source_sub_name,
+										const char *source_dsn, const char *replication_sets,
+										const char *source_slot_name, const char *source_restore_lsn);
+static void create_disabled_peer_subscriptions(PGconn *subscriber_conn, PeerNodeInfo *peers,
+											   int num_peers, const char *replication_sets);
+static char *get_sync_event_lsn(PGconn *conn, const char *node_label);
+static char *get_catchup_target_lsn(const char *source_dsn);
+static bool apply_worker_is_busy(PGconn *conn, const char *sub_name);
+static void wait_for_origin_progress(PGconn *conn, const char *origin_name,
+									 const char *target_lsn, const char *watch_sub_name,
+									 const char *context_label, int stall_timeout, int max_wait);
+static void wait_for_catchup(PGconn *subscriber_conn, const char *source_sub_name,
+							 const char *source_slot_name, const char *target_lsn,
+							 int stall_timeout, int max_wait);
+static void establish_peer_coverage_barrier(BidirectionalState *state, PGconn *n3_conn,
+											const char *prov_connstr, const char *source_node_name,
+											const char *source_sub_name, const char *source_slot_name,
+											const char *subscriber_name, const char *dbname,
+											const char *base_prov_connstr,
+											const char *captured_replication_sets,
+											int stall_timeout, int max_wait);
+static void clear_forwarding(PGconn *n3_conn, const char *source_dsn,
+							 const char *source_sub_name, const char *source_slot_name,
+							 int stall_timeout, int max_wait);
+static void wait_for_sub_replicating(PGconn *conn, const char *sub_name,
+									 int stall_timeout, int max_wait);
+static void enable_peer_subs(PGconn *n3_conn, PeerNodeInfo *peers, int num_peers,
+							 int stall_timeout, int max_wait);
+static void create_subscription_on_conn(PGconn *conn, const char *sub_name,
+										const char *provider_dsn, const char *repsets,
+										const char *conn_label);
+static void create_reverse_subscriptions(BidirectionalState *state, const char *subscriber_name,
+										 const char *n3_dsn, const char *replication_sets,
+										 const char *source_dsn, const char *source_node_name,
+										 const char *dbname, const char *base_prov_connstr);
+static void wait_for_reverse_subs_ready(BidirectionalState *state, PGconn *n3_conn,
+										const char *source_dsn, const char *source_node_name,
+										const char *subscriber_name, int stall_timeout, int max_wait);
+static void verify_dataflow_from_n3(PGconn *remote_conn, const char *remote_node_name,
+									const char *subscriber_name, const char *n3_marker,
+									int stall_timeout, int max_wait);
+static void verify_dataflow_to_n3(PGconn *n3_conn, const char *remote_node_name,
+								  const char *remote_marker, const char *slot_name,
+								  const char *sub_name, int stall_timeout, int max_wait);
+static void verify_bidirectional_dataflow(BidirectionalState *state, PGconn *n3_conn,
+										  const char *source_dsn, const char *source_node_name,
+										  const char *source_sub_name, const char *subscriber_name,
+										  int stall_timeout, int max_wait);
+static void set_spock_readonly(PGconn *conn, const char *value);
+static void force_sub_disable_during_catchup(SubscriberCreateContext *ctx,
+											 const char *db);
+static bool restore_exception_behaviour(PGconn *conn, BidirectionalState *state,
+										bool fatal);
+static Oid	get_local_node_id(PGconn *conn);
 
 /*
  * When SIGINT/SIGTERM/SIGHUP are caught, tell the main flow to exit at the next
@@ -304,6 +433,574 @@ die_if_time_to_stop(void)
 {
 	if (time_to_stop)
 		die(_("\nCanceling...\n"));
+}
+
+/*
+ * Query the source for all peer nodes in the multi-master cluster.
+ * Returns the peer count; *peers_out is set to a pg_malloc0'd array.  For
+ * each peer, sub_name is derived as "sub_<subscriber_name>_<peer_name>"
+ * and slot_name is obtained via spock.spock_gen_slot_name() on the source.
+ */
+static int
+discover_peer_nodes(PGconn *source_conn, const char *source_node_name,
+					const char *subscriber_name, const char *dbname,
+					PeerNodeInfo **peers_out)
+{
+	static const char *discover_sql =
+		"SELECT DISTINCT n.node_name, ni.if_dsn"
+		" FROM spock.subscription s"
+		" JOIN spock.node n ON s.sub_origin = n.node_id"
+		" JOIN spock.node_interface ni ON ni.if_id = s.sub_origin_if"
+		" WHERE n.node_name != $1"
+		" ORDER BY n.node_name";
+	const char *paramValues[3];
+	PGresult   *res;
+	PGresult   *slot_res;
+	int			npeers;
+	PeerNodeInfo *peers;
+	int			i;
+
+	paramValues[0] = source_node_name;
+	print_msg(VERBOSITY_DEBUG, _("  > %s [$1=%s]\n"), discover_sql, source_node_name);
+	res = PQexecParams(source_conn, discover_sql,
+					   1, NULL, paramValues, NULL, NULL, 0);
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+		die(_("could not discover peer nodes: %s"),
+			PQerrorMessage(source_conn));
+
+	npeers = PQntuples(res);
+	if (npeers == 0)
+	{
+		PQclear(res);
+		die(_("no peer nodes found; source does not appear to be part of a "
+			  "multi-master cluster"));
+	}
+
+	peers = pg_malloc0(npeers * sizeof(PeerNodeInfo));
+
+	for (i = 0; i < npeers; i++)
+	{
+		peers[i].node_name = pg_strdup(PQgetvalue(res, i, 0));
+		peers[i].dsn = pg_strdup(PQgetvalue(res, i, 1));
+		peers[i].sub_name = sub_name_for(subscriber_name, peers[i].node_name);
+
+		paramValues[0] = dbname;
+		paramValues[1] = peers[i].node_name;
+		paramValues[2] = peers[i].sub_name;
+		print_msg(VERBOSITY_DEBUG,
+				  _("  > SELECT spock.spock_gen_slot_name($1::name, $2::name, "
+					"$3::name) [$1=%s, $2=%s, $3=%s]\n"),
+				  dbname, peers[i].node_name, peers[i].sub_name);
+		slot_res = PQexecParams(source_conn,
+								"SELECT spock.spock_gen_slot_name"
+								"($1::name, $2::name, $3::name)",
+								3, NULL, paramValues, NULL, NULL, 0);
+		if (PQresultStatus(slot_res) != PGRES_TUPLES_OK)
+			die(_("could not generate slot name for peer \"%s\": %s"),
+				peers[i].node_name, PQerrorMessage(source_conn));
+
+		peers[i].slot_name = pg_strdup(PQgetvalue(slot_res, 0, 0));
+		PQclear(slot_res);
+
+		print_msg(VERBOSITY_VERBOSE,
+				  _("  discovered peer: %s (slot: %s)\n"),
+				  peers[i].node_name, peers[i].slot_name);
+	}
+
+	PQclear(res);
+	*peers_out = peers;
+	return npeers;
+}
+
+/*
+ * The forwarding path (peer -> source -> n3) and the future direct path
+ * (peer -> n3) must select exactly the same changes, or a change omitted
+ * on one path is lost once the direct subscription takes over.  Compare
+ * every selected replication set's fingerprint between the source and
+ * each peer; reject any mismatch or missing/extra set on either side.
+ */
+static void
+check_replication_set_equivalence(PGconn *source_conn, PeerNodeInfo *peers, int num_peers)
+{
+	Oid			source_nodeid = get_local_node_id(source_conn);
+	char	   *selected_filter = build_selected_set_name_filter(source_conn);
+	RepsetFingerprintEntry *source_fps;
+	int			num_source_fps;
+	int			i;
+
+	compute_repset_fingerprints(source_conn, source_nodeid, selected_filter,
+								&source_fps, &num_source_fps);
+
+	for (i = 0; i < num_peers; i++)
+	{
+		PGconn	   *peer_conn;
+		Oid			peer_nodeid;
+		RepsetFingerprintEntry *peer_fps;
+		int			num_peer_fps;
+		int			j;
+
+		peer_conn = PQconnectdb(peers[i].dsn);
+		if (PQstatus(peer_conn) != CONNECTION_OK)
+			die(_("cannot connect to peer \"%s\": %s"),
+				peers[i].node_name, PQerrorMessage(peer_conn));
+
+		peer_nodeid = get_local_node_id(peer_conn);
+		compute_repset_fingerprints(peer_conn, peer_nodeid, selected_filter,
+									&peer_fps, &num_peer_fps);
+
+		/*
+		 * die() exits immediately, so none of the branches below free
+		 * source_fps/peer_fps before calling it -- freeing first and then
+		 * still reading source_fps[j]/peer_fps[j] in the same die() call's
+		 * arguments would be a use-after-free (the process is about to exit
+		 * anyway; nothing else in this file frees before die() either).
+		 */
+		for (j = 0; j < num_source_fps; j++)
+		{
+			int			k;
+			bool		found = false;
+
+			for (k = 0; k < num_peer_fps; k++)
+			{
+				if (strcmp(source_fps[j].set_name, peer_fps[k].set_name) != 0)
+					continue;
+				found = true;
+				if (strcmp(source_fps[j].fingerprint, peer_fps[k].fingerprint) != 0)
+					die(_("replication set \"%s\" differs between the source "
+						  "and peer \"%s\" (membership, flags, columns, row "
+						  "filter, or schema) -- the forwarding path and a "
+						  "future direct peer subscription would not select "
+						  "the same changes, risking permanently lost data "
+						  "on cutover. Reconcile the definitions before "
+						  "retrying.\n"),
+						source_fps[j].set_name, peers[i].node_name);
+				break;
+			}
+			if (!found)
+				die(_("replication set \"%s\" exists on the source but not "
+					  "on peer \"%s\"\n"), source_fps[j].set_name, peers[i].node_name);
+		}
+		for (j = 0; j < num_peer_fps; j++)
+		{
+			int			k;
+			bool		found = false;
+
+			for (k = 0; k < num_source_fps; k++)
+				if (strcmp(peer_fps[j].set_name, source_fps[k].set_name) == 0)
+				{
+					found = true;
+					break;
+				}
+			if (!found)
+				die(_("replication set \"%s\" exists on peer \"%s\" but not "
+					  "on the source\n"), peer_fps[j].set_name, peers[i].node_name);
+		}
+
+		free_repset_fingerprints(peer_fps, num_peer_fps);
+		PQfinish(peer_conn);
+	}
+
+	free_repset_fingerprints(source_fps, num_source_fps);
+	pg_free(selected_filter);
+}
+
+/*
+ * An early warning, before the base backup is started, that the new node may
+ * not have room for it.  The estimate is the total size of the source's
+ * databases plus 10% for the WAL streamed while the copy runs and for growth,
+ * compared with the free space on the filesystem holding --pgdata.  It is only
+ * an estimate: it assumes an uncompressed copy that lands entirely on that
+ * filesystem, so --skip-disk-space-check lets the join proceed regardless.
+ * A check that cannot be made is reported at normal verbosity, never skipped
+ * silently.  SPOCK_CREATE_SUBSCRIBER_TEST_FREE_BYTES replaces the measured
+ * free space, so tests can reach every branch on any platform; it has no
+ * effect unless set.
+ */
+static void
+check_backup_disk_space(PGconn *source_conn)
+{
+	PGresult   *res;
+	uint64		total;
+	uint64		needed;
+	uint64		available;
+	const char *forced = getenv("SPOCK_CREATE_SUBSCRIBER_TEST_FREE_BYTES");
+
+	res = debug_exec(source_conn,
+					 "SELECT coalesce(sum(pg_database_size(oid)), 0)::bigint"
+					 " FROM pg_database");
+	if (PQresultStatus(res) != PGRES_TUPLES_OK || PQntuples(res) != 1)
+	{
+		print_msg(VERBOSITY_NORMAL,
+				  _("WARNING: not checking free disk space: could not "
+					"determine the size of the source's databases: %s"),
+				  PQerrorMessage(source_conn));
+		PQclear(res);
+		return;
+	}
+	total = strtoull(PQgetvalue(res, 0, 0), NULL, 10);
+	PQclear(res);
+
+	if (!free_bytes_at_path(data_dir, &available))
+		return;
+	if (forced)
+		available = strtoull(forced, NULL, 10);
+
+	needed = total + total / 10;
+	if (available < needed)
+		die(_("not enough free disk space for the base backup in \"%s\": "
+			  "%llu MB available, about %llu MB needed\n"
+			  "Free up space or choose another --pgdata; if the backup is "
+			  "compressed, or tablespaces go to other filesystems, check the "
+			  "space yourself and use --skip-disk-space-check to proceed.\n"),
+			data_dir,
+			(unsigned long long) (available / (1024 * 1024)),
+			(unsigned long long) (needed / (1024 * 1024)));
+}
+
+/*
+ * The last value of a setting in the configuration files a supplied data
+ * directory will start with, or NULL if they do not set it.  The files are
+ * the directory's own, changed the way initialize_data_dir() changes them:
+ * --postgresql-conf replaces postgresql.conf, and --postgresql-auto-conf is
+ * appended to postgresql.auto.conf, which is read after postgresql.conf and
+ * wins.  Only these files are read: include, include_dir and
+ * include_if_exists are not followed.
+ */
+static char *
+data_dir_setting(SubscriberCreateContext *ctx, const char *dir, const char *name)
+{
+	char		path[MAXPGPATH];
+	char	   *val = NULL;
+
+	if (ctx->postgresql_auto_conf)
+		val = conf_file_last_value(ctx->postgresql_auto_conf, name);
+	if (val == NULL)
+	{
+		snprintf(path, MAXPGPATH, "%s/postgresql.auto.conf", dir);
+		val = conf_file_last_value(path, name);
+	}
+	if (val == NULL)
+	{
+		if (ctx->postgresql_conf)
+			snprintf(path, MAXPGPATH, "%s", ctx->postgresql_conf);
+		else
+			snprintf(path, MAXPGPATH, "%s/postgresql.conf", dir);
+		val = conf_file_last_value(path, name);
+	}
+	return val;
+}
+
+/*
+ * The value a setting will have on the new node.  A data directory the user
+ * supplied starts with its own configuration files (see data_dir_setting());
+ * a setting they do not set has its built-in default.  Otherwise the new node
+ * starts as a copy of the source's configuration, then --postgresql-conf
+ * replaces postgresql.conf and
+ * --postgresql-auto-conf is appended to postgresql.auto.conf (which beats
+ * postgresql.conf).  An ALTER SYSTEM value on the source stays in effect
+ * unless the auto-conf override sets it again.  A value the source took from
+ * its own postgresql.conf is gone if --postgresql-conf does not set it, and
+ * the built-in default applies.
+ */
+static char *
+new_node_setting(PGconn *conn, SubscriberCreateContext *ctx, const char *name)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PGresult   *res;
+	char	   *val = NULL;
+	char	   *source_val;
+	char	   *boot_val;
+	bool		from_auto;
+	bool		from_conf_file;
+	bool		from_process_args;
+
+	printfPQExpBuffer(query,
+					  "SELECT setting, coalesce(sourcefile, ''),"
+					  " coalesce(boot_val, setting), source"
+					  " FROM pg_settings WHERE name = '%s'", name);
+	res = debug_exec(conn, query->data);
+	if (PQresultStatus(res) != PGRES_TUPLES_OK || PQntuples(res) != 1)
+		die(_("could not read the setting \"%s\" from the source: %s"),
+			name, PQerrorMessage(conn));
+	source_val = pg_strdup(PQgetvalue(res, 0, 0));
+	boot_val = pg_strdup(PQgetvalue(res, 0, 2));
+	if (ctx->use_existing_data_dir)
+	{
+		/*
+		 * The directory brings its own configuration, which is not the
+		 * source's: a standby on another port, say.  Nothing here is read
+		 * from the source but the built-in default.
+		 */
+		val = data_dir_setting(ctx, data_dir, name);
+		PQclear(res);
+		destroyPQExpBuffer(query);
+		pg_free(source_val);
+		if (val == NULL)
+			return boot_val;
+		pg_free(boot_val);
+		return val;
+	}
+	{
+		const char *file = PQgetvalue(res, 0, 1);
+		size_t		len = strlen(file);
+		const char *auto_name = "postgresql.auto.conf";
+
+		const char *source = PQgetvalue(res, 0, 3);
+
+		from_auto = len >= strlen(auto_name) &&
+			strcmp(file + len - strlen(auto_name), auto_name) == 0;
+		from_conf_file = len > 0 && !from_auto;
+
+		/*
+		 * A value the source took from its own command line or environment is
+		 * not part of the copied configuration: the new node is started
+		 * without it.
+		 */
+		from_process_args = strcmp(source, "command line") == 0 ||
+			strcmp(source, "environment variable") == 0;
+	}
+	PQclear(res);
+	destroyPQExpBuffer(query);
+
+	if (ctx->postgresql_auto_conf)
+		val = conf_file_last_value(ctx->postgresql_auto_conf, name);
+	if (val == NULL && !from_auto && ctx->postgresql_conf)
+		val = conf_file_last_value(ctx->postgresql_conf, name);
+	if (val == NULL && (from_process_args ||
+						(from_conf_file && ctx->postgresql_conf)))
+	{
+		/*
+		 * The source set this on its own command line, or in its own
+		 * postgresql.conf, which --postgresql-conf replaces; nothing in the
+		 * new node's configuration mentions it, so it runs with the built-in
+		 * default.
+		 */
+		pg_free(source_val);
+		return boot_val;
+	}
+	pg_free(boot_val);
+	if (val == NULL)
+		return source_val;
+	pg_free(source_val);
+	return val;
+}
+
+/*
+ * The new node starts from the source's configuration, so what it will be
+ * allowed to do is known before it exists.  After the join it has one
+ * logical slot and one WAL sender for each of the source and every peer (their
+ * reverse subscriptions), and it must listen where --subscriber-dsn says.
+ * Neither can be fixed once the backup is promoted without starting over.
+ */
+static void
+check_new_node_config(PGconn *source_conn, SubscriberCreateContext *ctx)
+{
+	int			needed = ctx->bidir.num_peers + 1;
+	char	   *val;
+	int			port;
+	char	   *sub_dsn;
+	PQconninfoOption *opts;
+	char	   *errmsg = NULL;
+	const char *dsn_port = DEF_PGPORT_STR;
+	PQconninfoOption *o;
+
+	val = new_node_setting(source_conn, ctx, "max_replication_slots");
+	if (atoi(val) < needed)
+		die(_("the new node would get max_replication_slots = %s but needs "
+			  "%d (one per existing node); raise it on the source or set it "
+			  "with --postgresql-conf/--postgresql-auto-conf"), val, needed);
+	pg_free(val);
+
+	val = new_node_setting(source_conn, ctx, "max_wal_senders");
+	if (atoi(val) < needed)
+		die(_("the new node would get max_wal_senders = %s but needs %d "
+			  "(one per existing node); raise it on the source or set it "
+			  "with --postgresql-conf/--postgresql-auto-conf"), val, needed);
+	pg_free(val);
+
+	val = new_node_setting(source_conn, ctx, "port");
+	port = atoi(val);
+	pg_free(val);
+
+	sub_dsn = get_connstr(ctx->base_sub_connstr, ctx->database_list[0]);
+	opts = PQconninfoParse(sub_dsn, &errmsg);
+	if (opts == NULL)
+		die(_("--subscriber-dsn (\"%s\") is not a usable connection string: %s\n"),
+			redacted_connstr(sub_dsn), errmsg ? errmsg : "out of memory");
+	for (o = opts; o->keyword; o++)
+		if (strcmp(o->keyword, "port") == 0 && o->val != NULL && o->val[0])
+			dsn_port = o->val;
+	if (atoi(dsn_port) != port)
+		die(_("--subscriber-dsn uses port %s but the new node would listen "
+			  "on port %d, inherited from the source; set port with "
+			  "--postgresql-auto-conf"), dsn_port, port);
+	PQconninfoFree(opts);
+	pg_free(sub_dsn);
+}
+
+/*
+ * The name of the slot the join creates on the source, as spock names it.
+ */
+static char *
+source_slot_name_for(PGconn *conn, const char *dbname, const char *provider_node,
+					 const char *subscription_name)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PGresult   *res;
+	char	   *name;
+	char	   *l1 = PQescapeLiteral(conn, dbname, strlen(dbname));
+	char	   *l2 = PQescapeLiteral(conn, provider_node, strlen(provider_node));
+	char	   *l3 = PQescapeLiteral(conn, subscription_name, strlen(subscription_name));
+
+	if (l1 == NULL || l2 == NULL || l3 == NULL)
+		die(_("out of memory"));
+	printfPQExpBuffer(query, "SELECT spock.spock_gen_slot_name(%s, %s, %s)",
+					  l1, l2, l3);
+	PQfreemem(l1);
+	PQfreemem(l2);
+	PQfreemem(l3);
+	res = debug_exec(conn, query->data);
+	if (PQresultStatus(res) != PGRES_TUPLES_OK || PQntuples(res) != 1)
+		die(_("could not generate the source slot name: %s"),
+			PQerrorMessage(conn));
+	name = pg_strdup(PQgetvalue(res, 0, 0));
+	PQclear(res);
+	destroyPQExpBuffer(query);
+	return name;
+}
+
+/*
+ * Verify that the source cluster and all peers meet the requirements for
+ * a bidirectional join: Spock >= 6.0.0 on every node, track_commit_timestamp
+ * on, no pending DDL, an actual full-mesh subscription graph (not just a
+ * count), replication-set/schema equivalence across the source and every
+ * peer, peer connectivity, a subscriber name that does not collide with a
+ * node, and that the source and each peer can host their part of the join
+ * (see check_node_ready_for_join()).
+ */
+static void
+check_preconditions(PGconn *source_conn, const char *source_node_name,
+					const char *subscriber_name,
+					PeerNodeInfo *peers, int num_peers,
+					int source_slots_needed, const char *source_slot_name)
+{
+	PGresult   *res;
+	int			i;
+	int			total_nodes = num_peers + 1;
+	char	  **all_names = pg_malloc(total_nodes * sizeof(char *));
+
+	all_names[0] = pg_strdup(source_node_name);
+	for (i = 0; i < num_peers; i++)
+		all_names[i + 1] = pg_strdup(peers[i].node_name);
+
+	check_spock_version_at_least_6(source_conn, "source");
+
+	/* The new node's name must not collide with a member of the mesh. */
+	for (i = 0; i < total_nodes; i++)
+		if (strcmp(all_names[i], subscriber_name) == 0)
+			die(_("the subscriber name \"%s\" is already used by a node of the "
+				  "cluster being joined; choose another --subscriber-name"),
+				subscriber_name);
+
+	/*
+	 * Source: the base backup holds two WAL senders (-X s) and, unless the
+	 * caller turned it off, a temporary physical slot; the logical source
+	 * slot needs one more unless it replaces a stale one (source_slots_needed
+	 * is worked out by the caller).
+	 */
+	{
+		char	   *rev = sub_name_for(source_node_name, subscriber_name);
+
+		check_node_ready_for_join(source_conn, "source", source_slots_needed,
+								  2, subscriber_name, rev, NULL);
+		pg_free(rev);
+	}
+
+	/* track_commit_timestamp must be on at the source */
+	res = debug_exec(source_conn, "SHOW track_commit_timestamp");
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+		die(_("could not check track_commit_timestamp: %s"),
+			PQerrorMessage(source_conn));
+	if (strcmp(PQgetvalue(res, 0, 0), "on") != 0)
+		die(_("track_commit_timestamp must be on for bidirectional join (source)"));
+	PQclear(res);
+
+	/*
+	 * Everything committed on the source so far must have reached its
+	 * existing peers, i.e. nothing (DDL or data) is still in flight to them.
+	 * spock.queue's row count is not a usable signal here: queue_message()
+	 * (spock_queue.c) only ever inserts into it, so its count is
+	 * monotonically non-decreasing and is never zero on any node that has
+	 * replicated so much as a single DDL statement.
+	 */
+	wait_for_outbound_drain(source_conn, source_slot_name);
+
+	/* Full-mesh directed-graph check, from the source's own perspective. */
+	check_mesh_edges(source_conn, source_node_name, all_names, total_nodes);
+
+	/*
+	 * Per-peer: connectivity, Spock version, track_commit_timestamp, and the
+	 * full-mesh directed-graph check from each peer's own perspective (a mesh
+	 * that's only complete as seen from the source is not a mesh).
+	 */
+	for (i = 0; i < num_peers; i++)
+	{
+		PGconn	   *peer_conn;
+
+		print_msg(VERBOSITY_VERBOSE,
+				  _("  checking peer %s ...\n"), peers[i].node_name);
+
+		peer_conn = PQconnectdb(peers[i].dsn);
+		if (PQstatus(peer_conn) != CONNECTION_OK)
+			die(_("cannot connect to peer \"%s\": %s"),
+				peers[i].node_name, PQerrorMessage(peer_conn));
+
+		check_peer_identity(peer_conn, peers[i].node_name);
+		check_spock_version_at_least_6(peer_conn, peers[i].node_name);
+
+		/* the peer's slot for n3 and its reverse subscription come later */
+		{
+			char	   *rev = sub_name_for(peers[i].node_name, subscriber_name);
+
+			check_node_ready_for_join(peer_conn, peers[i].node_name, 1, 1,
+									  subscriber_name, rev, peers[i].slot_name);
+			pg_free(rev);
+		}
+
+		res = debug_exec(peer_conn, "SHOW track_commit_timestamp");
+		if (PQresultStatus(res) != PGRES_TUPLES_OK)
+		{
+			/*
+			 * die() exits immediately -- PQerrorMessage() needs peer_conn
+			 * still open, so PQfinish() must not run first (that would be a
+			 * use-after-free when die()'s own formatting reads it).
+			 */
+			PQclear(res);
+			die(_("could not check track_commit_timestamp on peer \"%s\": %s"),
+				peers[i].node_name, PQerrorMessage(peer_conn));
+		}
+		if (strcmp(PQgetvalue(res, 0, 0), "on") != 0)
+		{
+			PQclear(res);
+			PQfinish(peer_conn);
+			die(_("track_commit_timestamp must be on for bidirectional join "
+				  "(peer \"%s\")"), peers[i].node_name);
+		}
+		PQclear(res);
+
+		check_mesh_edges(peer_conn, peers[i].node_name, all_names, total_nodes);
+
+		PQfinish(peer_conn);
+	}
+
+	/* Replication-set & schema equivalence: run once the mesh is sound. */
+	check_replication_set_equivalence(source_conn, peers, num_peers);
+
+	for (i = 0; i < total_nodes; i++)
+		pg_free(all_names[i]);
+	pg_free(all_names);
+
+	print_msg(VERBOSITY_NORMAL, _("Preconditions verified.\n"));
 }
 
 /* How long to wait for a started postmaster to show up in its pid file. */
@@ -371,8 +1068,8 @@ drop_logical_slot_if_exists(PGconn *conn, const char *slot_name, const char *nod
 }
 
 /*
- * Phase 1: parse command-line options into ctx, then validate them.
- * Handles --help
+ * Phase 1: parse command-line options into ctx, then validate them and
+ * derive the bidirectional manifest/sidecar paths.  Handles --help
  * directly (exits).  Self-contained -- no phase runs before this one.
  */
 static void
@@ -397,7 +1094,11 @@ parse_options(int argc, char **argv, SubscriberCreateContext *ctx)
 		{"databases", required_argument, NULL, 9},
 		{"extra-basebackup-args", required_argument, NULL, 10},
 		{"text-types", no_argument, NULL, 11},
+		{"bidirectional", no_argument, NULL, 12},
+		{"stall-timeout", required_argument, NULL, 13},
+		{"max-wait", required_argument, NULL, 14},
 		{"postgresql-auto-conf", required_argument, NULL, 17},
+		{"skip-disk-space-check", no_argument, NULL, 18},
 		{NULL, 0, NULL, 0}
 	};
 
@@ -471,8 +1172,24 @@ parse_options(int argc, char **argv, SubscriberCreateContext *ctx)
 			case 11:
 				ctx->force_text_transfer = true;
 				break;
+			case 12:
+				ctx->bidir.enabled = true;
+				break;
+			case 13:
+				ctx->bidir.stall_timeout = parse_checked_int(optarg, "stall-timeout");
+				if (ctx->bidir.stall_timeout <= 0)
+					die(_("--stall-timeout must be a positive integer"));
+				break;
+			case 14:
+				ctx->bidir.max_wait = parse_checked_int(optarg, "max-wait");
+				if (ctx->bidir.max_wait < 0)
+					die(_("--max-wait must be a non-negative integer"));
+				break;
 			case 17:
 				ctx->postgresql_auto_conf = validated_existing_path(optarg, "postgresql.auto.conf");
+				break;
+			case 18:
+				ctx->skip_disk_space_check = true;
 				break;
 			default:
 				fprintf(stderr, _("Unknown option\n"));
@@ -501,7 +1218,11 @@ parse_options(int argc, char **argv, SubscriberCreateContext *ctx)
 	if (!ctx->base_prov_connstr || !strlen(ctx->base_prov_connstr))
 		die(_("Provider connection string must be specified.\n"));
 	if (!ctx->base_sub_connstr || !strlen(ctx->base_sub_connstr))
-		die(_("Subscriber connection string must be specified.\n"));
+		die(_("Subscriber connection string must be specified: --subscriber-dsn "
+			  "is used both for the tool's own connection to the newly "
+			  "created node and, with --bidirectional, as the externally-"
+			  "reachable address registered via spock.node_create() for "
+			  "peers to connect back to it.\n"));
 
 	if (ctx->apply_delay < 0)
 		die(_("Apply delay cannot be negative.\n"));
@@ -509,12 +1230,56 @@ parse_options(int argc, char **argv, SubscriberCreateContext *ctx)
 	if (ctx->apply_delay > MAX_APPLY_DELAY)
 		die(_("Apply delay cannot be more than %d.\n"), MAX_APPLY_DELAY);
 
-	if (!ctx->replication_sets || !strlen(ctx->replication_sets))
+	if (ctx->bidir.enabled)
+	{
+		/*
+		 * n3 is joining an existing mesh, so its subscriptions must select
+		 * exactly what the mesh already replicates; replication_sets is
+		 * derived from the source's own subscriptions below instead.
+		 */
+		if (ctx->replication_sets != NULL)
+			die(_("--replication-sets cannot be combined with --bidirectional; "
+				  "the joining node's replication sets are detected "
+				  "automatically from the cluster it is joining.\n"));
+
+		/* The bidirectional subscriptions are created without these. */
+		if (ctx->apply_delay != 0)
+			die(_("--apply-delay cannot be combined with --bidirectional.\n"));
+		if (ctx->force_text_transfer)
+			die(_("--text-types cannot be combined with --bidirectional.\n"));
+	}
+	else if (!ctx->replication_sets || !strlen(ctx->replication_sets))
 		ctx->replication_sets = "default,default_insert_only,ddl_sql";
+
+	/* Build the manifest path from --pgdata */
+	if (ctx->bidir.enabled)
+	{
+		snprintf(ctx->bidir_manifest_path, MAXPGPATH,
+				 "%s/" BIDIR_MANIFEST_NAME, data_dir);
+		ctx->bidir.manifest_path = ctx->bidir_manifest_path;
+
+		/*
+		 * Sidecar path for the source slot orphan-protection record (see the
+		 * write near source-slot creation below) -- lives next to, not
+		 * inside, data_dir, since data_dir must still be empty when this is
+		 * first written (pg_basebackup requires an empty target directory).
+		 */
+		snprintf(ctx->bidir_pending_path, MAXPGPATH,
+				 "%s.spock_bidir_pending.json", data_dir);
+		if (ctx->bidir.stall_timeout == 0)
+			ctx->bidir.stall_timeout = 1800;
+
+		/*
+		 * The shutdown checkpoint of a large clone can take longer than a
+		 * minute; wait as long as the other waits do.
+		 */
+		shutdown_wait_limit = Max(shutdown_wait_limit, ctx->bidir.stall_timeout);
+	}
 }
 
 /*
- * Phase 3: resolve --databases/--provider-dsn into ctx->database_list.
+ * Phase 3: resolve --databases/--provider-dsn into ctx->database_list,
+ * enforcing --bidirectional's single-database restriction.
  */
 static void
 resolve_database_targets(SubscriberCreateContext *ctx)
@@ -540,6 +1305,18 @@ resolve_database_targets(SubscriberCreateContext *ctx)
 		ctx->database_list[0] = dbname;
 	}
 
+	/*
+	 * Single database only: all join state is per-database, and the
+	 * physical-backup/recovery path operates on one data directory. Reject a
+	 * multi-database request rather than silently joining only
+	 * database_list[0]. Separate from check_single_spock_database() below,
+	 * which checks the instance for spock on other databases.
+	 */
+	if (ctx->bidir.enabled && ctx->n_databases > 1)
+		die(_("--bidirectional supports a single database only; "
+			  "%d were named via --databases/--provider-dsn.\n"),
+			ctx->n_databases);
+
 	ctx->slot_names = palloc(ctx->n_databases * sizeof(char *));
 }
 
@@ -561,17 +1338,191 @@ validate_connection_strings(SubscriberCreateContext *ctx)
 		if (!ctx->prov_connstr || !strlen(ctx->prov_connstr))
 			die(_("Provider connection string is not valid.\n"));
 
-		ctx->sub_connstr = get_connstr(ctx->base_sub_connstr, db);
-		if (!ctx->sub_connstr || !strlen(ctx->sub_connstr))
-			die(_("Subscriber connection string is not valid.\n"));
+		if (!ctx->bidir.enabled)
+		{
+			ctx->sub_connstr = get_connstr(ctx->base_sub_connstr, db);
+			if (!ctx->sub_connstr || !strlen(ctx->sub_connstr))
+				die(_("Subscriber connection string is not valid.\n"));
+		}
 	}
+}
+
+/*
+ * Die unless the directory holding the pending-cleanup sidecar is writable:
+ * it is the only record of the source slot created right after.
+ */
+static void
+check_sidecar_dir_writable(const char *sidecar_path)
+{
+	char	   *dir = pg_strdup(sidecar_path);
+
+	get_parent_directory(dir);
+	if (access(dir[0] ? dir : ".", W_OK | X_OK) != 0)
+		die(_("cannot write the pending-cleanup record \"%s\": %s\n"),
+			sidecar_path, strerror(errno));
+	pg_free(dir);
+}
+
+/*
+ * Phase 4b (--bidirectional only): every check that can be made without
+ * changing anything, run before the first replication slot is created, the
+ * base backup is taken, or the data directory is touched.  The backup can be
+ * huge and stops being reusable once the copy is promoted, so a problem that
+ * can be found here must not first cost a backup.  Leaves ctx->remote_info,
+ * ctx->replication_sets, ctx->bidir.peers and ctx->use_existing_data_dir set
+ * for the phases that follow.
+ *
+ * What cannot be checked here is whether the existing nodes can connect back
+ * to the new node: that needs the new node to exist.
+ */
+static void
+bidir_preflight(SubscriberCreateContext *ctx)
+{
+	char	   *db = ctx->database_list[0];
+
+	if (!ctx->bidir.enabled)
+		return;
+
+	refuse_leftover_join_records(ctx->bidir_manifest_path, ctx->bidir_pending_path);
+
+	print_msg(VERBOSITY_NORMAL, _("Checking the join can proceed ...\n"));
+
+	ctx->prov_connstr = get_connstr(ctx->base_prov_connstr, db);
+	provider_conn = connectdb(ctx->prov_connstr);
+	ctx->remote_info = get_remote_info(provider_conn);
+
+	/*
+	 * Inherit the replication sets already in use by the cluster being
+	 * joined, rather than accept a separately specified list -- see the die()
+	 * in parse_options() that rejects --replication-sets together with
+	 * --bidirectional.
+	 */
+	ctx->replication_sets = get_source_mesh_replication_sets(provider_conn);
+	print_msg(VERBOSITY_VERBOSE,
+			  _("Replication sets inherited from the existing "
+				"cluster: %s\n"), ctx->replication_sets);
+
+	ctx->bidir.num_peers = discover_peer_nodes(provider_conn,
+											   ctx->remote_info->node_name,
+											   ctx->subscriber_name, db,
+											   &ctx->bidir.peers);
+	{
+		int			pi;
+
+		for (pi = 0; pi < ctx->bidir.num_peers; pi++)
+			print_msg(VERBOSITY_DEBUG,
+					  _("Discovered peer \"%s\" (dsn \"%s\", slot \"%s\")\n"),
+					  ctx->bidir.peers[pi].node_name,
+					  redacted_connstr(ctx->bidir.peers[pi].dsn),
+					  ctx->bidir.peers[pi].slot_name);
+	}
+
+	/*
+	 * A subscriber name taken by a node of the mesh also generates the name
+	 * of a slot that mesh already uses, so report the collision itself before
+	 * anything about slots.  check_preconditions() repeats the test.
+	 */
+	{
+		int			ni;
+
+		if (strcmp(ctx->remote_info->node_name, ctx->subscriber_name) == 0)
+			ni = -1;
+		else
+			for (ni = 0; ni < ctx->bidir.num_peers; ni++)
+				if (strcmp(ctx->bidir.peers[ni].node_name,
+						   ctx->subscriber_name) == 0)
+					break;
+		if (ni < ctx->bidir.num_peers)
+			die(_("the subscriber name \"%s\" is already used by a node of the "
+				  "cluster being joined; choose another --subscriber-name"),
+				ctx->subscriber_name);
+	}
+	{
+		char	   *sub = sub_name_for(ctx->subscriber_name,
+									   ctx->remote_info->node_name);
+		char	   *slot = source_slot_name_for(provider_conn, ctx->remote_info->dbname,
+												ctx->remote_info->node_name, sub);
+		bool		stale = replication_slot_exists(provider_conn, slot);
+		int			slots_needed = 0;
+		const char *xargs = ctx->extra_basebackup_args;
+
+		if (stale && !ctx->drop_slot_if_exists)
+			die(_("replication slot \"%s\" already exists on the source; "
+				  "drop it or use --drop-slot-if-exists to drop it "
+				  "automatically"), slot);
+
+		/*
+		 * The logical source slot (unless it replaces a stale one) and the
+		 * temporary physical slot pg_basebackup -X s creates (unless
+		 * --extra-basebackup-args turns it off or names its own, or the
+		 * directory is reused and no backup is taken).
+		 */
+		if (!stale)
+			slots_needed++;
+		if (pg_check_dir(data_dir) < 2 &&
+			(xargs == NULL ||
+			 (strstr(xargs, "--no-slot") == NULL &&
+			  strstr(xargs, "--slot") == NULL &&
+			  strstr(xargs, "-S") == NULL)))
+			slots_needed++;
+
+		check_preconditions(provider_conn, ctx->remote_info->node_name,
+							ctx->subscriber_name,
+							ctx->bidir.peers, ctx->bidir.num_peers,
+							slots_needed, slot);
+		pg_free(sub);
+		pg_free(slot);
+	}
+
+	/*
+	 * The programs used after the backup (the catalog strip runs pg_resetwal
+	 * on the promoted copy) must exist and match this version.
+	 */
+	pg_free(find_other_exec_or_die(argv0, "pg_basebackup"));
+	pg_free(find_other_exec_or_die(argv0, "pg_ctl"));
+	pg_free(find_other_exec_or_die(argv0, "postgres"));
+	pg_free(find_other_exec_or_die(argv0, "pg_resetwal"));
+	check_single_spock_database(provider_conn, ctx->base_prov_connstr, db);
+	check_no_native_subscriptions(provider_conn);
+
+	/*
+	 * DROP EXTENSION spock CASCADE runs on the promoted copy, long after the
+	 * backup; the source's catalogs are identical now, so find collateral
+	 * dependents here instead.
+	 */
+	check_no_spock_dependents(provider_conn);
+	ctx->use_existing_data_dir = check_data_dir(data_dir, ctx->remote_info);
+	if (ctx->use_existing_data_dir)
+	{
+		check_reused_data_dir_is_safe(data_dir, ctx->remote_info, true);
+		check_reused_standby(ctx, data_dir, provider_conn);
+	}
+	else if (!ctx->skip_disk_space_check)
+		check_backup_disk_space(provider_conn);
+
+	{
+		char	   *sub_dsn = get_connstr(ctx->base_sub_connstr, db);
+
+		check_subscriber_dsn_unused(sub_dsn);
+		pg_free(sub_dsn);
+	}
+
+	check_sidecar_dir_writable(ctx->bidir_pending_path);
+	check_new_node_config(provider_conn, ctx);
+
+	PQfinish(provider_conn);
+	provider_conn = NULL;
 }
 
 /*
  * Phase 5: create the postgres startup log file, then, for each
  * resolved database, connect to the provider and create a replication
- * slot.  Sets ctx->remote_info (the last database processed) and
- * ctx->slot_names.
+ * slot.  --bidirectional additionally discovers peers, checks join
+ * preconditions, and persists a pending-cleanup sidecar before the base
+ * backup even starts -- then breaks after database_list[0], since
+ * --bidirectional is single-database only (enforced in
+ * resolve_database_targets()).  Sets ctx->remote_info (the last/only
+ * database processed) and ctx->slot_names.
  */
 static void
 create_replication_slots(SubscriberCreateContext *ctx)
@@ -611,13 +1562,63 @@ create_replication_slots(SubscriberCreateContext *ctx)
 		ctx->remote_info = get_remote_info(provider_conn);
 
 		/*
-		 * The clone is a physical copy, so it carries the provider's native
-		 * subscriptions too; once promoted they would compete with the
-		 * provider for its upstream slots.  pg_subscription is shared, so one
-		 * check covers the instance.
+		 * The ordinary path clones the same physical backup, so the clone
+		 * carries the provider's native subscriptions too; once promoted they
+		 * would compete with the provider for its upstream slots.
+		 * pg_subscription is shared, so one check covers the instance.
+		 * (--bidirectional made this check in bidir_preflight().)
 		 */
-		if (dbnum == 0)
+		if (!ctx->bidir.enabled && dbnum == 0)
 			check_no_native_subscriptions(provider_conn);
+
+		/*
+		 * --bidirectional: discover peers, verify preconditions, then
+		 * continue into the physical-backup pipeline below using the
+		 * "sub_<subscriber>_<source>" slot naming convention.  Manifest write
+		 * is deferred until after the basebackup; see the comment there.
+		 */
+		if (ctx->bidir.enabled)
+		{
+			char	   *source_sub_name;
+
+			/*
+			 * Peers, replication sets and every read-only check were settled
+			 * by bidir_preflight(); nothing here may fail for a reason that
+			 * could have been found before the first slot was created.
+			 */
+			source_sub_name = sub_name_for(ctx->subscriber_name, ctx->remote_info->node_name);
+
+			print_msg(VERBOSITY_NORMAL,
+					  _("Creating source replication slot in database %s ...\n"), db);
+			print_msg(VERBOSITY_DEBUG,
+					  _("Creating replication slot on source \"%s\" for future "
+						"subscription \"%s\"\n"), ctx->remote_info->node_name, source_sub_name);
+			ctx->bidir.source_slot_name = initialize_replication_slot(provider_conn,
+																	  ctx->remote_info->dbname,
+																	  ctx->remote_info->node_name,
+																	  source_sub_name,
+																	  ctx->drop_slot_if_exists,
+																	  ctx->bidir.enabled ? ctx->bidir.max_wait : 0);
+			print_msg(VERBOSITY_DEBUG, _("Source replication slot created: \"%s\"\n"),
+					  ctx->bidir.source_slot_name);
+			pg_free(source_sub_name);
+
+			/*
+			 * Persist a pending-cleanup record now, before the base backup
+			 * even starts: the source slot above already exists on the remote
+			 * node, and a failed/interrupted backup would otherwise orphan it
+			 * with nothing for --cleanup to find (the real manifest can't be
+			 * written yet -- data_dir must stay empty for pg_basebackup).
+			 * Superseded and removed once the real manifest is written below.
+			 */
+			ctx->bidir.manifest_path = ctx->bidir_pending_path;
+			write_manifest(&ctx->bidir, ctx->subscriber_name, db, ctx->base_prov_connstr);
+			ctx->bidir.manifest_path = ctx->bidir_manifest_path;
+
+			PQfinish(provider_conn);
+			provider_conn = NULL;
+			break;				/* single-database only, enforced above */
+		}
 
 		/* only need to do this piece once */
 
@@ -626,7 +1627,10 @@ create_replication_slots(SubscriberCreateContext *ctx)
 			ctx->use_existing_data_dir = check_data_dir(data_dir, ctx->remote_info);
 
 			if (ctx->use_existing_data_dir)
-				check_reused_data_dir_is_safe(data_dir, ctx->remote_info);
+			{
+				check_reused_data_dir_is_safe(data_dir, ctx->remote_info, false);
+				check_reused_standby(ctx, data_dir, provider_conn);
+			}
 		}
 
 		/*
@@ -639,7 +1643,7 @@ create_replication_slots(SubscriberCreateContext *ctx)
 															 ctx->remote_info->node_name,
 															 ctx->subscriber_name,
 															 ctx->drop_slot_if_exists,
-															 0);
+															 ctx->bidir.enabled ? ctx->bidir.max_wait : 0);
 		register_pending_slot(ctx->prov_connstr, ctx->slot_names[dbnum]);
 		PQfinish(provider_conn);
 		provider_conn = NULL;
@@ -647,10 +1651,15 @@ create_replication_slots(SubscriberCreateContext *ctx)
 }
 
 /*
- * Phase 6: take (or reuse) the physical base backup into data_dir.
+ * Phase 6: take (or reuse) the physical base backup into data_dir, then
+ * write the real manifest -- deferred until here because pg_basebackup
+ * requires an empty target directory, and a manifest file in data_dir
+ * earlier would make it look non-empty.  The pending-cleanup sidecar
+ * written in create_replication_slots() covers the gap between then and
+ * now; it's superseded and removed here.
  */
 static void
-take_base_backup(SubscriberCreateContext *ctx)
+run_basebackup_and_write_manifest(SubscriberCreateContext *ctx)
 {
 	ctx->prov_connstr = get_connstr(ctx->base_prov_connstr, ctx->database_list[0]);
 	ctx->sub_connstr = get_connstr(ctx->base_sub_connstr, ctx->database_list[0]);
@@ -668,7 +1677,20 @@ take_base_backup(SubscriberCreateContext *ctx)
 						ctx->postgresql_conf, ctx->postgresql_auto_conf, ctx->pg_hba_conf,
 						ctx->extra_basebackup_args);
 	snprintf(pid_file, MAXPGPATH, "%s/postmaster.pid", data_dir);
-	check_subscriber_config(data_dir);
+	check_subscriber_config(data_dir, ctx->bidir.enabled);
+
+	if (ctx->bidir.enabled)
+	{
+		write_manifest(&ctx->bidir, ctx->subscriber_name, ctx->database_list[0], ctx->base_prov_connstr);
+		if (unlink(ctx->bidir_pending_path) != 0 && errno != ENOENT)
+			print_msg(VERBOSITY_NORMAL,
+					  _("warning: could not remove superseded pending sidecar "
+						"%s: %s\n"), ctx->bidir_pending_path, strerror(errno));
+		print_msg(VERBOSITY_NORMAL,
+				  _("Bidirectional plumbing complete: %d peer(s) discovered, "
+					"source slot created, manifest written to %s.\n"),
+				  ctx->bidir.num_peers, ctx->bidir.manifest_path);
+	}
 }
 
 /*
@@ -737,6 +1759,14 @@ catchup_to_restore_point(SubscriberCreateContext *ctx)
 	 * Start subscriber node with spock disabled, and wait until it starts
 	 * accepting connections which means it has caught up to the restore
 	 * point.
+	 *
+	 * TODO: for --bidirectional this node should be network-quarantined
+	 * (private socket/listen address, or a restrictive pg_hba.conf) from this
+	 * first startup through the end of the join -- spock.readonly = 'local'
+	 * (set later) blocks writes but not reads or peer probes.  Not
+	 * implemented: --subscriber-dsn must be directly reachable, and the
+	 * tool's own connections use that same DSN throughout, so restricting
+	 * listen_addresses here would also lock the tool itself out.
 	 */
 
 	/*
@@ -764,7 +1794,9 @@ catchup_to_restore_point(SubscriberCreateContext *ctx)
 	if (pg_ctl_ret != 0)
 		die(_("Postgres startup for restore point catchup failed with %d. See spock_create_subscriber_postgres.log."), pg_ctl_ret);
 
-	wait_primary_connection(ctx->sub_connstr, 0, 0);
+	wait_primary_connection(ctx->sub_connstr,
+							ctx->bidir.enabled ? ctx->bidir.stall_timeout : 0,
+							ctx->bidir.enabled ? ctx->bidir.max_wait : 0);
 }
 
 /*
@@ -797,14 +1829,17 @@ reset_catchup_recovery_settings(const char *connstr)
 
 /*
  * Phase 8: strip the spock configuration pg_basebackup copied over from
- * the provider, clearing each database's spock configuration.  Ends by
- * stopping postgres so it can be restarted with spock loaded.
+ * the provider -- for --bidirectional, this also gives n3 its own
+ * system identifier, verifies --subscriber-dsn actually reaches it, and
+ * captures repset/table/sequence state before the catalog strip (sets
+ * ctx->bidir.node_sysid, ctx->capture); for the plain path, just clears
+ * each database's spock configuration.  Ends by stopping postgres so it
+ * can be restarted with spock loaded.
  */
 static void
 strip_subscriber_catalog(SubscriberCreateContext *ctx)
 {
 	int			pg_ctl_ret;
-	int			dbnum;
 
 	/*
 	 * Clean any per-node data that were copied by pg_basebackup.
@@ -812,20 +1847,130 @@ strip_subscriber_catalog(SubscriberCreateContext *ctx)
 	print_msg(VERBOSITY_VERBOSE,
 			  _("Removing old spock configuration ...\n"));
 
-	for (dbnum = 0; dbnum < ctx->n_databases; dbnum++)
+	if (ctx->bidir.enabled)
 	{
-		char	   *db = ctx->database_list[dbnum];
+		Oid			source_nodeid;
+		char	   *expected_sysid;
 
-		ctx->sub_connstr = get_connstr(ctx->base_sub_connstr, db);
+		/*
+		 * Give n3 its own permanent identity now, right after promotion and
+		 * before any catalog mutation: a physical backup preserves the
+		 * source's system identifier, which risks stray WAL from one cluster
+		 * being mistaken for the other's, and until reset makes
+		 * system_identifier useless for proving a connection actually reaches
+		 * n3 rather than the source.
+		 */
+		print_msg(VERBOSITY_NORMAL,
+				  _("Assigning a new system identifier to the subscriber node...\n"));
+		pg_ctl_ret = run_pg_ctl("stop");
+		if (pg_ctl_ret != 0)
+			die(_("Postgres stop before resetting system identifier failed with %d."), pg_ctl_ret);
+		wait_postmaster_shutdown();
 
-		if (!ctx->sub_connstr || !strlen(ctx->sub_connstr))
-			die(_("Subscriber connection string is not valid.\n"));
+		{
+			sigset_t	block_set,
+						old_set;
+
+			/*
+			 * Neither step below is safe to interrupt -- both write
+			 * pg_control/WAL directly.  A signal landing mid-write could
+			 * corrupt pg_control with no repair short of --cleanup and a
+			 * fresh base backup. Block these signals across this pair of
+			 * calls; any that arrives is deferred until right after.
+			 */
+			sigemptyset(&block_set);
+			sigaddset(&block_set, SIGINT);
+			sigaddset(&block_set, SIGTERM);
+			sigaddset(&block_set, SIGHUP);
+			sigprocmask(SIG_BLOCK, &block_set, &old_set);
+
+			expected_sysid = reset_subscriber_sysid(data_dir);
+			run_pg_resetwal(data_dir);
+
+			sigprocmask(SIG_SETMASK, &old_set, NULL);
+		}
+
+		pg_ctl_ret = run_pg_ctl("start -l \"spock_create_subscriber_postgres.log\" -o \"-c shared_preload_libraries=''\"");
+		if (pg_ctl_ret != 0)
+			die(_("Postgres startup after resetting system identifier failed with %d."), pg_ctl_ret);
+		wait_postmaster_connection(ctx->sub_connstr);
 
 		subscriber_conn = connectdb(ctx->sub_connstr);
-		check_connected_to_local_postmaster(subscriber_conn);
-		remove_unwanted_data(subscriber_conn);
+
+		/*
+		 * --subscriber-dsn is expected to point directly at this node; verify
+		 * that cheaply before running anything destructive, rather than
+		 * trusting it silently.  Now that n3 has just been given its own
+		 * system identifier above, a straightforward comparison is a valid
+		 * proof the connection reaches n3 and not the source or any other
+		 * server -- unlike before the reset, nothing else could share it.
+		 */
+		{
+			PGresult   *sysid_res = debug_exec(subscriber_conn, "SELECT system_identifier FROM pg_control_system()");
+			bool		mismatch;
+
+			if (PQresultStatus(sysid_res) != PGRES_TUPLES_OK || PQntuples(sysid_res) != 1)
+			{
+				PQclear(sysid_res);
+				die(_("could not verify --subscriber-dsn connects to this node: %s\n"),
+					PQerrorMessage(subscriber_conn));
+			}
+			mismatch = strcmp(PQgetvalue(sysid_res, 0, 0), expected_sysid) != 0;
+			PQclear(sysid_res);
+			if (mismatch)
+				die(_("--subscriber-dsn does not connect to the node at \"%s\": "
+					  "system identifier mismatch. This can happen if the DSN "
+					  "routes to the source node or another server; refusing "
+					  "to run catalog operations against it.\n"), data_dir);
+		}
+
+		/*
+		 * Persist n3's own system identifier so --cleanup can re-verify
+		 * node_dsn still reaches this same node later, rather than trusting a
+		 * possibly stale manifest to still point at the right server.
+		 */
+		ctx->bidir.node_sysid = expected_sysid;
+
+		/* Capture repset/table/sequence state before the catalog strip. */
+		source_nodeid = get_local_node_id(subscriber_conn);
+		print_msg(VERBOSITY_DEBUG,
+				  _("Capturing replication-set/table/sequence membership for local "
+					"node id %u before dropping the spock extension\n"), source_nodeid);
+		capture_catalog_state(subscriber_conn, source_nodeid, &ctx->capture);
+		print_msg(VERBOSITY_DEBUG,
+				  _("Captured %d replication set(s), %d table membership(s), "
+					"%d sequence(s)\n"),
+				  ctx->capture.num_repsets, ctx->capture.num_tables, ctx->capture.num_sequences);
+
+		/* Drop all origins, then guarded DROP EXTENSION. */
+		print_msg(VERBOSITY_DEBUG,
+				  _("Dropping replication origins and the spock extension (checking "
+					"pg_depend first for non-spock objects CASCADE would collaterally "
+					"drop)\n"));
+		remove_unwanted_data_bidir(subscriber_conn, &ctx->capture);
+
 		PQfinish(subscriber_conn);
 		subscriber_conn = NULL;
+	}
+	else
+	{
+		int			dbnum;
+
+		for (dbnum = 0; dbnum < ctx->n_databases; dbnum++)
+		{
+			char	   *db = ctx->database_list[dbnum];
+
+			ctx->sub_connstr = get_connstr(ctx->base_sub_connstr, db);
+
+			if (!ctx->sub_connstr || !strlen(ctx->sub_connstr))
+				die(_("Subscriber connection string is not valid.\n"));
+
+			subscriber_conn = connectdb(ctx->sub_connstr);
+			check_connected_to_local_postmaster(subscriber_conn);
+			remove_unwanted_data(subscriber_conn);
+			PQfinish(subscriber_conn);
+			subscriber_conn = NULL;
+		}
 	}
 
 	reset_catchup_recovery_settings(ctx->sub_connstr);
@@ -841,14 +1986,147 @@ strip_subscriber_catalog(SubscriberCreateContext *ctx)
 }
 
 /*
+ * Pass A of the bidirectional activation: everything that only makes n3 catch
+ * up with the cluster.  The catchup subscription, the disabled and then
+ * enabled peer subscriptions, the coverage barrier and the forwarding clear
+ * all run here; so do the waits that can stall on a slow or lagging peer.
+ * Besides the slots and sync events the barrier creates on the source and the
+ * peers, the existing cluster is untouched: no existing node subscribes to n3
+ * until bidir_publish_phase().
+ */
+static void
+bidir_catchup_phase(SubscriberCreateContext *ctx, const char *db)
+{
+	char	   *source_sub_name;
+	char	   *target_lsn;
+
+	source_sub_name = sub_name_for(ctx->subscriber_name, ctx->remote_info->node_name);
+
+	force_sub_disable_during_catchup(ctx, db);
+
+	print_msg(VERBOSITY_NORMAL, _("Creating catchup subscription to the source...\n"));
+	print_msg(VERBOSITY_DEBUG,
+			  _("Creating subscription \"%s\" to source \"%s\" using slot "
+				"\"%s\", forward_origins={all}, enabled=false\n"),
+			  source_sub_name, redacted_connstr(ctx->prov_connstr),
+			  ctx->bidir.source_slot_name);
+	create_catchup_subscription(subscriber_conn, source_sub_name, ctx->prov_connstr,
+								ctx->replication_sets, ctx->bidir.source_slot_name,
+								ctx->bidir.source_restore_lsn);
+	print_msg(VERBOSITY_DEBUG,
+			  _("Subscription \"%s\" created, origin advanced to %s, and "
+				"enabled\n"), source_sub_name, ctx->bidir.source_restore_lsn);
+
+	print_msg(VERBOSITY_NORMAL, _("Creating disabled peer subscriptions...\n"));
+	create_disabled_peer_subscriptions(subscriber_conn, ctx->bidir.peers,
+									   ctx->bidir.num_peers, ctx->replication_sets);
+
+	print_msg(VERBOSITY_NORMAL, _("Getting catchup target from the source...\n"));
+	target_lsn = get_catchup_target_lsn(ctx->prov_connstr);
+	print_msg(VERBOSITY_DEBUG, _("Catchup target LSN: %s\n"), target_lsn);
+
+	print_msg(VERBOSITY_NORMAL, _("Waiting for catchup to the source...\n"));
+	print_msg(VERBOSITY_DEBUG,
+			  _("Waiting for subscription \"%s\" (origin \"%s\") to reach "
+				"LSN %s\n"), source_sub_name, ctx->bidir.source_slot_name, target_lsn);
+	wait_for_catchup(subscriber_conn, source_sub_name, ctx->bidir.source_slot_name,
+					 target_lsn, ctx->bidir.stall_timeout, ctx->bidir.max_wait);
+	pg_free(target_lsn);
+
+	maybe_test_pause_before("coverage_barrier");
+
+	print_msg(VERBOSITY_NORMAL, _("Establishing peer coverage barrier...\n"));
+	establish_peer_coverage_barrier(&ctx->bidir, subscriber_conn, ctx->prov_connstr,
+									ctx->remote_info->node_name, source_sub_name,
+									ctx->bidir.source_slot_name, ctx->subscriber_name, db,
+									ctx->base_prov_connstr, ctx->replication_sets,
+									ctx->bidir.stall_timeout, ctx->bidir.max_wait);
+	maybe_test_fail_after("coverage_barrier");
+
+	print_msg(VERBOSITY_NORMAL, _("Clearing forwarding on the catchup subscription...\n"));
+	clear_forwarding(subscriber_conn, ctx->prov_connstr, source_sub_name,
+					 ctx->bidir.source_slot_name, ctx->bidir.stall_timeout, ctx->bidir.max_wait);
+	maybe_test_fail_after("clear_forwarding");
+
+	restore_exception_behaviour(subscriber_conn, &ctx->bidir, true);
+	write_manifest(&ctx->bidir, ctx->subscriber_name, db, ctx->base_prov_connstr);
+
+	maybe_test_pause_before("enable_peer_subs");
+
+	print_msg(VERBOSITY_NORMAL, _("Enabling direct peer subscriptions...\n"));
+	enable_peer_subs(subscriber_conn, ctx->bidir.peers, ctx->bidir.num_peers,
+					 ctx->bidir.stall_timeout, ctx->bidir.max_wait);
+	maybe_test_fail_after("enable_peer_subs");
+
+	pg_free(source_sub_name);
+}
+
+/*
+ * Pass B: make the join visible to the rest of the cluster.  The reverse
+ * subscriptions on the source and every peer are the first change that makes
+ * an existing node start replicating to n3, so they come only after pass A
+ * has succeeded.
+ */
+static void
+bidir_publish_phase(SubscriberCreateContext *ctx, const char *db)
+{
+	char	   *source_sub_name;
+
+	source_sub_name = sub_name_for(ctx->subscriber_name, ctx->remote_info->node_name);
+
+	print_msg(VERBOSITY_NORMAL, _("Creating reverse subscriptions...\n"));
+	create_reverse_subscriptions(&ctx->bidir, ctx->subscriber_name, ctx->sub_connstr,
+								 ctx->replication_sets, ctx->prov_connstr,
+								 ctx->remote_info->node_name, db, ctx->base_prov_connstr);
+	maybe_test_fail_after("reverse_subs");
+
+	print_msg(VERBOSITY_NORMAL, _("Waiting for reverse subscriptions to be ready...\n"));
+	wait_for_reverse_subs_ready(&ctx->bidir, subscriber_conn, ctx->prov_connstr,
+								ctx->remote_info->node_name, ctx->subscriber_name,
+								ctx->bidir.stall_timeout, ctx->bidir.max_wait);
+	maybe_test_fail_after("reverse_subs_ready");
+
+	print_msg(VERBOSITY_NORMAL, _("Verifying bidirectional replication...\n"));
+	verify_bidirectional_dataflow(&ctx->bidir, subscriber_conn, ctx->prov_connstr,
+								  ctx->remote_info->node_name, source_sub_name,
+								  ctx->subscriber_name, ctx->bidir.stall_timeout, ctx->bidir.max_wait);
+	maybe_test_fail_after("verify");
+
+	pg_free(source_sub_name);
+}
+
+/*
+ * Record the join as complete, then lift the read-only mode.  Only after every
+ * subscription is verified replicating both ways.
+ *
+ * The record comes first: while the node is still read-only a failed write is
+ * safe to treat as fatal (nothing has been written to the node, and --cleanup
+ * of an in_progress manifest is the right answer).  Written after the lift, a
+ * failure would leave a live, writable cluster member under a manifest that
+ * lets --cleanup remove it.
+ */
+static void
+bidir_finish_join(SubscriberCreateContext *ctx, const char *db)
+{
+	ctx->bidir.join_complete = true;
+	write_manifest(&ctx->bidir, ctx->subscriber_name, db, ctx->base_prov_connstr);
+
+	print_msg(VERBOSITY_NORMAL, _("Lifting read-only mode...\n"));
+	set_spock_readonly(subscriber_conn, "off");
+}
+
+/*
  * Phase 9: restart postgres with spock loaded, then bring the node
- * live: for each database, the extension, the origin and the subscription.
+ * live -- for --bidirectional, the full go-live pipeline (local node
+ * creation, readonly, replication-set restore, catchup subscription,
+ * coverage barrier, forwarding clear, direct/reverse subscriptions,
+ * dataflow verification, readonly lift); for the plain path, the
+ * ordinary extension/origin/subscription creation per database.
  */
 static void
 restart_with_spock_and_activate(SubscriberCreateContext *ctx)
 {
 	int			pg_ctl_ret;
-	int			dbnum;
 
 	/*
 	 * Start the node again, now with spock active so that we can start the
@@ -861,39 +2139,116 @@ restart_with_spock_and_activate(SubscriberCreateContext *ctx)
 	pg_ctl_ret = run_pg_ctl("start");
 	if (pg_ctl_ret != 0)
 		die(_("Postgres restart with spock enabled failed with %d."), pg_ctl_ret);
-	wait_postmaster_connection(ctx->base_sub_connstr);
+	wait_postmaster_connection(ctx->bidir.enabled ? ctx->sub_connstr : ctx->base_sub_connstr);
 
-	for (dbnum = 0; dbnum < ctx->n_databases; dbnum++)
+	if (ctx->bidir.enabled)
 	{
-		char	   *db = ctx->database_list[dbnum];
-
-		ctx->sub_connstr = get_connstr(ctx->base_sub_connstr, db);
-		ctx->prov_connstr = get_connstr(ctx->base_prov_connstr, db);
+		char	   *db = ctx->database_list[0];
 
 		subscriber_conn = connectdb(ctx->sub_connstr);
 
-		/* Create the extension. */
 		print_msg(VERBOSITY_VERBOSE,
 				  _("Creating spock extension for database %s...\n"), db);
 		install_extension(subscriber_conn, "spock");
 
 		/*
-		 * Add the node to the cluster.  The subscription's replication origin
-		 * is positioned at the point we already caught up to using physical
-		 * replication.
+		 * Create the local node, then immediately go read-only -- no window
+		 * where n3 is reachable/writable before that lands.  No origin
+		 * creation here; the catchup subscription creates it later.
+		 *
+		 * dsn is --subscriber-dsn (sub_connstr) -- the externally-reachable
+		 * address other nodes use to connect back, not a separate --node-dsn
+		 * option.
 		 */
-		print_msg(VERBOSITY_NORMAL, _("Creating subscriber %s for database %s...\n"),
-				  ctx->subscriber_name, db);
-		print_msg(VERBOSITY_VERBOSE, _("Replication sets: %s\n"), ctx->replication_sets);
+		print_msg(VERBOSITY_NORMAL, _("Creating local Spock node \"%s\"...\n"),
+				  ctx->subscriber_name);
+		print_msg(VERBOSITY_DEBUG, _("Registering node \"%s\" with dsn \"%s\"\n"),
+				  ctx->subscriber_name, redacted_connstr(ctx->sub_connstr));
+		{
+			PQExpBuffer nodequery = createPQExpBuffer();
+			PGresult   *res;
 
-		spock_subscribe(subscriber_conn, ctx->subscriber_name, ctx->sub_connstr,
-						ctx->prov_connstr, ctx->replication_sets, ctx->apply_delay,
-						ctx->force_text_transfer, ctx->slot_names[dbnum],
-						ctx->remote_lsn);
-		release_pending_slot(ctx->slot_names[dbnum]);
+			printfPQExpBuffer(nodequery,
+							  "SELECT spock.node_create(node_name := %s, dsn := %s)",
+							  PQescapeLiteral(subscriber_conn, ctx->subscriber_name,
+											  strlen(ctx->subscriber_name)),
+							  PQescapeLiteral(subscriber_conn, ctx->sub_connstr,
+											  strlen(ctx->sub_connstr)));
+			res = debug_exec_sensitive(subscriber_conn, nodequery->data, "spock.node_create");
+			if (PQresultStatus(res) != PGRES_TUPLES_OK)
+			{
+				PQclear(res);
+				die(_("could not create local node: %s\n"),
+					PQerrorMessage(subscriber_conn));
+			}
+			PQclear(res);
+			destroyPQExpBuffer(nodequery);
+		}
+
+		print_msg(VERBOSITY_NORMAL, _("Setting spock.readonly = 'local'...\n"));
+		set_spock_readonly(subscriber_conn, "local");
+
+		/* Restore what was captured before the catalog strip. */
+		print_msg(VERBOSITY_NORMAL, _("Restoring replication set state...\n"));
+		print_msg(VERBOSITY_DEBUG,
+				  _("Restoring %d replication set(s), %d table membership(s), "
+					"%d sequence(s) onto node \"%s\"\n"),
+				  ctx->capture.num_repsets, ctx->capture.num_tables, ctx->capture.num_sequences,
+				  ctx->subscriber_name);
+		restore_replication_sets(subscriber_conn, &ctx->capture);
+
+		ctx->bidir.source_restore_lsn = pg_strdup(ctx->remote_lsn);
+		ctx->bidir.node_dsn = ctx->sub_connstr;
+		write_manifest(&ctx->bidir, ctx->subscriber_name, db, ctx->base_prov_connstr);
+
+		bidir_catchup_phase(ctx, db);
+		bidir_publish_phase(ctx, db);
+		bidir_finish_join(ctx, db);
 
 		PQfinish(subscriber_conn);
 		subscriber_conn = NULL;
+
+		print_msg(VERBOSITY_NORMAL,
+				  _("Bidirectional join complete: node \"%s\" is a live, verified "
+					"bidirectional member of the cluster.\n"),
+				  ctx->subscriber_name);
+	}
+	else
+	{
+		int			dbnum;
+
+		for (dbnum = 0; dbnum < ctx->n_databases; dbnum++)
+		{
+			char	   *db = ctx->database_list[dbnum];
+
+			ctx->sub_connstr = get_connstr(ctx->base_sub_connstr, db);
+			ctx->prov_connstr = get_connstr(ctx->base_prov_connstr, db);
+
+			subscriber_conn = connectdb(ctx->sub_connstr);
+
+			/* Create the extension. */
+			print_msg(VERBOSITY_VERBOSE,
+					  _("Creating spock extension for database %s...\n"), db);
+			install_extension(subscriber_conn, "spock");
+
+			/*
+			 * Add the node to the cluster.  The subscription's replication
+			 * origin is positioned at the point we already caught up to using
+			 * physical replication.
+			 */
+			print_msg(VERBOSITY_NORMAL, _("Creating subscriber %s for database %s...\n"),
+					  ctx->subscriber_name, db);
+			print_msg(VERBOSITY_VERBOSE, _("Replication sets: %s\n"), ctx->replication_sets);
+
+			spock_subscribe(subscriber_conn, ctx->subscriber_name, ctx->sub_connstr,
+							ctx->prov_connstr, ctx->replication_sets, ctx->apply_delay,
+							ctx->force_text_transfer, ctx->slot_names[dbnum],
+							ctx->remote_lsn);
+			release_pending_slot(ctx->slot_names[dbnum]);
+
+			PQfinish(subscriber_conn);
+			subscriber_conn = NULL;
+		}
 	}
 }
 
@@ -925,8 +2280,9 @@ main(int argc, char **argv)
 
 	resolve_database_targets(&ctx);
 	validate_connection_strings(&ctx);
+	bidir_preflight(&ctx);
 	create_replication_slots(&ctx);
-	take_base_backup(&ctx);
+	run_basebackup_and_write_manifest(&ctx);
 	catchup_to_restore_point(&ctx);
 	strip_subscriber_catalog(&ctx);
 	restart_with_spock_and_activate(&ctx);
@@ -955,17 +2311,23 @@ main(int argc, char **argv)
 static void
 usage(void)
 {
-	printf(_("%s create new spock subscriber from basebackup of provider.\n\n"), progname);
+	printf(_("%s creates a new Spock subscriber from a base backup or a physical\n"
+			 "standby of the provider.\n\n"), progname);
 	printf(_("Usage:\n"));
 	printf(_("  %s [OPTION]...\n"), progname);
 	printf(_("\nGeneral options:\n"));
 	printf(_("  -D, --pgdata=DIRECTORY      data directory to be used for new node,\n"));
-	printf(_("                              can be either empty/non-existing directory,\n"));
-	printf(_("                              or directory populated using\n"));
+	printf(_("                              can be an empty/non-existing directory\n"));
+	printf(_("                              (pg_basebackup is run to fill it), a\n"));
+	printf(_("                              cleanly stopped standby of the provider,\n"));
+	printf(_("                              or a directory populated using\n"));
 	printf(_("                              pg_basebackup -X stream command\n"));
 	printf(_("  --databases                 optional list of databases to replicate\n"));
 	printf(_("  -n, --subscriber-name=NAME  name of the newly created subscriber\n"));
-	printf(_("  --subscriber-dsn=CONNSTR    connection string to the newly created subscriber\n"));
+	printf(_("  --subscriber-dsn=CONNSTR    connection string to the newly created subscriber;\n"));
+	printf(_("                              with --bidirectional, also the externally-\n"));
+	printf(_("                              reachable address peers use to connect back\n"));
+	printf(_("                              to this node once joined (required)\n"));
 	printf(_("  --provider-dsn=CONNSTR      connection string to the provider\n"));
 	printf(_("  --replication-sets=SETS     comma separated list of replication set names\n"));
 	printf(_("  --apply-delay=DELAY         apply delay in seconds (by default 0)\n"));
@@ -984,6 +2346,19 @@ usage(void)
 	printf(_("  --postgresql-conf       path to the new postgresql.conf\n"));
 	printf(_("  --postgresql-auto-conf  settings to override in postgresql.auto.conf\n"));
 	printf(_("  --recovery-conf         path to the template recovery configuration\n"));
+	printf(_("\nBidirectional join (joins an existing multi-master cluster):\n"));
+	printf(_("  --bidirectional         enable bidirectional join plumbing\n"));
+	printf(_("  --stall-timeout=SECS    once PostgreSQL accepts connections, seconds of no\n"));
+	printf(_("                          replay progress before giving up (default 1800); does\n"));
+	printf(_("                          not bound PostgreSQL's own startup\n"));
+	printf(_("  --max-wait=SECS         hard ceiling on post-connection catchup wait, seconds\n"));
+	printf(_("                          (default: unbounded); does not bound PostgreSQL's own\n"));
+	printf(_("                          startup\n"));
+	printf(_("  --skip-disk-space-check do not compare the free space in --pgdata's filesystem\n"));
+	printf(_("                          with the size of the source before the base backup\n"));
+	printf(_("\nDuring the join, this node must be network-quarantined (private address /\n"));
+	printf(_("restrictive pg_hba.conf) by the operator -- via --hba-conf/--postgresql-conf --\n"));
+	printf(_("until the join completes; the tool does not manage this for you.\n"));
 }
 
 /*
@@ -1460,7 +2835,7 @@ read_postgres_guc(const char *data_dir, const char *name)
  * timestamps.
  */
 static void
-check_subscriber_config(const char *data_dir)
+check_subscriber_config(const char *data_dir, bool bidirectional)
 {
 	char	   *value;
 	char	   *tok;
@@ -1496,6 +2871,16 @@ check_subscriber_config(const char *data_dir)
 		die(_("shared_preload_libraries in the configuration of \"%s\" does not include \"spock\"\n"),
 			data_dir);
 	pg_free(value);
+
+	if (bidirectional)
+	{
+		value = read_postgres_guc(data_dir, "track_commit_timestamp");
+		if (strcmp(value, "on") != 0)
+			die(_("track_commit_timestamp is \"%s\" in the configuration of \"%s\"; "
+				  "it must be \"on\" for bidirectional join\n"),
+				value, data_dir);
+		pg_free(value);
+	}
 }
 
 /*
@@ -1517,6 +2902,14 @@ initialize_data_dir(char *data_dir, char *connstr,
 		print_msg(VERBOSITY_NORMAL,
 				  _("Creating base backup of the remote node...\n"));
 		run_basebackup(connstr, data_dir, extra_basebackup_args);
+
+		/*
+		 * If the provider was itself joined with this tool, the backup
+		 * carries the provider's own manifest.  --cleanup trusts a manifest
+		 * in the data directory, so a run that died before writing its own
+		 * would otherwise tear down the provider's subscriptions and slots.
+		 */
+		discard_inherited_manifest(data_dir);
 	}
 
 	if (postgresql_conf)
@@ -1595,6 +2988,86 @@ check_data_dir(char *data_dir, RemoteInfo *remoteinfo)
 }
 
 /*
+ * A physical standby of the source is a valid --pgdata: it is replayed to the
+ * restore point and promoted like a fresh base backup.  Say so, and look at
+ * the physical replication slot the standby is configured to stream through.
+ * A slot the source cannot use for that is an error, found before anything
+ * is created: the replay to the restore point connects to the source with
+ * that slot name, so the configured slot must be a physical slot that exists
+ * on the source, still has its WAL and is not in use.  A usable slot is only
+ * warned about.  The new node never uses it once promoted, and nothing here
+ * drops it: it stays on the source, inactive, and can keep retaining WAL
+ * until its owner drops it, which is for the operator to decide.
+ *
+ * The slot name is read from the files the new node will start with, see
+ * data_dir_setting().  A setting an include directive pulls in is not seen.
+ * An empty value clears a slot name set earlier.
+ */
+static void
+check_reused_standby(SubscriberCreateContext *ctx, const char *dir,
+					 PGconn *provider_conn)
+{
+	char		path[MAXPGPATH];
+	char	   *slot;
+	PQExpBuffer query;
+	PGresult   *res;
+
+	snprintf(path, MAXPGPATH, "%s/standby.signal", dir);
+	if (access(path, F_OK) == 0)
+		print_msg(VERBOSITY_NORMAL,
+				  _("Data directory \"%s\" is a physical standby; it will be "
+					"replayed up to the restore point on the source and then "
+					"promoted.\n"), dir);
+
+	slot = data_dir_setting(ctx, dir, "primary_slot_name");
+	if (slot == NULL || slot[0] == '\0')
+	{
+		pg_free(slot);
+		return;
+	}
+
+	query = createPQExpBuffer();
+	printfPQExpBuffer(query,
+					  "SELECT slot_type, coalesce(wal_status, ''), active"
+					  " FROM pg_catalog.pg_replication_slots"
+					  " WHERE slot_name = %s",
+					  PQescapeLiteral(provider_conn, slot, strlen(slot)));
+	res = debug_exec(provider_conn, query->data);
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+		die(_("could not check replication slot \"%s\" on the source: %s\n"),
+			slot, PQerrorMessage(provider_conn));
+
+	if (PQntuples(res) == 0)
+		die(_("physical replication slot \"%s\", specified by "
+			  "primary_slot_name, does not exist on the source; verify "
+			  "--provider-dsn and the slot configuration before retrying\n"),
+			slot);
+	if (strcmp(PQgetvalue(res, 0, 0), "physical") != 0)
+		die(_("replication slot \"%s\", specified by primary_slot_name, is "
+			  "not a physical slot on the source\n"), slot);
+	if (strcmp(PQgetvalue(res, 0, 1), "lost") == 0)
+		die(_("physical replication slot \"%s\", specified by "
+			  "primary_slot_name, has lost the WAL it needs on the source\n"),
+			slot);
+	if (PQgetvalue(res, 0, 2)[0] == 't')
+		die(_("physical replication slot \"%s\", specified by "
+			  "primary_slot_name, is in use by another connection on the "
+			  "source\n"), slot);
+
+	print_msg(VERBOSITY_NORMAL,
+			  _("WARNING: the data directory is configured to stream through "
+				"physical replication slot \"%s\", which exists on the "
+				"source.  The new node does not use it and this tool does "
+				"not drop it: it can keep retaining WAL on the source until "
+				"you run pg_drop_replication_slot('%s') there, once the join "
+				"has finished and the standby is no longer needed.\n"),
+			  slot, slot);
+	PQclear(res);
+	destroyPQExpBuffer(query);
+	pg_free(slot);
+}
+
+/*
  * Called whenever check_data_dir() approves reusing an existing
  * data_dir.  The sysid check alone doesn't catch every unsafe reuse: if
  * an earlier attempt already reached promotion (recovery_target_action =
@@ -1608,7 +3081,8 @@ check_data_dir(char *data_dir, RemoteInfo *remoteinfo)
  * wait forever for WAL that will never arrive.  Refuse reuse instead.
  */
 static void
-check_reused_data_dir_is_safe(const char *data_dir, RemoteInfo *remoteinfo)
+check_reused_data_dir_is_safe(const char *data_dir, RemoteInfo *remoteinfo,
+							  bool bidirectional)
 {
 	char	   *local_sysid = read_sysid(data_dir);
 	bool		mismatch = strcmp(remoteinfo->sysid, local_sysid) != 0;
@@ -1655,7 +3129,7 @@ check_reused_data_dir_is_safe(const char *data_dir, RemoteInfo *remoteinfo)
 			  "recovery from this source again; %s and retry with a fresh "
 			  "base backup\n"),
 			data_dir, cf->checkPointCopy.ThisTimeLineID, remoteinfo->timeline_id,
-			_("remove the data directory"));
+			bidirectional ? _("run --cleanup, then remove the data directory") : _("remove the data directory"));
 	pg_free(cf);
 }
 
@@ -1884,6 +3358,72 @@ initialize_replication_slot(PGconn *conn, char *dbname,
 }
 
 /*
+ * Create the remote logical replication slot for peer P using its
+ * pre-generated slot name.  Unlike initialize_replication_slot(), a
+ * pre-existing slot of this name is refused outright rather than
+ * silently reused or dropped-and-recreated -- at this point in the join
+ * it can only be a leftover from a botched earlier attempt, and its
+ * confirmed_flush_lsn cannot be trusted as the WAL-retention floor the
+ * direct subscription will rely on.  Returns the slot's creation LSN as
+ * text (caller must free).
+ */
+static char *
+create_peer_slot(PGconn *peer_conn, const char *peer_slot_name, int max_wait)
+{
+	return create_logical_slot(peer_conn, peer_slot_name, false,
+							   "this is unexpected at this stage of the "
+							   "join -- run --cleanup and retry", max_wait);
+}
+
+/*
+ * Resolve the origin/slot name for conn's own subscription FROM
+ * upstream_node_name -- e.g. on the source, the name of its
+ * subscription to peer P, used to poll the source's own replication
+ * progress for P (the barrier's Hop 1); or, generalized, a peer's
+ * subscription to n3 after the reverse subscriptions are created
+ * (post-cutover dataflow verification).  Spock names a subscription's
+ * replication origin identically to its slot name, so this one value
+ * serves both the origin lookup and the WHERE external_id = ... poll;
+ * it is NOT the subscription name, which sub_show_status() needs
+ * separately, so it is returned too via the nullable sub_name_out
+ * (caller frees both).  Caller must free the return value.
+ */
+static char *
+get_origin_name_for_node(PGconn *conn, const char *upstream_node_name,
+						 const char *conn_label, char **sub_name_out)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PGresult   *res;
+	char	   *slot_name;
+
+	printfPQExpBuffer(query,
+					  "SELECT s.sub_slot_name, s.sub_name FROM spock.subscription s"
+					  " JOIN spock.node n ON s.sub_origin = n.node_id"
+					  " WHERE n.node_name = %s",
+					  PQescapeLiteral(conn, upstream_node_name, strlen(upstream_node_name)));
+	res = debug_exec(conn, query->data);
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+	{
+		PQclear(res);
+		die(_("could not resolve %s's subscription to \"%s\": %s\n"),
+			conn_label, upstream_node_name, PQerrorMessage(conn));
+	}
+	if (PQntuples(res) != 1)
+	{
+		PQclear(res);
+		die(_("expected exactly one subscription from \"%s\" on %s, found %d\n"),
+			upstream_node_name, conn_label, PQntuples(res));
+	}
+	slot_name = pg_strdup(PQgetvalue(res, 0, 0));
+	if (sub_name_out != NULL)
+		*sub_name_out = pg_strdup(PQgetvalue(res, 0, 1));
+	PQclear(res);
+
+	destroyPQExpBuffer(query);
+	return slot_name;
+}
+
+/*
  * Read replication info about remote connection
  *
  * TODO: unify with spock_remote_node_info in spock_rpc
@@ -2077,6 +3617,192 @@ remove_unwanted_data(PGconn *conn)
 }
 
 /*
+ * Return the connected node's own local node id, from spock.local_node --
+ * a plain catalog table, so it works even with spock's shared memory not
+ * loaded (e.g. before DROP EXTENSION, while spock is disabled).
+ */
+static Oid
+get_local_node_id(PGconn *conn)
+{
+	PGresult   *res;
+	Oid			nodeid;
+
+	res = debug_exec(conn, "SELECT node_id FROM spock.local_node");
+	if (PQresultStatus(res) != PGRES_TUPLES_OK || PQntuples(res) != 1)
+	{
+		PQclear(res);
+		die(_("could not determine source local node id: %s\n"),
+			PQerrorMessage(conn));
+	}
+	nodeid = (Oid) strtoul(PQgetvalue(res, 0, 0), NULL, 10);
+	PQclear(res);
+	return nodeid;
+}
+
+/* Capture replication set definitions owned by the source node. */
+static void
+capture_repsets(PGconn *conn, Oid source_nodeid, CatalogCapture *capture)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PGresult   *res;
+	int			i;
+
+	printfPQExpBuffer(query,
+					  "SELECT set_name, replicate_insert, replicate_update,"
+					  " replicate_delete, replicate_truncate"
+					  " FROM spock.replication_set"
+					  " WHERE set_nodeid = %u",
+					  source_nodeid);
+	res = debug_exec(conn, query->data);
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+	{
+		PQclear(res);
+		die(_("could not capture replication set definitions: %s\n"),
+			PQerrorMessage(conn));
+	}
+
+	capture->num_repsets = PQntuples(res);
+	capture->repsets = pg_malloc0(capture->num_repsets * sizeof(RepsetCapture));
+	for (i = 0; i < capture->num_repsets; i++)
+	{
+		capture->repsets[i].set_name = pg_strdup(PQgetvalue(res, i, 0));
+		capture->repsets[i].replicate_insert = (PQgetvalue(res, i, 1)[0] == 't');
+		capture->repsets[i].replicate_update = (PQgetvalue(res, i, 2)[0] == 't');
+		capture->repsets[i].replicate_delete = (PQgetvalue(res, i, 3)[0] == 't');
+		capture->repsets[i].replicate_truncate = (PQgetvalue(res, i, 4)[0] == 't');
+	}
+	PQclear(res);
+
+	destroyPQExpBuffer(query);
+}
+
+/* Capture table memberships across all of the source's replication sets. */
+static void
+capture_repset_tables(PGconn *conn, Oid source_nodeid, CatalogCapture *capture)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PGresult   *res;
+	int			i;
+
+	printfPQExpBuffer(query,
+					  "SELECT rs.set_name, rts.set_reloid::regclass AS qualified_table,"
+					  " rts.set_att_list AS columns,"
+					  " pg_get_expr(rts.set_row_filter, rts.set_reloid) AS row_filter"
+					  " FROM spock.replication_set_table rts"
+					  " JOIN spock.replication_set rs ON rts.set_id = rs.set_id"
+					  " WHERE rs.set_nodeid = %u",
+					  source_nodeid);
+	res = debug_exec(conn, query->data);
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+	{
+		PQclear(res);
+		die(_("could not capture replication set table memberships: %s\n"),
+			PQerrorMessage(conn));
+	}
+
+	capture->num_tables = PQntuples(res);
+	capture->tables = pg_malloc0(capture->num_tables * sizeof(RepsetTableCapture));
+	for (i = 0; i < capture->num_tables; i++)
+	{
+		capture->tables[i].set_name = pg_strdup(PQgetvalue(res, i, 0));
+		capture->tables[i].qualified_table = pg_strdup(PQgetvalue(res, i, 1));
+		capture->tables[i].columns = PQgetisnull(res, i, 2) ? NULL :
+			pg_strdup(PQgetvalue(res, i, 2));
+		capture->tables[i].row_filter = PQgetisnull(res, i, 3) ? NULL :
+			pg_strdup(PQgetvalue(res, i, 3));
+	}
+	PQclear(res);
+
+	destroyPQExpBuffer(query);
+}
+
+/*
+ * Capture sequences and the sets they belong to (a sequence can be in more
+ * than one set, so this is captured per-membership like table rows, not
+ * deduplicated by sequence), plus each sequence's current value.
+ */
+static void
+capture_repset_sequences(PGconn *conn, Oid source_nodeid, CatalogCapture *capture)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PGresult   *res;
+	int			i;
+
+	printfPQExpBuffer(query,
+					  "SELECT rs.set_name, rss.set_seqoid::regclass"
+					  " FROM spock.replication_set_seq rss"
+					  " JOIN spock.replication_set rs ON rss.set_id = rs.set_id"
+					  " WHERE rs.set_nodeid = %u",
+					  source_nodeid);
+	res = debug_exec(conn, query->data);
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+	{
+		PQclear(res);
+		die(_("could not capture replicated sequence list: %s\n"),
+			PQerrorMessage(conn));
+	}
+
+	capture->num_sequences = PQntuples(res);
+	capture->sequences = pg_malloc0(capture->num_sequences * sizeof(SequenceCapture));
+	for (i = 0; i < capture->num_sequences; i++)
+	{
+		PQExpBuffer seq_query = createPQExpBuffer();
+		PGresult   *seq_res;
+
+		capture->sequences[i].set_name = pg_strdup(PQgetvalue(res, i, 0));
+		capture->sequences[i].qualified_seq = pg_strdup(PQgetvalue(res, i, 1));
+
+		/*
+		 * Read last_value/is_called directly off the sequence relation
+		 * (standard technique) rather than pg_sequence_last_value(), which
+		 * conflates "never called" with is_called=false and loses the
+		 * distinction setval()'s third argument needs to restore exactly.
+		 */
+		printfPQExpBuffer(seq_query, "SELECT last_value, is_called FROM %s",
+						  capture->sequences[i].qualified_seq);
+		seq_res = debug_exec(conn, seq_query->data);
+		if (PQresultStatus(seq_res) != PGRES_TUPLES_OK)
+		{
+			PQclear(seq_res);
+			destroyPQExpBuffer(seq_query);
+			die(_("could not read sequence state for \"%s\": %s\n"),
+				capture->sequences[i].qualified_seq, PQerrorMessage(conn));
+		}
+
+		capture->sequences[i].last_value = strtoll(PQgetvalue(seq_res, 0, 0), NULL, 10);
+		capture->sequences[i].is_called = (PQgetvalue(seq_res, 0, 1)[0] == 't');
+
+		PQclear(seq_res);
+		destroyPQExpBuffer(seq_query);
+	}
+	PQclear(res);
+
+	destroyPQExpBuffer(query);
+}
+
+/*
+ * Capture replication-set definitions, table memberships, and sequence
+ * state from the local catalog before DROP EXTENSION removes it -- this
+ * reflects what was replicated at backup time, unlike querying the live
+ * source afterward.  Utility-side memory only; never written to the
+ * manifest.
+ */
+static void
+capture_catalog_state(PGconn *conn, Oid source_nodeid, CatalogCapture *capture)
+{
+	memset(capture, 0, sizeof(*capture));
+
+	capture_repsets(conn, source_nodeid, capture);
+	capture_repset_tables(conn, source_nodeid, capture);
+	capture_repset_sequences(conn, source_nodeid, capture);
+
+	print_msg(VERBOSITY_VERBOSE,
+			  _("Captured %d replication set(s), %d table membership(s), "
+				"%d sequence(s) before catalog strip.\n"),
+			  capture->num_repsets, capture->num_tables, capture->num_sequences);
+}
+
+/*
  * Die if any object outside the spock extension depends on a spock member:
  * DROP EXTENSION ... CASCADE would silently drop it too.  Run before
  * anything is changed.
@@ -2139,6 +3865,1838 @@ check_no_spock_dependents(PGconn *conn)
 			list->data);
 	}
 	PQclear(res);
+}
+
+/*
+ * Bidirectional-mode catalog strip: drop ALL replication origins (not
+ * just ones with a status row, unlike remove_unwanted_data()), then
+ * guard DROP EXTENSION ... CASCADE with a one-hop pg_depend inventory --
+ * any non-spock object depending on a spock member would otherwise be
+ * silently collaterally dropped.
+ */
+static void
+remove_unwanted_data_bidir(PGconn *conn, CatalogCapture *capture)
+{
+	PGresult   *res;
+
+	(void) capture;				/* must already be populated before this runs */
+
+	rollback_prepared_xacts(conn);
+
+	/*
+	 * Drop all replication origins copied by the basebackup.
+	 * pg_replication_origin is a cluster-wide (not per-database) catalog, so
+	 * this is scoped to spock's own "spk_..." naming convention
+	 * (gen_slot_name(), shared with slot names) rather than dropping every
+	 * row -- an unrelated database on the same instance with its own
+	 * (non-spock) logical replication would otherwise lose its origins too.
+	 */
+	res = debug_exec(conn,
+					 "SELECT pg_replication_origin_drop(roname)"
+					 " FROM pg_replication_origin"
+					 " WHERE roname LIKE 'spk\\_%' ESCAPE '\\'");
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+	{
+		PQclear(res);
+		die(_("could not remove existing replication origins: %s\n"),
+			PQerrorMessage(conn));
+	}
+	PQclear(res);
+
+	check_no_spock_dependents(conn);
+
+	res = debug_exec(conn, "DROP EXTENSION spock CASCADE;");
+	if (PQresultStatus(res) != PGRES_COMMAND_OK)
+	{
+		die(_("Could not clean the spock extension, status %s: %s\n"),
+			PQresStatus(PQresultStatus(res)), PQresultErrorMessage(res));
+	}
+	PQclear(res);
+}
+
+/*
+ * Set spock.readonly to value ("local" or "off") and reload the
+ * configuration so it takes effect immediately.  Used both immediately
+ * after node_create(), to lock n3 down to non-superuser clients (value =
+ * "local" -- there must be no window where n3 is reachable/writable
+ * before this lands), and, at the very end of the join, to lift it
+ * (value = "off", called only after every subscription -- catchup,
+ * direct peer, and reverse -- is verified replicating and bidirectional
+ * dataflow has actually been proven; lifting any earlier risks an
+ * end-user write landing on n3 before it is a fully verified cluster
+ * member).
+ */
+static void
+set_spock_readonly(PGconn *conn, const char *value)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PGresult   *res;
+
+	printfPQExpBuffer(query, "ALTER SYSTEM SET spock.readonly = '%s'", value);
+	res = debug_exec(conn, query->data);
+	if (PQresultStatus(res) != PGRES_COMMAND_OK)
+	{
+		die(_("could not set spock.readonly to '%s': status %s: %s\n"),
+			value, PQresStatus(PQresultStatus(res)), PQresultErrorMessage(res));
+	}
+	PQclear(res);
+	destroyPQExpBuffer(query);
+
+	res = debug_exec(conn, "SELECT pg_reload_conf()");
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+	{
+		die(_("could not reload configuration after setting spock.readonly: %s\n"),
+			PQerrorMessage(conn));
+	}
+	PQclear(res);
+}
+
+static bool
+exception_behaviour_failed(bool fatal, const char *what, PGconn *conn)
+{
+	if (fatal)
+		die(_("could not %s: %s\n"), what, PQerrorMessage(conn));
+	print_msg(VERBOSITY_NORMAL, _("warning: could not %s: %s\n"),
+			  what, PQerrorMessage(conn));
+	return false;
+}
+
+static bool
+valid_exception_behaviour(const char *value)
+{
+	return strcmp(value, "discard") == 0 ||
+		strcmp(value, "transdiscard") == 0 ||
+		strcmp(value, "sub_disable") == 0;
+}
+
+/*
+ * Run an ALTER SYSTEM statement for spock.exception_behaviour on conn, reload
+ * and wait until the session sees expected: the apply workers started after
+ * this must run with it.  With fatal false a failure is a warning and false is
+ * returned (--cleanup must go on).
+ */
+static bool
+alter_exception_behaviour(PGconn *conn, const char *alter_sql,
+						  const char *expected, bool fatal)
+{
+	PGresult   *res;
+	int			i;
+
+	res = debug_exec(conn, alter_sql);
+	if (PQresultStatus(res) != PGRES_COMMAND_OK)
+	{
+		PQclear(res);
+		return exception_behaviour_failed(fatal,
+										  "change spock.exception_behaviour", conn);
+	}
+	PQclear(res);
+
+	res = debug_exec(conn, "SELECT pg_reload_conf()");
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+	{
+		PQclear(res);
+		return exception_behaviour_failed(fatal,
+										  "reload the configuration after changing "
+										  "spock.exception_behaviour", conn);
+	}
+	PQclear(res);
+
+	for (i = 0; i < 15; i++)
+	{
+		bool		seen;
+
+		res = debug_exec(conn, "SHOW spock.exception_behaviour");
+		if (PQresultStatus(res) != PGRES_TUPLES_OK)
+		{
+			PQclear(res);
+			return exception_behaviour_failed(fatal,
+											  "read spock.exception_behaviour", conn);
+		}
+		seen = strcmp(PQgetvalue(res, 0, 0), expected) == 0;
+		PQclear(res);
+		if (seen)
+			return true;
+		pg_usleep(1000000);		/* 1 sec */
+		die_if_time_to_stop();
+	}
+	if (fatal)
+		die(_("spock.exception_behaviour did not become \"%s\" within 15 "
+			  "seconds of the reload\n"), expected);
+	print_msg(VERBOSITY_NORMAL,
+			  _("warning: spock.exception_behaviour did not become \"%s\" "
+				"within 15 seconds of the reload\n"), expected);
+	return false;
+}
+
+/*
+ * Until the forwarding is cleared the new node applies exactly what the
+ * source committed, on a copy of the source: an apply failure there means it
+ * is not a faithful copy.  Under discard and transdiscard the failed
+ * transaction would be dropped and the origin would move on, and the waits,
+ * which only look for a disabled subscription, would report a verified
+ * member with rows missing.  So run with sub_disable until clear_forwarding()
+ * is done; restore_exception_behaviour() then puts the configured value back,
+ * and from the direct peer subscriptions on the node follows the cluster's
+ * own policy.
+ *
+ * The configured value is recorded in the manifest before it is changed, so a
+ * join that dies in between leaves --cleanup the means to put it back.  A
+ * value already recorded is kept: a value read from a node that still carries
+ * an earlier run's override must never be taken for the configured one.
+ */
+static void
+force_sub_disable_during_catchup(SubscriberCreateContext *ctx, const char *db)
+{
+	PGconn	   *conn = subscriber_conn;
+	BidirectionalState *state = &ctx->bidir;
+
+	if (state->exception_behaviour_orig == NULL)
+	{
+		PGresult   *res;
+		const char *file;
+		const char *value;
+
+		res = debug_exec(conn,
+						 "SELECT setting, sourcefile FROM pg_settings"
+						 " WHERE name = 'spock.exception_behaviour'");
+		if (PQresultStatus(res) != PGRES_TUPLES_OK || PQntuples(res) != 1)
+			die(_("could not read spock.exception_behaviour: %s\n"),
+				PQerrorMessage(conn));
+		value = PQgetvalue(res, 0, 0);
+		if (!valid_exception_behaviour(value))
+			die(_("unexpected value \"%s\" of spock.exception_behaviour\n"),
+				value);
+		if (strcmp(value, "sub_disable") == 0)
+		{
+			PQclear(res);
+			return;
+		}
+		file = PQgetisnull(res, 0, 1) ? NULL : PQgetvalue(res, 0, 1);
+		state->exception_behaviour_orig = pg_strdup(value);
+		state->exception_behaviour_orig_in_auto_conf = file != NULL &&
+			strlen(file) >= strlen("postgresql.auto.conf") &&
+			strcmp(file + strlen(file) - strlen("postgresql.auto.conf"),
+				   "postgresql.auto.conf") == 0;
+		PQclear(res);
+	}
+
+	write_manifest(state, ctx->subscriber_name, db, ctx->base_prov_connstr);
+
+	print_msg(VERBOSITY_NORMAL,
+			  _("Setting spock.exception_behaviour = 'sub_disable' until "
+				"forwarding is cleared (configured: '%s')...\n"),
+			  state->exception_behaviour_orig);
+	alter_exception_behaviour(conn,
+							  "ALTER SYSTEM SET spock.exception_behaviour = 'sub_disable'",
+							  "sub_disable", true);
+}
+
+/*
+ * Put back the spock.exception_behaviour recorded in state, if any, on conn.
+ * Returns true when there was nothing to do or it is done; the recorded value
+ * is then cleared.  With fatal false (--cleanup) a failure is a warning.
+ */
+static bool
+restore_exception_behaviour(PGconn *conn, BidirectionalState *state, bool fatal)
+{
+	PQExpBuffer query;
+	bool		ok;
+
+	if (state->exception_behaviour_orig == NULL)
+		return true;
+
+	if (!valid_exception_behaviour(state->exception_behaviour_orig))
+	{
+		if (fatal)
+			die(_("the recorded spock.exception_behaviour \"%s\" is not a "
+				  "valid value\n"), state->exception_behaviour_orig);
+		print_msg(VERBOSITY_NORMAL,
+				  _("warning: the recorded spock.exception_behaviour \"%s\" "
+					"is not a valid value; not restoring it\n"),
+				  state->exception_behaviour_orig);
+		return false;
+	}
+
+	print_msg(VERBOSITY_NORMAL,
+			  _("Restoring spock.exception_behaviour = '%s'...\n"),
+			  state->exception_behaviour_orig);
+	query = createPQExpBuffer();
+	if (state->exception_behaviour_orig_in_auto_conf)
+		printfPQExpBuffer(query,
+						  "ALTER SYSTEM SET spock.exception_behaviour = '%s'",
+						  state->exception_behaviour_orig);
+	else
+		printfPQExpBuffer(query, "ALTER SYSTEM RESET spock.exception_behaviour");
+	ok = alter_exception_behaviour(conn, query->data,
+								   state->exception_behaviour_orig, fatal);
+	destroyPQExpBuffer(query);
+	if (ok)
+	{
+		pg_free(state->exception_behaviour_orig);
+		state->exception_behaviour_orig = NULL;
+		state->exception_behaviour_orig_in_auto_conf = false;
+	}
+	return ok;
+}
+
+/*
+ * Restore the replication-set definitions, table memberships, and
+ * sequence state captured before the catalog strip, now that
+ * node_create() has given this node an identity again.  Without this,
+ * n3 would accept incoming changes but send nothing back once peers
+ * create reverse subscriptions later.
+ */
+static void
+restore_repsets(PGconn *conn, CatalogCapture *capture)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PGresult   *res;
+	int			i;
+
+	for (i = 0; i < capture->num_repsets; i++)
+	{
+		RepsetCapture *s = &capture->repsets[i];
+		bool		builtin = (strcmp(s->set_name, "default") == 0 ||
+							   strcmp(s->set_name, "default_insert_only") == 0 ||
+							   strcmp(s->set_name, "ddl_sql") == 0);
+
+		printfPQExpBuffer(query,
+						  "SELECT spock.%s("
+						  "set_name := %s, "
+						  "replicate_insert := %s, "
+						  "replicate_update := %s, "
+						  "replicate_delete := %s, "
+						  "replicate_truncate := %s)",
+						  builtin ? "repset_alter" : "repset_create",
+						  PQescapeLiteral(conn, s->set_name, strlen(s->set_name)),
+						  s->replicate_insert ? "true" : "false",
+						  s->replicate_update ? "true" : "false",
+						  s->replicate_delete ? "true" : "false",
+						  s->replicate_truncate ? "true" : "false");
+		res = debug_exec(conn, query->data);
+		if (PQresultStatus(res) != PGRES_TUPLES_OK)
+		{
+			PQclear(res);
+			die(_("could not %s replication set \"%s\": %s\n"),
+				builtin ? "alter" : "recreate", s->set_name, PQerrorMessage(conn));
+		}
+		PQclear(res);
+	}
+
+	destroyPQExpBuffer(query);
+}
+
+/*
+ * Restore table memberships for all sets.  Named arguments are required:
+ * repset_add_table's 3rd positional argument is synchronize_data, not the
+ * column list, so a positional call would misfire.
+ *
+ * include_partitions := false: the capture already has a separate row per
+ * partition.  Restoring the parent with include_partitions := true would
+ * re-add every child, violating the (set_id, set_reloid) primary key
+ * against the child's own captured row.
+ */
+static void
+restore_repset_tables(PGconn *conn, CatalogCapture *capture)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PGresult   *res;
+	int			i;
+
+	for (i = 0; i < capture->num_tables; i++)
+	{
+		RepsetTableCapture *t = &capture->tables[i];
+
+		printfPQExpBuffer(query,
+						  "SELECT spock.repset_add_table("
+						  "set_name := %s, "
+						  "relation := %s, "
+						  "synchronize_data := false, "
+						  "columns := %s, "
+						  "row_filter := %s, "
+						  "include_partitions := false)",
+						  PQescapeLiteral(conn, t->set_name, strlen(t->set_name)),
+						  PQescapeLiteral(conn, t->qualified_table, strlen(t->qualified_table)),
+						  t->columns ? PQescapeLiteral(conn, t->columns, strlen(t->columns)) : "NULL",
+						  t->row_filter ? PQescapeLiteral(conn, t->row_filter, strlen(t->row_filter)) : "NULL");
+		res = debug_exec(conn, query->data);
+		if (PQresultStatus(res) != PGRES_TUPLES_OK)
+		{
+			PQclear(res);
+			die(_("could not add table \"%s\" to replication set \"%s\": %s\n"),
+				t->qualified_table, t->set_name, PQerrorMessage(conn));
+		}
+		PQclear(res);
+	}
+
+	destroyPQExpBuffer(query);
+}
+
+/*
+ * Restore each sequence's replication-set membership, then its value, so
+ * n3 both publishes it and resumes it exactly.
+ */
+static void
+restore_repset_sequences(PGconn *conn, CatalogCapture *capture)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PGresult   *res;
+	int			i;
+
+	for (i = 0; i < capture->num_sequences; i++)
+	{
+		SequenceCapture *sq = &capture->sequences[i];
+
+		printfPQExpBuffer(query,
+						  "SELECT spock.repset_add_seq("
+						  "set_name := %s, relation := %s, "
+						  "synchronize_data := false)",
+						  PQescapeLiteral(conn, sq->set_name, strlen(sq->set_name)),
+						  PQescapeLiteral(conn, sq->qualified_seq, strlen(sq->qualified_seq)));
+		res = debug_exec(conn, query->data);
+		if (PQresultStatus(res) != PGRES_TUPLES_OK)
+		{
+			PQclear(res);
+			die(_("could not add sequence \"%s\" to replication set \"%s\": %s\n"),
+				sq->qualified_seq, sq->set_name, PQerrorMessage(conn));
+		}
+		PQclear(res);
+
+		printfPQExpBuffer(query, "SELECT setval(%s, " INT64_FORMAT ", %s)",
+						  PQescapeLiteral(conn, sq->qualified_seq, strlen(sq->qualified_seq)),
+						  sq->last_value,
+						  sq->is_called ? "true" : "false");
+		res = debug_exec(conn, query->data);
+		if (PQresultStatus(res) != PGRES_TUPLES_OK)
+		{
+			PQclear(res);
+			die(_("could not restore sequence state for \"%s\": %s\n"),
+				sq->qualified_seq, PQerrorMessage(conn));
+		}
+		PQclear(res);
+	}
+
+	destroyPQExpBuffer(query);
+}
+
+static void
+restore_replication_sets(PGconn *conn, CatalogCapture *capture)
+{
+	/*
+	 * 1.  Recreate custom sets.  The three built-in sets already exist from
+	 * node_create(), so apply the captured flags to them via repset_alter()
+	 * instead, since the source may have altered them.
+	 */
+	restore_repsets(conn, capture);
+
+	/* 2.  Restore table memberships for all sets. */
+	restore_repset_tables(conn, capture);
+
+	/* 3.  Restore each sequence's replication-set membership and value. */
+	restore_repset_sequences(conn, capture);
+
+	print_msg(VERBOSITY_VERBOSE,
+			  _("Restored %d replication set(s), %d table membership(s), "
+				"%d sequence(s).\n"),
+			  capture->num_repsets, capture->num_tables, capture->num_sequences);
+
+	verify_replication_sets_restored(conn, capture);
+}
+
+/*
+ * Verify the four replication-set flags landed correctly -- a bug in
+ * restore_repsets()'s argument binding would otherwise pass verification
+ * with wrong flags on the clone.
+ */
+static void
+verify_repsets_restored(PGconn *conn, CatalogCapture *capture)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PGresult   *res;
+	int			i;
+
+	for (i = 0; i < capture->num_repsets; i++)
+	{
+		RepsetCapture *s = &capture->repsets[i];
+
+		printfPQExpBuffer(query,
+						  "SELECT replicate_insert, replicate_update,"
+						  " replicate_delete, replicate_truncate"
+						  " FROM spock.replication_set WHERE set_name = %s",
+						  PQescapeLiteral(conn, s->set_name, strlen(s->set_name)));
+		res = debug_exec(conn, query->data);
+		if (PQresultStatus(res) != PGRES_TUPLES_OK || PQntuples(res) != 1)
+		{
+			PQclear(res);
+			die(_("replication set restore verification failed: set \"%s\" "
+				  "not found after restore\n"), s->set_name);
+		}
+
+		if (strcmp(PQgetvalue(res, 0, 0), s->replicate_insert ? "t" : "f") != 0 ||
+			strcmp(PQgetvalue(res, 0, 1), s->replicate_update ? "t" : "f") != 0 ||
+			strcmp(PQgetvalue(res, 0, 2), s->replicate_delete ? "t" : "f") != 0 ||
+			strcmp(PQgetvalue(res, 0, 3), s->replicate_truncate ? "t" : "f") != 0)
+		{
+			char	   *got_insert = pg_strdup(PQgetvalue(res, 0, 0));
+			char	   *got_update = pg_strdup(PQgetvalue(res, 0, 1));
+			char	   *got_delete = pg_strdup(PQgetvalue(res, 0, 2));
+			char	   *got_truncate = pg_strdup(PQgetvalue(res, 0, 3));
+
+			PQclear(res);
+			die(_("replication set restore verification failed: flags for set "
+				  "\"%s\" do not match capture (expected i=%s/u=%s/d=%s/t=%s, "
+				  "got i=%s/u=%s/d=%s/t=%s)\n"),
+				s->set_name,
+				s->replicate_insert ? "t" : "f", s->replicate_update ? "t" : "f",
+				s->replicate_delete ? "t" : "f", s->replicate_truncate ? "t" : "f",
+				got_insert, got_update, got_delete, got_truncate);
+		}
+		PQclear(res);
+	}
+
+	destroyPQExpBuffer(query);
+}
+
+/*
+ * Verify table memberships: per-row column-list/row_filter round-trip,
+ * plus an aggregate COUNT(*) to catch an accidental double-add.  n3 is
+ * brand-new here, so an unqualified COUNT(*) is safe.
+ */
+static void
+verify_repset_tables_restored(PGconn *conn, CatalogCapture *capture)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PGresult   *res;
+	int			i;
+	int			count;
+
+	for (i = 0; i < capture->num_tables; i++)
+	{
+		RepsetTableCapture *t = &capture->tables[i];
+		char	   *columns;
+		char	   *row_filter;
+
+		printfPQExpBuffer(query,
+						  "SELECT rts.set_att_list,"
+						  " pg_get_expr(rts.set_row_filter, rts.set_reloid)"
+						  " FROM spock.replication_set_table rts"
+						  " JOIN spock.replication_set rs ON rts.set_id = rs.set_id"
+						  " WHERE rs.set_name = %s AND rts.set_reloid::regclass::text = %s",
+						  PQescapeLiteral(conn, t->set_name, strlen(t->set_name)),
+						  PQescapeLiteral(conn, t->qualified_table, strlen(t->qualified_table)));
+		res = debug_exec(conn, query->data);
+		if (PQresultStatus(res) != PGRES_TUPLES_OK || PQntuples(res) != 1)
+		{
+			PQclear(res);
+			die(_("replication set restore verification failed: table \"%s\" "
+				  "not found in set \"%s\" after restore\n"),
+				t->qualified_table, t->set_name);
+		}
+
+		columns = PQgetisnull(res, 0, 0) ? NULL : pg_strdup(PQgetvalue(res, 0, 0));
+		row_filter = PQgetisnull(res, 0, 1) ? NULL : pg_strdup(PQgetvalue(res, 0, 1));
+		PQclear(res);
+
+		if ((columns == NULL) != (t->columns == NULL) ||
+			(columns && strcmp(columns, t->columns) != 0))
+			die(_("replication set restore verification failed: column list for "
+				  "table \"%s\" in set \"%s\" does not match capture "
+				  "(expected %s, got %s)\n"),
+				t->qualified_table, t->set_name,
+				t->columns ? t->columns : "NULL", columns ? columns : "NULL");
+
+		if ((row_filter == NULL) != (t->row_filter == NULL) ||
+			(row_filter && strcmp(row_filter, t->row_filter) != 0))
+			die(_("replication set restore verification failed: row_filter for "
+				  "table \"%s\" in set \"%s\" does not re-parse identically "
+				  "(expected %s, got %s)\n"),
+				t->qualified_table, t->set_name,
+				t->row_filter ? t->row_filter : "NULL",
+				row_filter ? row_filter : "NULL");
+	}
+
+	printfPQExpBuffer(query,
+					  "SELECT COUNT(*) FROM spock.replication_set_table");
+	res = debug_exec(conn, query->data);
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+	{
+		PQclear(res);
+		die(_("could not verify table membership count: %s\n"), PQerrorMessage(conn));
+	}
+	count = atoi(PQgetvalue(res, 0, 0));
+	PQclear(res);
+	if (count != capture->num_tables)
+		die(_("replication set restore verification failed: expected %d table "
+			  "membership(s), found %d\n"), capture->num_tables, count);
+
+	destroyPQExpBuffer(query);
+}
+
+/*
+ * Verify sequence memberships: per-sequence membership, plus an aggregate
+ * COUNT(*) to catch an accidental double-add.
+ */
+static void
+verify_repset_sequences_restored(PGconn *conn, CatalogCapture *capture)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PGresult   *res;
+	int			i;
+	int			count;
+
+	for (i = 0; i < capture->num_sequences; i++)
+	{
+		SequenceCapture *sq = &capture->sequences[i];
+
+		printfPQExpBuffer(query,
+						  "SELECT COUNT(*) FROM spock.replication_set_seq rss"
+						  " JOIN spock.replication_set rs ON rss.set_id = rs.set_id"
+						  " WHERE rs.set_name = %s AND rss.set_seqoid::regclass::text = %s",
+						  PQescapeLiteral(conn, sq->set_name, strlen(sq->set_name)),
+						  PQescapeLiteral(conn, sq->qualified_seq, strlen(sq->qualified_seq)));
+		res = debug_exec(conn, query->data);
+		if (PQresultStatus(res) != PGRES_TUPLES_OK)
+		{
+			PQclear(res);
+			die(_("could not verify sequence membership for \"%s\": %s\n"),
+				sq->qualified_seq, PQerrorMessage(conn));
+		}
+		count = atoi(PQgetvalue(res, 0, 0));
+		PQclear(res);
+		if (count != 1)
+			die(_("replication set restore verification failed: sequence \"%s\" "
+				  "not a member of set \"%s\" after restore\n"),
+				sq->qualified_seq, sq->set_name);
+	}
+
+	printfPQExpBuffer(query, "SELECT COUNT(*) FROM spock.replication_set_seq");
+	res = debug_exec(conn, query->data);
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+	{
+		PQclear(res);
+		die(_("could not verify sequence membership count: %s\n"), PQerrorMessage(conn));
+	}
+	count = atoi(PQgetvalue(res, 0, 0));
+	PQclear(res);
+	if (count != capture->num_sequences)
+		die(_("replication set restore verification failed: expected %d sequence "
+			  "membership(s), found %d\n"), capture->num_sequences, count);
+
+	destroyPQExpBuffer(query);
+}
+
+/*
+ * Round-trip check: compare what actually landed against the capture,
+ * rather than trusting that each individual repset_add_table()/
+ * repset_add_seq() call succeeding means the final state matches.
+ * Catches per-row drift (a column list or row_filter that didn't
+ * re-parse identically) and aggregate drift (an accidental double-add).
+ */
+static void
+verify_replication_sets_restored(PGconn *conn, CatalogCapture *capture)
+{
+	verify_repsets_restored(conn, capture);
+	verify_repset_tables_restored(conn, capture);
+	verify_repset_sequences_restored(conn, capture);
+
+	print_msg(VERBOSITY_VERBOSE,
+			  _("Verified replication set restore matches capture exactly.\n"));
+}
+
+/*
+ * Create n3's subscription to the source disabled-first (enabled :=
+ * false) -- sub_create() sets SYNC_STATUS_READY and creates the local
+ * replication origin atomically, with no apply worker and no INIT
+ * window, before this advances that origin to source_restore_lsn and
+ * enables it.
+ */
+static void
+create_catchup_subscription(PGconn *subscriber_conn, const char *source_sub_name,
+							const char *source_dsn, const char *replication_sets,
+							const char *source_slot_name, const char *source_restore_lsn)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PQExpBuffer repsets = createPQExpBuffer();
+	PGresult   *res;
+	PGconn	   *source_conn;
+
+	/* Re-confirm the source slot is still usable before relying on it. */
+	source_conn = connectdb(source_dsn);
+	check_slot_usable(source_conn, source_slot_name, "the source");
+	PQfinish(source_conn);
+
+	printfPQExpBuffer(repsets, "{%s}", replication_sets);
+	printfPQExpBuffer(query,
+					  "SELECT spock.sub_create("
+					  "subscription_name := %s, provider_dsn := %s, "
+					  "replication_sets := %s, "
+					  "synchronize_structure := false, "
+					  "synchronize_data := false, "
+					  "forward_origins := '{all}', "
+					  "enabled := false)",
+					  PQescapeLiteral(subscriber_conn, source_sub_name, strlen(source_sub_name)),
+					  PQescapeLiteral(subscriber_conn, source_dsn, strlen(source_dsn)),
+					  PQescapeLiteral(subscriber_conn, repsets->data, repsets->len));
+	res = debug_exec_sensitive(subscriber_conn, query->data, "spock.sub_create");
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+	{
+		PQclear(res);
+		die(_("could not create catchup subscription \"%s\": %s\n"),
+			source_sub_name, PQerrorMessage(subscriber_conn));
+	}
+	PQclear(res);
+
+	printfPQExpBuffer(query, "SELECT pg_replication_origin_advance(%s, %s)",
+					  PQescapeLiteral(subscriber_conn, source_slot_name, strlen(source_slot_name)),
+					  PQescapeLiteral(subscriber_conn, source_restore_lsn, strlen(source_restore_lsn)));
+	res = debug_exec(subscriber_conn, query->data);
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+	{
+		PQclear(res);
+		die(_("could not advance catchup origin to the recovery point: %s\n"),
+			PQerrorMessage(subscriber_conn));
+	}
+	PQclear(res);
+
+	/*
+	 * Confirm forward_origins landed as '{all}' -- otherwise forwarded peer
+	 * changes are silently dropped during catchup instead of reaching n3.
+	 */
+	printfPQExpBuffer(query, "SELECT forward_origins FROM spock.sub_show_status(%s)",
+					  PQescapeLiteral(subscriber_conn, source_sub_name, strlen(source_sub_name)));
+	res = debug_exec(subscriber_conn, query->data);
+	if (PQresultStatus(res) != PGRES_TUPLES_OK || PQntuples(res) != 1)
+	{
+		PQclear(res);
+		die(_("could not verify forward_origins on \"%s\": %s\n"),
+			source_sub_name, PQerrorMessage(subscriber_conn));
+	}
+	if (strcmp(PQgetvalue(res, 0, 0), "{all}") != 0)
+	{
+		char	   *got = pg_strdup(PQgetvalue(res, 0, 0));
+
+		PQclear(res);
+		die(_("catchup subscription \"%s\" has forward_origins = %s, expected "
+			  "{all}; forwarded peer changes would be silently dropped\n"),
+			source_sub_name, got);
+	}
+	PQclear(res);
+
+	maybe_test_pause_before("catchup_enable");
+
+	printfPQExpBuffer(query, "SELECT spock.sub_enable(%s)",
+					  PQescapeLiteral(subscriber_conn, source_sub_name, strlen(source_sub_name)));
+	res = debug_exec(subscriber_conn, query->data);
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+	{
+		PQclear(res);
+		die(_("could not enable catchup subscription \"%s\": %s\n"),
+			source_sub_name, PQerrorMessage(subscriber_conn));
+	}
+	PQclear(res);
+
+	destroyPQExpBuffer(query);
+	destroyPQExpBuffer(repsets);
+}
+
+/*
+ * Pre-create a disabled subscription to every peer on n3, giving each a
+ * local named origin (sub_create(enabled := false), same mechanism as
+ * the catchup subscription) without creating anything on the peer
+ * itself -- no remote slot, no apply worker.  Forwarding through the
+ * catchup subscription is what advances these origins; the direct peer
+ * subscriptions stay disabled until a later phase.
+ */
+static void
+create_disabled_peer_subscriptions(PGconn *subscriber_conn, PeerNodeInfo *peers,
+								   int num_peers, const char *replication_sets)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PQExpBuffer repsets = createPQExpBuffer();
+	int			i;
+
+	printfPQExpBuffer(repsets, "{%s}", replication_sets);
+
+	for (i = 0; i < num_peers; i++)
+	{
+		PeerNodeInfo *peer = &peers[i];
+		PGresult   *res;
+
+		print_msg(VERBOSITY_DEBUG,
+				  _("Creating disabled subscription \"%s\" to peer \"%s\" (dsn "
+					"\"%s\"); its origin will be \"%s\"\n"),
+				  peer->sub_name, peer->node_name, redacted_connstr(peer->dsn),
+				  peer->slot_name);
+		printfPQExpBuffer(query,
+						  "SELECT spock.sub_create("
+						  "subscription_name := %s, provider_dsn := %s, "
+						  "replication_sets := %s, "
+						  "synchronize_structure := false, "
+						  "synchronize_data := false, "
+						  "enabled := false)",
+						  PQescapeLiteral(subscriber_conn, peer->sub_name, strlen(peer->sub_name)),
+						  PQescapeLiteral(subscriber_conn, peer->dsn, strlen(peer->dsn)),
+						  PQescapeLiteral(subscriber_conn, repsets->data, repsets->len));
+		res = debug_exec_sensitive(subscriber_conn, query->data, "spock.sub_create");
+		if (PQresultStatus(res) != PGRES_TUPLES_OK)
+		{
+			PQclear(res);
+			die(_("could not create disabled subscription \"%s\" to peer \"%s\": %s\n"),
+				peer->sub_name, peer->node_name, PQerrorMessage(subscriber_conn));
+		}
+		PQclear(res);
+
+		printfPQExpBuffer(query, "SELECT 1 FROM pg_replication_origin WHERE roname = %s",
+						  PQescapeLiteral(subscriber_conn, peer->slot_name, strlen(peer->slot_name)));
+		res = debug_exec(subscriber_conn, query->data);
+		if (PQresultStatus(res) != PGRES_TUPLES_OK)
+		{
+			PQclear(res);
+			die(_("could not verify replication origin for peer \"%s\": %s\n"),
+				peer->node_name, PQerrorMessage(subscriber_conn));
+		}
+		if (PQntuples(res) != 1)
+		{
+			PQclear(res);
+			die(_("expected replication origin \"%s\" for peer \"%s\" was not "
+				  "created\n"), peer->slot_name, peer->node_name);
+		}
+		PQclear(res);
+	}
+
+	destroyPQExpBuffer(query);
+	destroyPQExpBuffer(repsets);
+}
+
+/*
+ * Emit spock.sync_event() on conn and return the resulting LSN as text.
+ * sync_event() flushes durably before returning, so the LSN is
+ * guaranteed to arrive at any subscriber via the replication stream --
+ * used for the catchup target, both hops of the peer coverage barrier,
+ * and the post-cutover dataflow verification.  Caller must free the
+ * result.
+ */
+static char *
+get_sync_event_lsn(PGconn *conn, const char *node_label)
+{
+	PGresult   *res;
+	char	   *lsn;
+
+	res = debug_exec(conn, "SELECT spock.sync_event()");
+	if (PQresultStatus(res) != PGRES_TUPLES_OK || PQntuples(res) != 1)
+	{
+		PQclear(res);
+		die(_("could not emit sync_event on %s: %s\n"), node_label, PQerrorMessage(conn));
+	}
+	lsn = pg_strdup(PQgetvalue(res, 0, 0));
+	PQclear(res);
+
+	return lsn;
+}
+
+/*
+ * A single spock.sync_event() on the source is the catchup target -- it
+ * flushes durably before returning, so the LSN is guaranteed to arrive
+ * at n3 via the replication stream with no per-peer flush needed.
+ * Caller must free the result.
+ */
+static char *
+get_catchup_target_lsn(const char *source_dsn)
+{
+	PGconn	   *source_conn;
+	char	   *target_lsn;
+
+	source_conn = connectdb(source_dsn);
+	target_lsn = get_sync_event_lsn(source_conn, "source");
+	PQfinish(source_conn);
+
+	return target_lsn;
+}
+
+/*
+ * Shared elapsed-time bookkeeping for the bidirectional-join polling loops
+ * below (wait_for_origin_progress(), clear_forwarding(),
+ * wait_for_sub_replicating()) -- each is a progress watchdog, not a flat
+ * wall-clock timeout, tracking both "time since start" (--max-wait) and
+ * "time since progress was last observed" (--stall-timeout) separately.
+ * Each loop still forms and dies with its own message, since what counts
+ * as "progress" and how to describe it differs per wait; only the time
+ * math is shared.
+ */
+typedef struct WaitTracker
+{
+	time_t		start_time;
+	time_t		last_progress_time;
+} WaitTracker;
+
+static void
+wait_tracker_init(WaitTracker *wt)
+{
+	wt->start_time = time(NULL);
+	wt->last_progress_time = wt->start_time;
+}
+
+static void
+wait_tracker_reset_progress(WaitTracker *wt)
+{
+	wt->last_progress_time = time(NULL);
+}
+
+static bool
+wait_tracker_stalled(const WaitTracker *wt, int stall_timeout)
+{
+	return stall_timeout > 0 &&
+		(time(NULL) - wt->last_progress_time) >= stall_timeout;
+}
+
+static bool
+wait_tracker_timed_out(const WaitTracker *wt, int max_wait)
+{
+	return max_wait > 0 && (time(NULL) - wt->start_time) >= max_wait;
+}
+
+/*
+ * Liveness signal for the big-transaction-safe stall watchdog (design doc
+ * section 11): the Spock output plugin registers no streaming (in-progress-
+ * transaction) callbacks, so a large transaction is decoded and sent only
+ * at its COMMIT -- every LSN signal freezes while it is in flight even
+ * though the apply worker is healthy and busy. A frozen LSN therefore
+ * does not by itself mean a stall.
+ *
+ * conn's own pg_stat_activity already has what's needed, no new
+ * connection required: the apply worker for sub_name always runs on the
+ * same side as conn, since conn is always the consuming/subscribing side
+ * in every wait_for_origin_progress() call site (the origin being polled
+ * is always conn's own). Spock names each apply worker's application_name
+ * "spock apply <dboid>:<subid>" (spock_worker.c) and feeds it straight to
+ * SetConfigOption("application_name", ...), so it is directly matchable
+ * against spock.subscription.sub_id without any new plumbing.
+ *
+ * Returns false (do not treat as busy) both when the worker genuinely
+ * isn't there and when the probe itself fails -- either way the wait's
+ * own LSN/disabled-subscription checks remain the authority, this is
+ * only ever consulted to avoid declaring a stall it would otherwise miss.
+ */
+static bool
+apply_worker_is_busy(PGconn *conn, const char *sub_name)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PGresult   *res;
+	bool		busy;
+
+	printfPQExpBuffer(query,
+					  "SELECT EXISTS ("
+					  "  SELECT 1 FROM pg_stat_activity a"
+					  "  JOIN spock.subscription s ON a.application_name ="
+					  "    'spock apply ' || (SELECT oid FROM pg_database"
+					  "      WHERE datname = current_database())::text"
+					  "    || ':' || s.sub_id::text"
+					  "  WHERE s.sub_name = %s AND a.state = 'active'"
+					  ")",
+					  PQescapeLiteral(conn, sub_name, strlen(sub_name)));
+	res = debug_exec(conn, query->data);
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+	{
+		PQclear(res);
+		destroyPQExpBuffer(query);
+		return false;
+	}
+	busy = PQntuples(res) == 1 && !PQgetisnull(res, 0, 0) &&
+		PQgetvalue(res, 0, 0)[0] == 't';
+	PQclear(res);
+	destroyPQExpBuffer(query);
+	return busy;
+}
+
+/*
+ * Wait for the replication origin named origin_name, on conn, to reach
+ * target_lsn.  Progress watchdog, not a flat wall-clock timeout --
+ * reset the stall clock whenever remote_lsn advances at all, since a
+ * legitimately large wait (a TB-scale catchup, or a laggy peer) can take
+ * hours (same shape as wait_primary_connection(), which does this for
+ * WAL replay).  If watch_sub_name is non-NULL, also aborts immediately,
+ * without waiting out the timeout, if that subscription's own status
+ * reports 'disabled' -- the signal an unresolvable apply exception
+ * leaves behind under spock.exception_behaviour = 'sub_disable'; a wait
+ * must not be allowed to silently stall forever behind a stopped apply
+ * worker.  context_label identifies the wait in progress/stall/timeout
+ * messages (e.g. "catchup", "peer marker (n2 -> n1)"), so a stall is
+ * attributed to a specific hop rather than reported as generic "waiting".
+ */
+static void
+wait_for_origin_progress(PGconn *conn, const char *origin_name, const char *target_lsn,
+						 const char *watch_sub_name, const char *context_label,
+						 int stall_timeout, int max_wait)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	WaitTracker wt;
+	char	   *last_lsn = NULL;
+
+	wait_tracker_init(&wt);
+	print_msg(VERBOSITY_VERBOSE, _("Waiting for %s to reach %s..."), context_label, target_lsn);
+
+	for (;;)
+	{
+		PGresult   *res;
+		bool		reached;
+
+		printfPQExpBuffer(query,
+						  "SELECT (remote_lsn >= %s::pg_lsn), remote_lsn::text"
+						  " FROM pg_replication_origin_status WHERE external_id = %s",
+						  PQescapeLiteral(conn, target_lsn, strlen(target_lsn)),
+						  PQescapeLiteral(conn, origin_name, strlen(origin_name)));
+		res = debug_exec(conn, query->data);
+		if (PQresultStatus(res) != PGRES_TUPLES_OK)
+		{
+			PQclear(res);
+			die(_("could not check %s progress: %s\n"), context_label, PQerrorMessage(conn));
+		}
+
+		reached = PQntuples(res) == 1 && !PQgetisnull(res, 0, 0) &&
+			PQgetvalue(res, 0, 0)[0] == 't';
+		if (reached)
+		{
+			PQclear(res);
+			break;
+		}
+
+		if (PQntuples(res) == 1 && !PQgetisnull(res, 0, 1))
+		{
+			char	   *cur_lsn = PQgetvalue(res, 0, 1);
+
+			if (!last_lsn || strcmp(cur_lsn, last_lsn) != 0)
+			{
+				pg_free(last_lsn);
+				last_lsn = pg_strdup(cur_lsn);
+				wait_tracker_reset_progress(&wt);
+			}
+		}
+		PQclear(res);
+
+		/*
+		 * spock.sub_show_status() is the same primitive check_mesh_edges()
+		 * relies on for subscription health; 'disabled' here means the apply
+		 * worker hit an unresolvable exception and spock.exception_behaviour
+		 * disabled it -- this wait cannot recover from that on its own, so
+		 * abort now rather than waiting out stall_timeout/max_wait behind a
+		 * subscription that will never move again.  Skipped when the caller
+		 * has no single subscription to attribute the wait to (watch_sub_name
+		 * == NULL).
+		 */
+		if (watch_sub_name != NULL)
+		{
+			printfPQExpBuffer(query, "SELECT status FROM spock.sub_show_status(%s)",
+							  PQescapeLiteral(conn, watch_sub_name, strlen(watch_sub_name)));
+			res = debug_exec(conn, query->data);
+			if (PQresultStatus(res) != PGRES_TUPLES_OK)
+			{
+				PQclear(res);
+				die(_("could not check subscription \"%s\" status: %s\n"),
+					watch_sub_name, PQerrorMessage(conn));
+			}
+			if (PQntuples(res) == 1 && strcmp(PQgetvalue(res, 0, 0), "disabled") == 0)
+			{
+				PQclear(res);
+				die(_("subscription \"%s\" was disabled during %s, likely by "
+					  "an unresolvable apply exception; this is a hard join "
+					  "failure -- run --cleanup and retry\n"),
+					watch_sub_name, context_label);
+			}
+			PQclear(res);
+		}
+
+		if (wait_tracker_stalled(&wt, stall_timeout))
+		{
+			/*
+			 * Big-transaction-safe (design doc section 11): a frozen LSN
+			 * alone does not mean a stall -- it is also what one large
+			 * transaction still being decoded/applied looks like, since the
+			 * output plugin sends it only at COMMIT. Only declare a stall
+			 * when the apply worker is confirmed not busy too; skipped (falls
+			 * straight through to the old LSN-only behavior) when the caller
+			 * has no single subscription to check liveness against
+			 * (watch_sub_name == NULL).
+			 */
+			if (watch_sub_name == NULL || !apply_worker_is_busy(conn, watch_sub_name))
+				die(_("%s appears stalled: no origin progress for %d second(s) "
+					  "and the apply worker is not active; a single large "
+					  "transaction still being decoded on the provider looks "
+					  "the same; if so, rerun with a larger --stall-timeout\n"),
+					context_label, stall_timeout);
+
+			print_msg(VERBOSITY_VERBOSE,
+					  _("\n%s: no LSN movement for %d second(s), but the apply "
+						"worker is active (likely a large transaction still "
+						"being applied) -- continuing to wait\n"),
+					  context_label, stall_timeout);
+			wait_tracker_reset_progress(&wt);
+		}
+
+		if (wait_tracker_timed_out(&wt, max_wait))
+			die(_("timed out after %d second(s) waiting for %s to "
+				  "complete (--max-wait)\n"), max_wait, context_label);
+
+		pg_usleep(1000000);		/* 1 sec */
+		die_if_time_to_stop();
+		print_msg(VERBOSITY_VERBOSE, ".");
+	}
+
+	pg_free(last_lsn);
+	destroyPQExpBuffer(query);
+	print_msg(VERBOSITY_VERBOSE, "\n");
+}
+
+/*
+ * Thin wrapper for the catchup wait: the origin polled is sub_n3_n1's,
+ * named identically to source_slot_name.
+ */
+static void
+wait_for_catchup(PGconn *subscriber_conn, const char *source_sub_name,
+				 const char *source_slot_name, const char *target_lsn,
+				 int stall_timeout, int max_wait)
+{
+	wait_for_origin_progress(subscriber_conn, source_slot_name, target_lsn,
+							 source_sub_name, "catchup", stall_timeout, max_wait);
+}
+
+/*
+ * Establish forward-coverage for every peer via a two-hop sync_event()
+ * barrier, then hand off to Hop 2 once every peer's Hop 1 has landed on
+ * the source.  Direct peer subscriptions stay disabled throughout; only
+ * forwarding through source_sub_name advances each peer's origin during
+ * this wait.
+ *
+ * Phase A (slot creation) and Hop 1 run interleaved, one peer at a
+ * time, rather than batching every slot creation first: an unconsumed
+ * peer slot pins WAL and catalog_xmin on its peer, so minimizing the
+ * time between a slot's creation and its own Hop 1 landing keeps that
+ * exposure as short as possible.
+ *
+ * Re-verifies replication-set/schema equivalence (P0.5) immediately
+ * beforehand via the existing check_replication_set_equivalence(),
+ * since the original precheck ran before the (possibly long) catchup
+ * wait and topology/schema could have drifted since.
+ */
+static void
+establish_peer_coverage_barrier(BidirectionalState *state, PGconn *n3_conn,
+								const char *prov_connstr, const char *source_node_name,
+								const char *source_sub_name, const char *source_slot_name,
+								const char *subscriber_name, const char *dbname,
+								const char *base_prov_connstr,
+								const char *captured_replication_sets,
+								int stall_timeout, int max_wait)
+{
+	PGconn	   *source_conn = connectdb(prov_connstr);
+	char	   *source_cutover_marker;
+	char	   *current_sets;
+	int			i;
+
+	/*
+	 * The new node's subscriptions select the sets captured before the
+	 * backup.  If the source's own subscriptions select others now, the
+	 * equivalence check below would compare the new selection while the new
+	 * node still filters by the old one, and a change published only by an
+	 * added set would reach the source but never the new node.  Catchup has
+	 * already skipped data by now, so do not adjust: abort.
+	 */
+	current_sets = get_source_mesh_replication_sets(source_conn);
+	if (strcmp(current_sets, captured_replication_sets) != 0)
+		die(_("the replication sets selected by the source's subscriptions "
+			  "changed during the join (was {%s}, now {%s}); run --cleanup "
+			  "and start over\n"),
+			captured_replication_sets, current_sets);
+	pg_free(current_sets);
+
+	print_msg(VERBOSITY_NORMAL,
+			  _("Re-verifying replication-set and schema equivalence before "
+				"the coverage barrier...\n"));
+	check_replication_set_equivalence(source_conn, state->peers, state->num_peers);
+
+	for (i = 0; i < state->num_peers; i++)
+	{
+		PeerNodeInfo *peer = &state->peers[i];
+		PGconn	   *peer_conn;
+		char	   *source_slot_for_peer;
+		char	   *source_sub_for_peer;
+		char		context_label[NAMEDATALEN * 2 + 32];
+
+		print_msg(VERBOSITY_NORMAL,
+				  _("Creating replication slot for peer \"%s\"...\n"), peer->node_name);
+		peer_conn = connectdb(peer->dsn);
+
+		/*
+		 * A slot of this name already on the peer was not created by this
+		 * run; refuse before recording anything, so --cleanup never drops it.
+		 */
+		if (replication_slot_exists(peer_conn, peer->slot_name))
+			die(_("replication slot \"%s\" already exists on peer \"%s\"; "
+				  "this is unexpected at this stage of the join\n"),
+				peer->slot_name, peer->node_name);
+
+		/*
+		 * Record the slot before creating it, so a death in between leaves
+		 * --cleanup knowing to drop it.  "pending" is replaced by the
+		 * creation LSN below.
+		 */
+		peer->slot_creation_lsn = pg_strdup("pending");
+		write_manifest(state, subscriber_name, dbname, base_prov_connstr);
+
+		pg_free(peer->slot_creation_lsn);
+		peer->slot_creation_lsn = create_peer_slot(peer_conn, peer->slot_name,
+												   max_wait);
+		maybe_test_fail_after("peer_slot_created");
+		write_manifest(state, subscriber_name, dbname, base_prov_connstr);
+		print_msg(VERBOSITY_DEBUG,
+				  _("Peer \"%s\" slot \"%s\" created at LSN %s\n"),
+				  peer->node_name, peer->slot_name, peer->slot_creation_lsn);
+
+		peer->peer_marker_lsn = get_sync_event_lsn(peer_conn, peer->node_name);
+		PQfinish(peer_conn);
+
+		/*
+		 * Hop 1 (P -> source): poll the source's own pre-existing
+		 * subscription to this peer, never n3 -- a peer's own sync_event
+		 * marker is not forwarded through the source (only DML is), so
+		 * polling n3 for it would stall forever on an idle peer.
+		 */
+		source_slot_for_peer = get_origin_name_for_node(source_conn, peer->node_name,
+														"source", &source_sub_for_peer);
+		print_msg(VERBOSITY_NORMAL,
+				  _("Waiting for the source to catch up to peer \"%s\"...\n"),
+				  peer->node_name);
+		snprintf(context_label, sizeof(context_label),
+				 "peer marker (%s -> %s)", peer->node_name, source_node_name);
+		wait_for_origin_progress(source_conn, source_slot_for_peer, peer->peer_marker_lsn,
+								 source_sub_for_peer, context_label, stall_timeout, max_wait);
+		pg_free(source_slot_for_peer);
+		pg_free(source_sub_for_peer);
+	}
+
+	/*
+	 * Hop 2 (source -> n3), once, after every peer's Hop 1 has landed: a
+	 * source-local marker forwards to n3 normally, so reaching it on n3
+	 * proves n3 has consumed all source WAL ordered before it -- including
+	 * every peer transaction the source had applied by Hop 1.
+	 */
+	print_msg(VERBOSITY_NORMAL,
+			  _("Waiting for n3 to reach forward-coverage of all peers...\n"));
+	source_cutover_marker = get_sync_event_lsn(source_conn, source_node_name);
+	wait_for_origin_progress(n3_conn, source_slot_name, source_cutover_marker,
+							 source_sub_name, "cutover coverage", stall_timeout, max_wait);
+	pg_free(source_cutover_marker);
+
+	PQfinish(source_conn);
+}
+
+/*
+ * Clear forward_origins on the catchup subscription so no peer
+ * transaction can ever reach n3 by both paths at once -- forwarded via
+ * the source AND directly via the peer -- once the direct subs are
+ * enabled.  Spock has no origin-based dedup on the apply path, so an
+ * overlap would double-count delta-apply (conflict-free, additive)
+ * columns silently; no conflict resolver protects against it.
+ *
+ * sub_alter_options() commits the empty forward_origins to the catalog
+ * immediately and kills the apply worker so it restarts and reconnects
+ * -- but spock.sub_show_status()'s forward_origins column reads the
+ * catalog fresh on every call, so it reports the new value the instant
+ * the ALTER commits, regardless of whether the old, still-forwarding
+ * worker has actually been replaced yet.  That column alone is not
+ * proof forwarding has stopped.  Confirm both: sub_show_status() reports
+ * 'replicating' with forward_origins = {}, AND the source has accepted
+ * a *new* walsender connection for this slot (backend_start later than
+ * one captured before the ALTER) -- since forward_origins is only read
+ * at connect time (spock_apply.c, spock_connect_replica()), a new
+ * connection guarantees the empty value is the one actually in effect.
+ */
+static void
+clear_forwarding(PGconn *n3_conn, const char *source_dsn, const char *source_sub_name,
+				 const char *source_slot_name, int stall_timeout, int max_wait)
+{
+	PGconn	   *source_conn = connectdb(source_dsn);
+	PQExpBuffer query = createPQExpBuffer();
+	PGresult   *res;
+	char	   *baseline_backend_start = NULL;
+	WaitTracker wt;
+	bool		prev_worker_ready = false;
+	bool		prev_reconnected = false;
+
+	wait_tracker_init(&wt);
+
+	printfPQExpBuffer(query,
+					  "SELECT backend_start::text FROM pg_stat_replication"
+					  " WHERE application_name = %s",
+					  PQescapeLiteral(source_conn, source_slot_name, strlen(source_slot_name)));
+	res = debug_exec(source_conn, query->data);
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+	{
+		PQclear(res);
+		die(_("could not check existing walsender for \"%s\": %s\n"),
+			source_slot_name, PQerrorMessage(source_conn));
+	}
+	if (PQntuples(res) == 1 && !PQgetisnull(res, 0, 0))
+		baseline_backend_start = pg_strdup(PQgetvalue(res, 0, 0));
+	PQclear(res);
+
+	print_msg(VERBOSITY_NORMAL, _("Clearing forwarding on \"%s\"...\n"), source_sub_name);
+	printfPQExpBuffer(query,
+					  "SELECT spock.sub_alter_options(%s, '{\"forward_origins\": []}'::jsonb)",
+					  PQescapeLiteral(n3_conn, source_sub_name, strlen(source_sub_name)));
+	res = debug_exec(n3_conn, query->data);
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+	{
+		PQclear(res);
+		die(_("could not clear forward_origins on \"%s\": %s\n"),
+			source_sub_name, PQerrorMessage(n3_conn));
+	}
+	PQclear(res);
+
+	print_msg(VERBOSITY_VERBOSE,
+			  _("Waiting for \"%s\" to reconnect without forwarding..."), source_sub_name);
+	for (;;)
+	{
+		bool		worker_ready = false;
+		bool		reconnected = false;
+
+		printfPQExpBuffer(query,
+						  "SELECT status, COALESCE(forward_origins::text, '{}')"
+						  " FROM spock.sub_show_status(%s)",
+						  PQescapeLiteral(n3_conn, source_sub_name, strlen(source_sub_name)));
+		res = debug_exec(n3_conn, query->data);
+		if (PQresultStatus(res) != PGRES_TUPLES_OK)
+		{
+			PQclear(res);
+			die(_("could not check subscription \"%s\" status: %s\n"),
+				source_sub_name, PQerrorMessage(n3_conn));
+		}
+		if (PQntuples(res) == 1 && strcmp(PQgetvalue(res, 0, 0), "disabled") == 0)
+		{
+			PQclear(res);
+			die(_("subscription \"%s\" was disabled while clearing forwarding, "
+				  "likely by an unresolvable apply exception; this is a hard "
+				  "join failure -- run --cleanup and retry\n"), source_sub_name);
+		}
+		if (PQntuples(res) == 1 &&
+			strcmp(PQgetvalue(res, 0, 0), "replicating") == 0 &&
+			strcmp(PQgetvalue(res, 0, 1), "{}") == 0)
+			worker_ready = true;
+		PQclear(res);
+
+		if (worker_ready)
+		{
+			printfPQExpBuffer(query,
+							  "SELECT backend_start::text FROM pg_stat_replication"
+							  " WHERE application_name = %s",
+							  PQescapeLiteral(source_conn, source_slot_name, strlen(source_slot_name)));
+			res = debug_exec(source_conn, query->data);
+			if (PQresultStatus(res) != PGRES_TUPLES_OK)
+			{
+				PQclear(res);
+				die(_("could not check walsender for \"%s\": %s\n"),
+					source_slot_name, PQerrorMessage(source_conn));
+			}
+			if (PQntuples(res) == 1 && !PQgetisnull(res, 0, 0))
+			{
+				char	   *cur_backend_start = PQgetvalue(res, 0, 0);
+
+				/*
+				 * Known limitation: without a baseline (the source did not
+				 * show exactly one walsender for the slot before the ALTER)
+				 * the first walsender seen counts as the new connection, even
+				 * if it is the old one still going away.  The window is
+				 * narrow; a join interrupted at this step is retried from
+				 * scratch after --cleanup (see the documentation).
+				 */
+				reconnected = (baseline_backend_start == NULL ||
+							   strcmp(cur_backend_start, baseline_backend_start) != 0);
+			}
+			PQclear(res);
+		}
+
+		if (worker_ready && reconnected)
+			break;
+
+		/*
+		 * Reset the stall clock only on an actual transition to true, not on
+		 * every poll where a flag is merely still true -- otherwise a
+		 * worker_ready that becomes (and stays) true while reconnected never
+		 * does would reset the clock forever, defeating --stall-timeout
+		 * entirely.
+		 */
+		if ((worker_ready && !prev_worker_ready) ||
+			(reconnected && !prev_reconnected))
+			wait_tracker_reset_progress(&wt);
+		prev_worker_ready = worker_ready;
+		prev_reconnected = reconnected;
+
+		if (wait_tracker_stalled(&wt, stall_timeout))
+			die(_("clearing forwarding on \"%s\" appears stalled: the apply "
+				  "worker has not reconnected without forwarding after %d "
+				  "second(s) (--stall-timeout)\n"), source_sub_name, stall_timeout);
+
+		if (wait_tracker_timed_out(&wt, max_wait))
+			die(_("timed out after %d second(s) waiting for forwarding to "
+				  "clear on \"%s\" (--max-wait)\n"), max_wait, source_sub_name);
+
+		pg_usleep(1000000);		/* 1 sec */
+		die_if_time_to_stop();
+		print_msg(VERBOSITY_VERBOSE, ".");
+	}
+
+	pg_free(baseline_backend_start);
+	destroyPQExpBuffer(query);
+	PQfinish(source_conn);
+	print_msg(VERBOSITY_VERBOSE, "\n");
+}
+
+/*
+ * Wait for subscription_name on conn to reach status 'replicating'.
+ * Used after enabling a subscription via the ordinary (non-catchup)
+ * path, where there is no target LSN to poll against -- just
+ * confirmation that the apply worker is up.  Progress is tracked as
+ * "the status string changed" rather than an LSN, since there is
+ * nothing incremental to observe; dies immediately if the subscription
+ * reports 'disabled' instead.
+ */
+static void
+wait_for_sub_replicating(PGconn *conn, const char *sub_name, int stall_timeout, int max_wait)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	WaitTracker wt;
+	char	   *last_status = NULL;
+
+	wait_tracker_init(&wt);
+	print_msg(VERBOSITY_VERBOSE, _("Waiting for \"%s\" to start replicating..."), sub_name);
+
+	for (;;)
+	{
+		PGresult   *res;
+		char	   *status;
+
+		printfPQExpBuffer(query, "SELECT status FROM spock.sub_show_status(%s)",
+						  PQescapeLiteral(conn, sub_name, strlen(sub_name)));
+		res = debug_exec(conn, query->data);
+		if (PQresultStatus(res) != PGRES_TUPLES_OK || PQntuples(res) != 1)
+		{
+			PQclear(res);
+			die(_("could not check subscription \"%s\" status: %s\n"),
+				sub_name, PQerrorMessage(conn));
+		}
+		status = pg_strdup(PQgetvalue(res, 0, 0));
+		PQclear(res);
+
+		if (strcmp(status, "replicating") == 0)
+		{
+			pg_free(status);
+			break;
+		}
+		if (strcmp(status, "disabled") == 0)
+		{
+			pg_free(status);
+			die(_("subscription \"%s\" was disabled instead of starting to "
+				  "replicate, likely by an unresolvable apply exception; "
+				  "this is a hard join failure -- run --cleanup and retry\n"),
+				sub_name);
+		}
+
+		if (!last_status || strcmp(status, last_status) != 0)
+		{
+			pg_free(last_status);
+			last_status = status;
+			wait_tracker_reset_progress(&wt);
+		}
+		else
+			pg_free(status);
+
+		if (wait_tracker_stalled(&wt, stall_timeout))
+			die(_("\"%s\" appears stalled: status has not changed for %d "
+				  "second(s) (--stall-timeout)\n"), sub_name, stall_timeout);
+
+		if (wait_tracker_timed_out(&wt, max_wait))
+			die(_("timed out after %d second(s) waiting for \"%s\" to start "
+				  "replicating (--max-wait)\n"), max_wait, sub_name);
+
+		pg_usleep(1000000);		/* 1 sec */
+		die_if_time_to_stop();
+		print_msg(VERBOSITY_VERBOSE, ".");
+	}
+
+	pg_free(last_status);
+	destroyPQExpBuffer(query);
+	print_msg(VERBOSITY_VERBOSE, "\n");
+}
+
+/*
+ * Enable each peer's direct subscription, now that forwarding has been
+ * cleared.  Each subscription's origin is already
+ * durable and at the highest applied peer LSN (advanced in place during
+ * catchup), so sub_enable() on an already-READY subscription starts the
+ * apply worker directly with no INIT/sync path; the server clamps to
+ * the peer slot's floor if the origin is behind it.  Enabling only
+ * after forwarding is cleared is what prevents delivering the same
+ * peer transaction twice (see clear_forwarding()).
+ */
+static void
+enable_peer_subs(PGconn *n3_conn, PeerNodeInfo *peers, int num_peers,
+				 int stall_timeout, int max_wait)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	int			i;
+
+	for (i = 0; i < num_peers; i++)
+	{
+		PeerNodeInfo *peer = &peers[i];
+		PGresult   *res;
+
+		print_msg(VERBOSITY_NORMAL,
+				  _("Enabling direct subscription to peer \"%s\"...\n"), peer->node_name);
+		printfPQExpBuffer(query, "SELECT spock.sub_enable(%s)",
+						  PQescapeLiteral(n3_conn, peer->sub_name, strlen(peer->sub_name)));
+		res = debug_exec(n3_conn, query->data);
+		if (PQresultStatus(res) != PGRES_TUPLES_OK)
+		{
+			PQclear(res);
+			die(_("could not enable subscription \"%s\" to peer \"%s\": %s\n"),
+				peer->sub_name, peer->node_name, PQerrorMessage(n3_conn));
+		}
+		PQclear(res);
+
+		wait_for_sub_replicating(n3_conn, peer->sub_name, stall_timeout, max_wait);
+	}
+
+	destroyPQExpBuffer(query);
+}
+
+/*
+ * Create an ordinary enabled subscription named sub_name on conn,
+ * pointing at provider_dsn, over replication sets repsets (already a
+ * literal "{...}" array).  Used for every reverse subscription -- n3
+ * as provider -- created on a peer or on the source.  synchronize_data
+ * := false since the far side already has the data via the physical
+ * backup and catchup: the INIT/cswp sync path this would otherwise
+ * take only pauses apply workers on n3, the just-joined node, never on
+ * an existing live cluster member, so skipping it does not reintroduce
+ * the pause this design otherwise avoids throughout the forward
+ * catchup and cutover.
+ */
+static void
+create_subscription_on_conn(PGconn *conn, const char *sub_name,
+							const char *provider_dsn, const char *repsets,
+							const char *conn_label)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PGresult   *res;
+
+	printfPQExpBuffer(query,
+					  "SELECT spock.sub_create("
+					  "subscription_name := %s, provider_dsn := %s, "
+					  "replication_sets := %s, "
+					  "synchronize_structure := false, "
+					  "synchronize_data := false)",
+					  PQescapeLiteral(conn, sub_name, strlen(sub_name)),
+					  PQescapeLiteral(conn, provider_dsn, strlen(provider_dsn)),
+					  PQescapeLiteral(conn, repsets, strlen(repsets)));
+	res = debug_exec_sensitive(conn, query->data, "spock.sub_create");
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+	{
+		PQclear(res);
+		die(_("could not create subscription \"%s\" on %s: %s\n"),
+			sub_name, conn_label, PQerrorMessage(conn));
+	}
+	PQclear(res);
+
+	destroyPQExpBuffer(query);
+}
+
+/*
+ * A node -- peer or source -- in the reverse-subscription phase after
+ * cutover: create a reverse subscription, wait for it, verify
+ * dataflow in both directions.  The source is handled identically to
+ * a peer in all three, so one list lets each function loop once
+ * instead of a peer loop plus a near-identical source-only block.
+ * Fields borrow from existing storage (a PeerNodeInfo entry, or the
+ * source_dsn/source_node_name/state arguments); only the array itself
+ * is owned by the caller.
+ */
+typedef struct ReverseSubTarget
+{
+	const char *node_name;
+	const char *dsn;			/* connection string for this node */
+	const char *slot_name;		/* this node's inbound slot on n3 */
+	const char *sub_name;		/* n3's subscription from this node, or NULL */
+	bool	   *reverse_sub_created;	/* where to persist
+										 * reverse_sub_created */
+} ReverseSubTarget;
+
+/*
+ * Build the list above: every peer, in discovery order, then the
+ * source.  *num_targets_out is set to state->num_peers + 1.
+ * source_sub_name is the source's own subscription name -- the
+ * catchup subscription, still carrying source -> n3 dataflow after
+ * cutover -- or NULL if unused (only verify_bidirectional_dataflow()'s
+ * inbound leg watches it for 'disabled').  Caller must pg_free() the
+ * returned array.
+ */
+static ReverseSubTarget *
+build_reverse_sub_targets(BidirectionalState *state, const char *source_dsn,
+						  const char *source_node_name, const char *source_sub_name,
+						  int *num_targets_out)
+{
+	int			num_targets = state->num_peers + 1;
+	ReverseSubTarget *targets = pg_malloc(num_targets * sizeof(ReverseSubTarget));
+	int			i;
+
+	for (i = 0; i < state->num_peers; i++)
+	{
+		PeerNodeInfo *peer = &state->peers[i];
+
+		targets[i].node_name = peer->node_name;
+		targets[i].dsn = peer->dsn;
+		targets[i].slot_name = peer->slot_name;
+		targets[i].sub_name = peer->sub_name;
+		targets[i].reverse_sub_created = &peer->reverse_sub_created;
+	}
+
+	targets[state->num_peers].node_name = source_node_name;
+	targets[state->num_peers].dsn = source_dsn;
+	targets[state->num_peers].slot_name = state->source_slot_name;
+	targets[state->num_peers].sub_name = source_sub_name;
+	targets[state->num_peers].reverse_sub_created = &state->source_reverse_sub_created;
+
+	*num_targets_out = num_targets;
+	return targets;
+}
+
+/*
+ * "sub_<local_node_name>_<provider_node_name>": Spock's subscription
+ * naming convention, used both for a peer's or the source's reverse
+ * subscription to n3 (local = that node, provider = n3) and for n3's
+ * own subscription to a peer or the source (local = n3, provider =
+ * that node) -- not a free choice: cleanup_partial_state() hard-codes
+ * this exact pattern when dropping a reverse subscription, so getting
+ * the direction backwards would make cleanup silently no-op instead
+ * of dropping it.  Caller must pg_free() the result.
+ */
+static char *
+sub_name_for(const char *local_node_name, const char *provider_node_name)
+{
+	PQExpBuffer buf = createPQExpBuffer();
+	char	   *name;
+
+	printfPQExpBuffer(buf, "sub_%s_%s", local_node_name, provider_node_name);
+	name = pg_strdup(buf->data);
+	destroyPQExpBuffer(buf);
+
+	return name;
+}
+
+/*
+ * Create reverse subscriptions -- n3 as provider -- on every peer and
+ * on the source, so replication becomes bidirectional.  reverse_sub_created
+ * is persisted before each subscription is created, so a crash partway
+ * through this loop cannot leave --cleanup reading a manifest that shows an
+ * already-created reverse subscription as not-yet-created.
+ */
+static void
+create_reverse_subscriptions(BidirectionalState *state, const char *subscriber_name,
+							 const char *n3_dsn, const char *replication_sets,
+							 const char *source_dsn, const char *source_node_name,
+							 const char *dbname, const char *base_prov_connstr)
+{
+	PQExpBuffer repsets = createPQExpBuffer();
+	ReverseSubTarget *targets;
+	int			num_targets;
+	int			i;
+
+	printfPQExpBuffer(repsets, "{%s}", replication_sets);
+	targets = build_reverse_sub_targets(state, source_dsn, source_node_name, NULL, &num_targets);
+
+	for (i = 0; i < num_targets; i++)
+	{
+		PGconn	   *conn;
+		char	   *reverse_sub_name = sub_name_for(targets[i].node_name, subscriber_name);
+
+		print_msg(VERBOSITY_NORMAL,
+				  _("Creating reverse subscription \"%s\" on \"%s\"...\n"),
+				  reverse_sub_name, targets[i].node_name);
+
+		/*
+		 * Record the subscription before creating it, so a death in between
+		 * leaves --cleanup knowing to drop it (sub_drop tolerates a
+		 * subscription that was never created).
+		 */
+		*targets[i].reverse_sub_created = true;
+		write_manifest(state, subscriber_name, dbname, base_prov_connstr);
+
+		conn = connectdb(targets[i].dsn);
+		create_subscription_on_conn(conn, reverse_sub_name, n3_dsn,
+									repsets->data, targets[i].node_name);
+		PQfinish(conn);
+
+		maybe_test_fail_after("reverse_sub_created");
+		pg_free(reverse_sub_name);
+	}
+
+	pg_free(targets);
+	destroyPQExpBuffer(repsets);
+}
+
+/*
+ * Wait for every reverse subscription just created to reach
+ * 'replicating' -- polled on the node that owns it (a peer or the
+ * source), not on n3.  Also sanity-checks n3's own inbound slot count
+ * as a belt-and-suspenders cross-check: one inbound slot per peer plus
+ * the source, matching the reverse subscriptions just created.
+ */
+static void
+wait_for_reverse_subs_ready(BidirectionalState *state, PGconn *n3_conn,
+							const char *source_dsn, const char *source_node_name,
+							const char *subscriber_name, int stall_timeout, int max_wait)
+{
+	ReverseSubTarget *targets;
+	PGresult   *res;
+	int			num_targets;
+	int			slot_count;
+	int			i;
+
+	targets = build_reverse_sub_targets(state, source_dsn, source_node_name, NULL, &num_targets);
+
+	for (i = 0; i < num_targets; i++)
+	{
+		PGconn	   *conn;
+		char	   *reverse_sub_name = sub_name_for(targets[i].node_name, subscriber_name);
+
+		print_msg(VERBOSITY_NORMAL,
+				  _("Waiting for reverse subscription \"%s\" on \"%s\"...\n"),
+				  reverse_sub_name, targets[i].node_name);
+		conn = connectdb(targets[i].dsn);
+		wait_for_sub_replicating(conn, reverse_sub_name, stall_timeout, max_wait);
+		PQfinish(conn);
+		pg_free(reverse_sub_name);
+	}
+
+	res = debug_exec(n3_conn,
+					 "SELECT COUNT(*) FROM pg_replication_slots"
+					 " WHERE slot_type = 'logical' AND plugin = 'spock_output'");
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+	{
+		PQclear(res);
+		die(_("could not count inbound replication slots on n3: %s\n"),
+			PQerrorMessage(n3_conn));
+	}
+	slot_count = atoi(PQgetvalue(res, 0, 0));
+	PQclear(res);
+	if (slot_count < num_targets)
+		die(_("expected at least %d inbound replication slot(s) on n3 "
+			  "(one per peer plus the source), found %d\n"),
+			num_targets, slot_count);
+
+	pg_free(targets);
+}
+
+/*
+ * Confirm n3's marker n3_marker has reached remote_conn's own
+ * subscription from n3 -- i.e. that the reverse subscription actually
+ * delivers n3's changes outward, not just that sub_create() returned
+ * success.  Used for both a peer and the source below.
+ */
+static void
+verify_dataflow_from_n3(PGconn *remote_conn, const char *remote_node_name,
+						const char *subscriber_name, const char *n3_marker,
+						int stall_timeout, int max_wait)
+{
+	char	   *remote_origin_for_n3;
+	char	   *remote_sub_for_n3;
+	char		context_label[NAMEDATALEN * 2 + 32];
+
+	remote_origin_for_n3 = get_origin_name_for_node(remote_conn, subscriber_name,
+													remote_node_name, &remote_sub_for_n3);
+	snprintf(context_label, sizeof(context_label),
+			 "post-cutover dataflow (n3 -> %s)", remote_node_name);
+	wait_for_origin_progress(remote_conn, remote_origin_for_n3, n3_marker,
+							 remote_sub_for_n3, context_label, stall_timeout, max_wait);
+	pg_free(remote_origin_for_n3);
+	pg_free(remote_sub_for_n3);
+}
+
+/*
+ * Confirm remote_marker, emitted on a peer or the source, has reached
+ * n3 via slot_name/sub_name -- i.e. that the direct peer subscription
+ * or the catchup subscription still delivers inbound changes after
+ * cutover, not just that it reached 'replicating' once and then
+ * stalled.
+ */
+static void
+verify_dataflow_to_n3(PGconn *n3_conn, const char *remote_node_name,
+					  const char *remote_marker, const char *slot_name,
+					  const char *sub_name, int stall_timeout, int max_wait)
+{
+	char		context_label[NAMEDATALEN * 2 + 32];
+
+	snprintf(context_label, sizeof(context_label),
+			 "post-cutover dataflow (%s -> n3)", remote_node_name);
+	wait_for_origin_progress(n3_conn, slot_name, remote_marker, sub_name,
+							 context_label, stall_timeout, max_wait);
+}
+
+/*
+ * Prove bidirectional dataflow actually works, not just that every
+ * sub_create()/sub_enable() call so far returned success.  Reuses the
+ * exact two-hop-barrier mechanism -- a fresh sync_event() marker plus
+ * wait_for_origin_progress() -- in both directions, rather than any
+ * new SQL surface or a canary DML row the utility would have to pick
+ * a safe table for:
+ *
+ * n3 -> peers/source proves the reverse subscriptions actually deliver
+ * n3's own changes outward; peers/source -> n3 proves the direct peer
+ * subscriptions and the catchup subscription still deliver inbound
+ * changes after cutover, not just that they reached 'replicating'
+ * once and then stalled.
+ */
+static void
+verify_bidirectional_dataflow(BidirectionalState *state, PGconn *n3_conn,
+							  const char *source_dsn, const char *source_node_name,
+							  const char *source_sub_name, const char *subscriber_name,
+							  int stall_timeout, int max_wait)
+{
+	ReverseSubTarget *targets;
+	char	   *n3_marker;
+	int			num_targets;
+	int			i;
+
+	targets = build_reverse_sub_targets(state, source_dsn, source_node_name,
+										source_sub_name, &num_targets);
+
+	print_msg(VERBOSITY_NORMAL,
+			  _("Verifying n3's changes reach every peer and the source...\n"));
+	n3_marker = get_sync_event_lsn(n3_conn, "n3");
+
+	for (i = 0; i < num_targets; i++)
+	{
+		PGconn	   *conn = connectdb(targets[i].dsn);
+
+		verify_dataflow_from_n3(conn, targets[i].node_name, subscriber_name,
+								n3_marker, stall_timeout, max_wait);
+		PQfinish(conn);
+	}
+	pg_free(n3_marker);
+
+	print_msg(VERBOSITY_NORMAL,
+			  _("Verifying every peer's and the source's changes still reach "
+				"n3...\n"));
+	for (i = 0; i < num_targets; i++)
+	{
+		PGconn	   *conn = connectdb(targets[i].dsn);
+		char	   *remote_marker = get_sync_event_lsn(conn, targets[i].node_name);
+
+		PQfinish(conn);
+		verify_dataflow_to_n3(n3_conn, targets[i].node_name, remote_marker,
+							  targets[i].slot_name, targets[i].sub_name,
+							  stall_timeout, max_wait);
+		pg_free(remote_marker);
+	}
+
+	pg_free(targets);
 }
 
 /*
@@ -2299,6 +5857,85 @@ read_sysid(const char *data_dir)
 	pg_free(cf);
 	return res;
 }
+
+/*
+ * Assign data_dir a fresh system identifier, since a physical clone
+ * otherwise keeps the source's -- risking stray WAL from one cluster
+ * being mistaken for the other's, and leaving system_identifier useless
+ * for proving --subscriber-dsn actually reaches this node.  Called with
+ * the subscriber stopped, right after promotion and before any catalog
+ * mutation.
+ *
+ * pg_resetwal alone does NOT do this: it only regenerates
+ * system_identifier when it can't read an existing control file at all
+ * (verified empirically against a valid, cleanly-shut-down cluster).
+ * The identifier is overwritten directly in the control file here;
+ * pg_resetwal is run afterward (run_pg_resetwal()) only to relabel the
+ * existing WAL segments to match.
+ *
+ * Returns the new identifier as a string (caller must free()), matching
+ * read_sysid()'s convention.
+ */
+static char *
+reset_subscriber_sysid(const char *data_dir)
+{
+	ControlFileData *cf;
+	bool		crc_ok;
+	struct timeval tv;
+	char	   *result = (char *) pg_malloc0(33);
+
+	cf = get_controlfile(data_dir, &crc_ok);
+	if (!crc_ok)
+		die(_("control file of \"%s\" appears to be corrupt\n"), data_dir);
+
+	/* Same formula used to assign a system identifier at initdb time. */
+	gettimeofday(&tv, NULL);
+	cf->system_identifier = ((uint64) tv.tv_sec) << 32;
+	cf->system_identifier |= ((uint64) tv.tv_usec) << 12;
+	cf->system_identifier |= getpid() & 0xFFF;
+
+	update_controlfile(data_dir, cf, true);
+
+	snprintf(result, 33, UINT64_FORMAT, cf->system_identifier);
+	pg_free(cf);
+
+	return result;
+}
+
+/*
+ * Relabel data_dir's existing WAL segments to match the system
+ * identifier reset_subscriber_sysid() just wrote to the control file
+ * (see that function's comment for why both steps are needed).  Must
+ * run after reset_subscriber_sysid(), with the subscriber stopped.
+ */
+static void
+run_pg_resetwal(const char *data_dir)
+{
+	int			ret;
+	PQExpBuffer cmd = createPQExpBuffer();
+	char	   *exec_path = find_other_exec_or_die(argv0, "pg_resetwal");
+
+	append_shell_arg(cmd, exec_path);
+	appendPQExpBufferStr(cmd, " -D ");
+	append_shell_arg(cmd, data_dir);
+
+	print_msg(VERBOSITY_DEBUG, _("Running pg_resetwal: %s.\n"), cmd->data);
+	ret = system(cmd->data);
+	die_if_time_to_stop();
+
+	destroyPQExpBuffer(cmd);
+
+	if (WIFEXITED(ret) && WEXITSTATUS(ret) == 0)
+		return;
+	if (WIFEXITED(ret))
+		die(_("pg_resetwal failed with exit status %d, cannot continue.\n"), WEXITSTATUS(ret));
+	else if (WIFSIGNALED(ret))
+		die(_("pg_resetwal exited with signal %d, cannot continue"), WTERMSIG(ret));
+	else
+		die(_("pg_resetwal exited for an unknown reason (system() returned %d)"), ret);
+}
+
+
 
 /*
  * Find the pgport and try a connection

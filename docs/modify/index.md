@@ -10,3 +10,7 @@ There are several tools and scripts you can use to add a node to a cluster; the 
 
 [pgBackRest](add_node_pgbackrest.md) is an open-source tool that you can use to add a node to a replicating cluster with minimal interruption.
 
+* **Use spock_create_subscriber to Clone a Provider or Join a Multi-Master Cluster**
+
+[`spock_create_subscriber`](../creating_subscriber_nodes.md) clones a node with `pg_basebackup` and starts the copy as a Spock subscriber; with `--bidirectional` it joins the new node to an existing multi-master cluster, subscribing it to every existing node and every existing node to it.
+

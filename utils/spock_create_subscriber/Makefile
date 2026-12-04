@@ -12,7 +12,7 @@ PG_LDFLAGS = -lpq -L$(shell $(PG_CONFIG) --libdir)
 spock_fe.c: ../../src/spock_fe.c
 	ln -sf $< $@
 EXTRA_CLEAN = spock_fe.c
-OBJS = spock_create_subscriber.o common.o preflight.o spock_fe.o
+OBJS = spock_create_subscriber.o common.o manifest.o preflight.o spock_fe.o
 
 # PGXS
 PGXS := $(shell $(PG_CONFIG) --pgxs)

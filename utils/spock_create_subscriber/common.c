@@ -204,6 +204,109 @@ ensure_trailing_newline(const char *path)
 	close(fd);
 }
 
+/*
+ * Free space, in bytes, available to us on the filesystem holding path, which
+ * may not exist yet: the nearest existing ancestor of the absolute path is
+ * measured.  Returns false, after saying so, if that cannot be done.
+ */
+bool
+free_bytes_at_path(const char *path_in, uint64 *avail)
+{
+	char	   *path;
+	struct statvfs sv;
+
+	if (is_absolute_path(path_in))
+		path = pg_strdup(path_in);
+	else
+	{
+		char		cwd[MAXPGPATH];
+
+		if (getcwd(cwd, sizeof(cwd)) == NULL)
+		{
+			print_msg(VERBOSITY_NORMAL,
+					  _("WARNING: not checking free disk space for \"%s\": "
+						"could not get the current directory: %s\n"),
+					  path_in, strerror(errno));
+			return false;
+		}
+		path = psprintf("%s/%s", cwd, path_in);
+	}
+
+	while (statvfs(path, &sv) != 0)
+	{
+		if (errno != ENOENT || strlen(path) <= 1)
+		{
+			print_msg(VERBOSITY_NORMAL,
+					  _("WARNING: not checking free disk space for \"%s\": "
+						"could not stat \"%s\": %s\n"),
+					  path_in, path, strerror(errno));
+			pg_free(path);
+			return false;
+		}
+		get_parent_directory(path);
+	}
+	pg_free(path);
+	*avail = (uint64) sv.f_bavail * (uint64) sv.f_frsize;
+	return true;
+}
+
+/*
+ * Value of the last "key = value" line for key in a postgresql.conf-style
+ * file, or NULL if there is none.  Handles optional '=', single quotes and
+ * trailing comments; it is enough for the plain integer settings read here.
+ */
+char *
+conf_file_last_value(const char *path, const char *key)
+{
+	FILE	   *f = fopen(path, "r");
+	char		line[1024];
+	char	   *val = NULL;
+	size_t		klen = strlen(key);
+
+	if (f == NULL)
+		return NULL;
+	while (fgets(line, sizeof(line), f) != NULL)
+	{
+		char	   *p = line;
+		char	   *end;
+
+		while (isspace((unsigned char) *p))
+			p++;
+		if (pg_strncasecmp(p, key, klen) != 0)
+			continue;
+		p += klen;
+		if (!isspace((unsigned char) *p) && *p != '=')
+			continue;
+		while (isspace((unsigned char) *p))
+			p++;
+		if (*p == '=')
+			p++;
+		while (isspace((unsigned char) *p))
+			p++;
+		if (*p == '\'')
+		{
+			p++;
+			end = strchr(p, '\'');
+			if (end == NULL)
+				continue;
+			*end = '\0';
+		}
+		else
+		{
+			end = strchr(p, '#');
+			if (end != NULL)
+				*end = '\0';
+			end = p + strlen(p);
+			while (end > p && isspace((unsigned char) end[-1]))
+				*--end = '\0';
+		}
+		pg_free(val);
+		val = pg_strdup(p);
+	}
+	fclose(f);
+	return val;
+}
+
 char *
 get_connstr_dbname(char *connstr)
 {
@@ -748,4 +851,23 @@ connectdb(const char *connstr)
 			PQerrorMessage(conn), redacted_connstr(connstr));
 
 	return conn;
+}
+
+/*
+ * Test-only hook: abort the join right after a named Phase 3 step, if the
+ * caller asked for it via SPOCK_CREATE_SUBSCRIBER_TEST_FAIL_AFTER.
+ *
+ * This exists so TAP tests can exercise --cleanup recovery at each of the
+ * post-catchup cutover steps (coverage barrier, forwarding teardown, peer
+ * sub enable, reverse subscriptions, and the final verification) without
+ * relying on racy external SIGKILL timing. It has no effect unless that
+ * environment variable is set, so it is inert in production use.
+ */
+void
+maybe_test_fail_after(const char *step_name)
+{
+	const char *fail_after = getenv("SPOCK_CREATE_SUBSCRIBER_TEST_FAIL_AFTER");
+
+	if (fail_after != NULL && strcmp(fail_after, step_name) == 0)
+		die(_("test-injected failure after step \"%s\"\n"), step_name);
 }
