@@ -82,3 +82,5 @@ test: 129_resync_catchup_transaction
 test: 130_sync_standby_subscriber
 test: 125_add_node_progress_snapshot
 test: 126_add_node_progress_pause_expired
+test: 131_group_slots
+test: 132_group_slots_mesh

@@ -3689,6 +3689,7 @@ SpockExceptionLog
 SpockExceptionLogging
 SpockGroupEntry
 SpockGroupKey
+SpockGroupSlotSafetyMode
 SpockInterface
 SpockLocalNode
 SpockLogVerbosity
