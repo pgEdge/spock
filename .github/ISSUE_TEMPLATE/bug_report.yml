@@ -1,0 +1,118 @@
+name: Bug report
+description: Report a problem with Spock
+labels: ["needs-triage"]
+type: Bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Only the Spock version and a short description are required. Fill in whatever else you can.
+
+  - type: input
+    id: spock-version
+    attributes:
+      label: Spock version
+      description: Run `SELECT spock.spock_version();` on the node that has the problem.
+      placeholder: e.g. 5.0.0
+    validations:
+      required: true
+
+  - type: input
+    id: postgres-version
+    attributes:
+      label: Postgres version
+      description: Run `SELECT version();`. Tell us if the nodes run different versions.
+      placeholder: e.g. 17.2
+    validations:
+      required: false
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, cloud or on-prem, number of nodes, anything else relevant.
+      placeholder: e.g. Ubuntu 24.04, 3-node cluster on AWS
+    validations:
+      required: false
+
+  - type: dropdown
+    id: problem-type
+    attributes:
+      label: Type of problem
+      options:
+        - Crash or hang
+        - Error message
+        - Wrong or missing data
+        - Replication lag or conflicts
+        - Adding or removing a node
+        - DDL replication
+        - Install, build or upgrade
+        - Performance
+        - Other
+    validations:
+      required: false
+
+  - type: textarea
+    id: actual-problem
+    attributes:
+      label: What went wrong?
+      description: Describe what you saw, including any error messages.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce (if known)
+      description: Skip this if it happened unexpectedly or you're not sure what triggered it.
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: false
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: Skip this if it's obvious (for example, it shouldn't crash).
+    validations:
+      required: false
+
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: How often does it happen?
+      options:
+        - Every time
+        - Sometimes
+        - Happened once
+        - Not sure
+    validations:
+      required: false
+
+  - type: input
+    id: last-good-version
+    attributes:
+      label: Last version where this worked (if any)
+      placeholder: e.g. worked on 5.0.3, broke after upgrade to 5.0.4
+    validations:
+      required: false
+
+  - type: textarea
+    id: configuration
+    attributes:
+      label: Spock configuration (if applicable)
+      description: If you can, paste the output of `SELECT name, setting FROM pg_settings WHERE name LIKE 'spock.%';` and `SELECT * FROM spock.sub_show_status();`. Remove passwords and host names from any DSN.
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Paste relevant log output, or drag and drop a log file here. Remove passwords, host names and private row data first.
+    validations:
+      required: false

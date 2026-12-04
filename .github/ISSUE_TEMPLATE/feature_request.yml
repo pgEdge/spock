@@ -1,0 +1,41 @@
+name: Feature request
+description: Suggest a new feature or improvement for Spock
+labels: ["needs-triage"]
+type: Feature
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Tell us as much as you can.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve?
+      description: Describe your use case. Knowing the "why" helps us find the best solution.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How you'd like it to work, if you have an idea.
+    validations:
+      required: false
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Workarounds or alternatives
+      description: Anything you're doing today instead, or other approaches you've considered.
+    validations:
+      required: false
+
+  - type: input
+    id: spock-version
+    attributes:
+      label: Spock version you're using
+      placeholder: e.g. 5.0.0
+    validations:
+      required: false

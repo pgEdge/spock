@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/pgEdge/spock/security/policy
+    about: Please do not open a public issue. Report it as described in SECURITY.md.
+  - name: Documentation
+    url: https://docs.pgedge.com
+    about: Guides and reference for Spock.
