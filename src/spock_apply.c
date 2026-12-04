@@ -91,6 +91,7 @@
 #include "spock_exception_handler.h"
 #include "spock_common.h"
 #include "spock_readonly.h"
+#include "spock_startup.h"
 #include "spock.h"
 #include "spock_injection.h"
 #include "spock_jsonb_utils.h"
@@ -4022,6 +4023,12 @@ stream_replay:
 				}
 			}
 
+			/*
+			 * An idle provider sends nothing, so the startup drain is also
+			 * looked at on every wakeup.
+			 */
+			spock_startup_apply_progress(last_received, in_remote_transaction);
+
 			Assert(CurrentMemoryContext == MessageContext);
 
 			for (;;)
@@ -4287,6 +4294,8 @@ stream_replay:
 
 			if (!in_remote_transaction)
 				process_syncing_tables(last_received);
+
+			spock_startup_apply_progress(last_received, in_remote_transaction);
 
 			/* We must not have switched out of MessageContext by mistake */
 			Assert(CurrentMemoryContext == MessageContext);
@@ -5234,8 +5243,18 @@ spock_apply_main(Datum main_arg)
 	spock_init_progress_state(origin_startpos);
 
 	/* Start the replication. */
-	streamConn = spock_connect_replica(MySubscription->origin_if->dsn,
-									   MySubscription->slot_name, NULL);
+	/* A provider that cannot be reached shows up in the startup drain. */
+	PG_TRY();
+	{
+		streamConn = spock_connect_replica(MySubscription->origin_if->dsn,
+										   MySubscription->slot_name, NULL);
+	}
+	PG_CATCH();
+	{
+		spock_startup_apply_connect_failed();
+		PG_RE_THROW();
+	}
+	PG_END_TRY();
 
 	repsets = stringlist_to_identifierstr(MySubscription->replication_sets);
 	origins = stringlist_to_identifierstr(MySubscription->forward_origins);
@@ -5259,6 +5278,8 @@ spock_apply_main(Datum main_arg)
 	request_initial_status_update(streamConn, origin_startpos);
 
 	CommitTransactionCommand();
+
+	spock_startup_apply_attach();
 
 	/*
 	 * Do an initial leak check with reporting off; we don't want to see these
