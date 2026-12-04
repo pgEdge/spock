@@ -1,3 +1,7 @@
+CleanupDropOutcome
+RemoteInfo
+SubscriberCreateContext
+VerbosityLevelEnum
 __m128i
 __m512i
 __mmask64
