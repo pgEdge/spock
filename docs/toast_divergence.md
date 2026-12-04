@@ -94,6 +94,16 @@ the sender wrote itself, where it compares sizes only. With stamps off,
 every candidate row is recorded, and a row last written by the sending node
 is never recorded (see below).
 
+Reading stamps opens TOAST tables that replication did not read before.
+When a TOAST table, its index or `pg_commit_ts` on the provider is damaged
+so that a stamp cannot be read, the walsender fails at the same change each
+time it reconnects, and every subscriber of that node stops there. Turn
+`spock.toast_divergence_stamps` off on that provider to let replication
+continue, then repair the damage. On a subscriber with detection on, the
+same damage there makes the change fail to apply, and
+`spock.exception_behaviour` handles it like any other apply error; turn
+`spock.toast_divergence_detection` off on that node.
+
 A row last written before the subscription the change arrives on was created
 is not recorded. That covers the rows copied by the initial table sync when
 a node joins, which carry an epoch commit timestamp, and data restored
@@ -139,7 +149,9 @@ the cap until it is removed; delete it from `spock.toast_suspect` by its
 
 Each row recorded, or recorded again, is written in its own subtransaction,
 so a failure to record it only logs a warning and never discards the change
-being applied. Each such subtransaction takes a transaction id. A remote
+being applied. Each apply worker logs that warning at most once an hour,
+with the number of failures it did not log since the previous one. Each
+such subtransaction takes a transaction id. A remote
 transaction that records more than 64 rows overflows PostgreSQL's
 per-backend subtransaction cache, which slows snapshots on the node until
 that transaction commits. With version stamps only rows that really differ
@@ -239,3 +251,9 @@ itself. Spock does not allow a direct subscription to the originating node
 while forwarding is active, so such an entry is kept with no winner
 subscription and a `last_error` saying so. Use ACE to compare the row with
 the originating node, then `spock.toast_divergence_clear()`.
+
+The stamps on such a change come from the forwarding node's own values, so
+equal stamps mean only that this node holds what the forwarding node holds.
+If both hold a value that is stale against the originating node, nothing is
+recorded here. If the forwarding node is the stale one, this node is
+recorded although its value is the right one.

@@ -696,7 +696,10 @@ only when both stamps can be read. `SIGHUP`. Stamps are read from
 for the transaction that wrote a value: values older than about
 `autovacuum_freeze_max_age` transactions have none and fall back to the older
 rule, though after about four billion transactions a frozen value can read a
-newer transaction's stamp, which records a row needlessly.
+newer transaction's stamp, which records a row needlessly. If damage to a
+TOAST table or `pg_commit_ts` makes a walsender fail every time it reads a
+stamp, turning this off lets replication continue; see
+[Detecting TOAST Divergence](toast_divergence.md).
 
 ### `spock.toast_divergence_max_suspects`
 

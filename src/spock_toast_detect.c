@@ -42,9 +42,14 @@
 /* Last: it redefines core macros such as WaitLatch() on some majors. */
 #include "spock_compat.h"
 
-/* One cap warning per apply worker per hour. */
-#define CAP_WARNING_INTERVAL_USEC	(60L * 60L * USECS_PER_SEC)
+/*
+ * At most one cap warning, and one warning that recording failed, per apply
+ * worker per hour.  The second counts the failures it did not log.
+ */
+#define WARNING_INTERVAL_USEC	(60L * 60L * USECS_PER_SEC)
 static TimestampTz last_cap_warning = 0;
+static TimestampTz last_record_warning = 0;
+static long long record_failures_unlogged = 0;
 
 /* Cache suspect_table_at_cap()'s answer for this long per apply worker. */
 #define CAP_PROBE_INTERVAL_USEC	(10L * USECS_PER_SEC)
@@ -405,7 +410,7 @@ suspect_record_cb(void *arg)
 
 		if (SPI_processed == 0 &&
 			(last_cap_warning == 0 ||
-			 now - last_cap_warning > CAP_WARNING_INTERVAL_USEC))
+			 now - last_cap_warning > WARNING_INTERVAL_USEC))
 		{
 			ereport(WARNING,
 					(errmsg("spock.toast_suspect has reached the cap of %d rows; not recording more suspects",
@@ -696,6 +701,7 @@ spock_toast_suspect_record(SpockRelation *rel, TupleTableSlot *newslot,
 	 * only on an I/O error reading the TOAST index or heap or pg_commit_ts,
 	 * or on pg_commit_ts truncated under the read (spock_toast_stamp.c), and
 	 * such an error is treated like any other error applying the change.
+	 * Damage that fails every time is a reason to turn detection off here.
 	 *
 	 * This hook runs in the middle of applying a replicated transaction, and
 	 * with spock.exception_behaviour set to transdiscard, the default, an
@@ -705,9 +711,33 @@ spock_toast_suspect_record(SpockRelation *rel, TupleTableSlot *newslot,
 	 * the entry still disappears if the apply transaction later aborts.
 	 */
 	if (!run_in_subxact(suspect_record_cb, &arg, &record_err))
-		ereport(WARNING,
-				(errmsg("could not record TOAST suspect for relation %u: %s",
-						arg.relid, record_err)));
+	{
+		TimestampTz now = GetCurrentTimestamp();
+
+		/*
+		 * A failure that does not go away, such as a key too large for the
+		 * index, fails on every update of the row, so warn at most once an
+		 * hour.
+		 */
+		if (last_record_warning == 0 ||
+			now - last_record_warning > WARNING_INTERVAL_USEC)
+		{
+			if (record_failures_unlogged > 0)
+				ereport(WARNING,
+						(errmsg("could not record TOAST suspect for relation %u: %s",
+								arg.relid, record_err),
+						 errdetail("%lld earlier failures to record a TOAST suspect were not logged.",
+								   record_failures_unlogged)));
+			else
+				ereport(WARNING,
+						(errmsg("could not record TOAST suspect for relation %u: %s",
+								arg.relid, record_err)));
+			last_record_warning = now;
+			record_failures_unlogged = 0;
+		}
+		else
+			record_failures_unlogged++;
+	}
 
 	suspect_columns_free(&cols);
 	if (arg.pkey)

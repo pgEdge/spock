@@ -213,8 +213,11 @@ reader_open(ToastStampReader *reader, Oid toastrelid)
  * false).  ERROR paths that remain: an I/O error reading the index, heap or
  * pg_commit_ts (SimpleLruReadPage_ReadOnly()), pg_commit_ts truncated
  * between its range check and the read, or the relation's file truncated
- * between relation_file_usable() and the read.  All are rare, and a
- * walsender that errors reconnects and falls back on retry.
+ * between relation_file_usable() and the read.  All are rare.  A
+ * walsender that errors reconnects and decodes the same change again, so a
+ * retry gets past only the races: damage to the index, heap or pg_commit_ts
+ * fails at the same change every time, and replication from this node stops
+ * there until spock.toast_divergence_stamps is turned off.
  * TransactionIdGetCommitTsData() also ERRORs when commit timestamps are
  * inactive although the GUC reads on, which happens on a standby; hence the
  * RecoveryInProgress() check.
