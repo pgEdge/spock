@@ -311,6 +311,120 @@ my $resumed = wait_until(15, 1, sub {
 ok($resumed, 'publisher slot advances after the sync standby resumes');
 
 # ==========================================================================
+# 9b. A hold released after its commit left the local flush tracking
+#
+# The apply worker forgets a commit once it is flushed locally.  If the
+# standby releases the commit only after that, while a later commit is still
+# unflushed locally, the local tracking has no flush position to give, and
+# the feedback must still report the released commit.
+#
+#   - Pause the standby's walreceiver, so no hold is released, and n2's
+#     walwriter, so the apply worker's commits (synchronous_commit off) stay
+#     unflushed.
+#   - Apply A, then flush n2's WAL with a checkpoint: A is flushed locally
+#     but still held.
+#   - Apply B: the apply worker forgets A, and B stays unflushed.
+#   - Resume the walreceiver: A is released, B is not.
+# ==========================================================================
+psql_or_bail(2, "ALTER SYSTEM SET autovacuum = off");
+psql_or_bail(2, "SELECT pg_reload_conf()");
+
+our $ww_pid = scalar_query(2,
+    "SELECT pid FROM pg_stat_activity WHERE backend_type = 'walwriter'");
+$ww_pid =~ s/\s+//g;
+ok($ww_pid =~ /^\d+$/, "found n2 walwriter pid ($ww_pid)");
+my $ww_stopped = 1;
+END { kill('CONT', $ww_pid) if $ww_stopped && defined $ww_pid && $ww_pid =~ /^\d+$/; }
+
+$wr_pid = qport($pg_bin, $host, $standby_port, $dbname, $db_user,
+    "SELECT pid FROM pg_stat_wal_receiver");
+$wr_pid =~ s/\s+//g;
+$wr_stopped = 1;
+kill('STOP', $wr_pid);
+kill('STOP', $ww_pid);
+
+psql_or_bail(1, "INSERT INTO hold_test VALUES (10, 'flushed_then_released')");
+ok(wait_until(30, 1, sub {
+    my $v = scalar_query(2, "SELECT v FROM hold_test WHERE id = 10");
+    $v =~ s/\s+//g;
+    return $v eq 'flushed_then_released';
+}), 'row A applied locally on n2');
+my $a_end = scalar_query(2,
+    "SELECT max(remote_lsn) FROM pg_replication_origin_status "
+  . "WHERE external_id <> ''");
+$a_end =~ s/\s+//g;
+
+# A checkpoint flushes all WAL written so far, A's commit included.
+psql_or_bail(2, "CHECKPOINT");
+my $flush_before_b = scalar_query(2, "SELECT pg_current_wal_flush_lsn()");
+$flush_before_b =~ s/\s+//g;
+
+psql_or_bail(1, "INSERT INTO hold_test VALUES (11, 'unflushed')");
+ok(wait_until(30, 1, sub {
+    my $v = scalar_query(2, "SELECT v FROM hold_test WHERE id = 11");
+    $v =~ s/\s+//g;
+    return $v eq 'unflushed';
+}), 'row B applied locally on n2');
+my $b_end = scalar_query(2,
+    "SELECT max(remote_lsn) FROM pg_replication_origin_status "
+  . "WHERE external_id <> ''");
+$b_end =~ s/\s+//g;
+ok($a_end =~ m{^[0-9A-F]+/[0-9A-F]+$} && $b_end ne $a_end,
+    "A ends at $a_end and B at $b_end on n1");
+
+# B was written after the checkpoint, so it is unflushed while n2's flush
+# position has not moved.  Something other than the walwriter may flush it;
+# the checks that need B unflushed are then skipped, not failed.
+my $b_unflushed = sub {
+    my $f = scalar_query(2, "SELECT pg_current_wal_flush_lsn()");
+    $f =~ s/\s+//g;
+    return $f eq $flush_before_b;
+};
+
+kill('CONT', $wr_pid);
+$wr_stopped = 0;
+
+# Read the slot first: if B is still unflushed afterwards, it was then.
+my ($reached_a, $passed_b, $b_flushed) = (0, 0, 0);
+wait_until(30, 1, sub {
+    my $r = scalar_query(1,
+        "SELECT bool_and(confirmed_flush_lsn >= '$a_end'::pg_lsn)::int "
+      . "|| ',' || bool_or(confirmed_flush_lsn >= '$b_end'::pg_lsn)::int "
+      . "FROM pg_replication_slots WHERE $slot_where");
+    $r =~ s/\s+//g;
+    if (!$b_unflushed->()) {
+        $b_flushed = 1;
+        return 1;
+    }
+    ($reached_a, $passed_b) = split(/,/, $r);
+    return $reached_a eq '1';
+});
+
+SKIP: {
+    skip 'B was flushed on n2 by something else; this run cannot tell '
+       . 'the released position from the local one', 2
+        if $b_flushed;
+
+    is($reached_a, '1', 'publisher slot reaches the released commit A '
+                      . 'while the later commit B is still unflushed on n2');
+    is($passed_b, '0',
+       'publisher slot does not pass B, which n2 has not flushed');
+}
+
+kill('CONT', $ww_pid);
+$ww_stopped = 0;
+ok(wait_until(30, 1, sub {
+    my $r = scalar_query(1,
+        "SELECT bool_and(confirmed_flush_lsn >= '$b_end'::pg_lsn) "
+      . "FROM pg_replication_slots WHERE $slot_where");
+    $r =~ s/\s+//g;
+    return $r eq 't';
+}), 'publisher slot reaches B once n2 flushes it');
+
+psql_or_bail(2, "ALTER SYSTEM RESET autovacuum");
+psql_or_bail(2, "SELECT pg_reload_conf()");
+
+# ==========================================================================
 # 10. A subscriber of another node named next to the physical standby
 #
 # n1 subscribes to n2 and n2 lists that subscription together with the

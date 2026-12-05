@@ -40,6 +40,7 @@
 
 #include "optimizer/planner.h"
 #include "postmaster/interrupt.h"
+#include "access/xlog_internal.h"
 #include "access/xloginsert.h"
 #include "replication/origin.h"
 #include "replication/reorderbuffer.h"
@@ -3659,6 +3660,33 @@ append_feedback_position(XLogRecPtr local_commit_lsn, XLogRecPtr remote_commit_l
 }
 
 /*
+ * The end of the last WAL record inserted.
+ *
+ * GetXLogInsertRecPtr() gives the start of the next record.  When the last
+ * record ended exactly on a page boundary, that lies after the next page's
+ * header, which XLogFlush() cannot reach until more WAL is written, so step
+ * back to the boundary.  The next record starts right after a page header
+ * only in that case: a record that crosses into a page puts its remaining
+ * data after the header first.
+ *
+ * Core has GetXLogInsertEndRecPtr() for this, but only from 15.18, 16.14,
+ * 17.10 and 18.4, and a library built against it does not load on an older
+ * server of the same major version.
+ */
+static XLogRecPtr
+insert_end_rec_ptr(void)
+{
+	XLogRecPtr	ptr = GetXLogInsertRecPtr();
+
+	if (XLogSegmentOffset(ptr, wal_segment_size) == SizeOfXLogLongPHD)
+		ptr -= SizeOfXLogLongPHD;
+	else if (ptr % XLOG_BLCKSZ == SizeOfXLogShortPHD)
+		ptr -= SizeOfXLogShortPHD;
+
+	return ptr;
+}
+
+/*
  * Reconstruct the sync-standby hold for a freshly started apply worker.
  *
  * The hold queue lives in memory, but the replication origin the worker
@@ -3676,10 +3704,7 @@ append_feedback_position(XLogRecPtr local_commit_lsn, XLogRecPtr remote_commit_l
  *
  * The standby only receives WAL that has been flushed locally, and the WAL
  * writer may leave the tail unflushed on an idle node.  Flush up to the end
- * of the last inserted record and gate on the resulting flush position.  The
- * insert position (start of the next record) cannot be used: at a page
- * boundary it lies after the next page's header, which XLogFlush() cannot
- * reach, and the standby cannot flush to it either.
+ * of the last inserted record and gate on the resulting flush position.
  */
 static void
 queue_startup_sync_hold(XLogRecPtr remote_startpos)
@@ -3695,7 +3720,7 @@ queue_startup_sync_hold(XLogRecPtr remote_startpos)
 	syncpos = (RemoteSyncPosition *) palloc0(sizeof(RemoteSyncPosition));
 	MemoryContextSwitchTo(oldctx);
 
-	XLogFlush(GetXLogInsertEndRecPtr());
+	XLogFlush(insert_end_rec_ptr());
 	syncpos->local_commit_lsn = GetFlushRecPtr(NULL);
 	syncpos->remote_recvpos = remote_startpos;
 	syncpos->remote_writepos = remote_startpos;
@@ -3711,9 +3736,10 @@ queue_startup_sync_hold(XLogRecPtr remote_startpos)
 /*
  * Walk the queue of sync-replica holds populated by append_feedback_position()
  * and release any whose LOCAL commit has been flushed on the local sync
- * standby.  For each released entry we overwrite the caller's *recvpos /
- * *writepos / *flushpos with the entry's REMOTE positions -- those are
- * what go into the standby-status reply to the publisher.
+ * standby.  The caller's *recvpos / *writepos / *flushpos are raised to the
+ * REMOTE end position of each released entry -- those are what go into the
+ * standby-status reply to the publisher.  *max_recvpos is set to the remote
+ * position of the last hold still queued.
  */
 static void
 get_feedback_position(XLogRecPtr *recvpos, XLogRecPtr *writepos, XLogRecPtr *flushpos, XLogRecPtr *max_recvpos)
@@ -3773,10 +3799,19 @@ get_feedback_position(XLogRecPtr *recvpos, XLogRecPtr *writepos, XLogRecPtr *flu
 				 LSN_FORMAT_ARGS(*flushpos));
 			dlist_delete(iter1.cur);
 			pfree(syncpos);
-			syncpos = NULL;
 		}
-		if (syncpos != NULL)
+		else
+		{
+			/*
+			 * The queue is ordered by local LSN, so no later hold can be
+			 * released either.  Stop here rather than walk a queue that grows
+			 * by one entry per commit while the standby is down.
+			 */
+			syncpos = dlist_tail_element(RemoteSyncPosition, node,
+										 &sync_replica_lsn);
 			*max_recvpos = syncpos->remote_recvpos;
+			break;
+		}
 	}
 }
 
@@ -3860,15 +3895,20 @@ send_feedback(PGconn *conn, XLogRecPtr recvpos, int64 now, bool force)
 	 * slot past changes that a failover of this node would lose.  When
 	 * nothing is held, the above behaviour is kept so that positions carrying
 	 * no applied change are still acknowledged.
+	 *
+	 * Report the released write and flush positions even when
+	 * get_flush_position() gives less.  It forgets a commit once the commit
+	 * is flushed locally, so with a later commit not yet flushed it can give
+	 * nothing at all for a commit the standby has since released.  What the
+	 * standby has flushed is flushed here too, since it only receives WAL
+	 * that is.
 	 */
 	if (sync_defined && !dlist_is_empty(&sync_replica_lsn))
 	{
 		if (recvpos > released_recvpos)
 			recvpos = released_recvpos;
-		if (writepos > released_writepos)
-			writepos = released_writepos;
-		if (flushpos > released_flushpos)
-			flushpos = released_flushpos;
+		writepos = released_writepos;
+		flushpos = released_flushpos;
 
 		/* Never go backwards relative to what was already reported */
 		if (recvpos < last_recvpos)
