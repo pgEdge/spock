@@ -80,5 +80,8 @@ test: 122_failover_slot_idle_primary
 test: 123_failover_slot_receive_behind
 test: 129_resync_catchup_transaction
 test: 130_sync_standby_subscriber
+test: 131_sync_standby_mutual_subscribers
+test: 132_sync_standby_quorum
 test: 125_add_node_progress_snapshot
 test: 126_add_node_progress_pause_expired
+test: 124_sync_standby_feedback_hold
