@@ -23,6 +23,7 @@
 #include "storage/ipc.h"
 #include "storage/lmgr.h"
 #include "storage/proc.h"
+#include "storage/procarray.h"
 #include "utils/builtins.h"
 #include "utils/datetime.h"
 #include "utils/guc.h"
@@ -949,6 +950,31 @@ spock_walsender_slot_is_logical(pid_t pid)
 
 	return logical;
 }
+
+/*
+ * Is the walsender with this pid known to be physical?
+ *
+ * The slot lookup above cannot tell: a logical walsender releases its slot
+ * before it leaves the streaming state, and a physical one may hold no slot
+ * at all.  Counting a logical walsender as physical would let a subscriber's
+ * flush release a hold the physical standbys have not flushed, so ask for
+ * positive evidence instead.  A logical walsender is always connected to a
+ * database, a physical standby's is not.  A walsender that has exited is not
+ * known to be anything.
+ */
+static bool
+walsender_is_physical(pid_t pid)
+{
+	PGPROC	   *proc;
+	bool		physical;
+
+	LWLockAcquire(ProcArrayLock, LW_SHARED);
+	proc = BackendPidGetProcWithLock(pid);
+	physical = proc != NULL && proc->databaseId == InvalidOid;
+	LWLockRelease(ProcArrayLock);
+
+	return physical;
+}
 #endif
 
 /*
@@ -987,16 +1013,30 @@ static int
 count_physical_members(void)
 {
 	const char *member = SyncRepConfig->member_names;
+	const char *end = (const char *) SyncRepConfig + SyncRepConfig->config_size;
 	int			nphysical = 0;
 	int			i;
 
+	/*
+	 * member_names holds nmembers NUL-terminated names back to back, and
+	 * config_size covers them all.  Bound each name by the end of the block
+	 * all the same.  A name running past it cannot happen; if it did, count
+	 * it like a wildcard, which keeps the holds rather than dropping them.
+	 */
 	for (i = 0; i < SyncRepConfig->nmembers; i++)
 	{
+		size_t		len;
+
+		if (member >= end)
+			return INT_MAX;
+		len = strnlen(member, end - member);
+		if (len == (size_t) (end - member))
+			return INT_MAX;
 		if (strcmp(member, "*") == 0)
 			return INT_MAX;
 		if (!is_logical_slot_name(member))
 			nphysical++;
-		member += strlen(member) + 1;
+		member += len + 1;
 	}
 	return nphysical;
 }
@@ -1090,7 +1130,7 @@ spock_physical_sync_flush_lsn(void)
 			continue;
 
 #if PG_VERSION_NUM < 160000
-		logical = spock_walsender_slot_is_logical(pid);
+		logical = !walsender_is_physical(pid);
 #endif
 		if (logical)
 			continue;
