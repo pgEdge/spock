@@ -6,7 +6,7 @@ use Exporter 'import';
 use Test::More;
 use TAP::Formatter::Color;
 use TAP::Harness;
-use File::Path qw(make_path);
+use File::Path qw(make_path remove_tree);
 use File::Basename;
 use File::Spec;
 use Time::HiRes qw(usleep);
@@ -34,6 +34,9 @@ our @EXPORT_OK = qw(
     poll_query_until
     sync_nodes
     apply_worker_pid
+    track_child
+    track_datadir
+    teardown_joined_node
 );
 
 # Test configuration
@@ -697,8 +700,78 @@ sub apply_worker_pid {
     return '';
 }
 
+# Background children (process-group leaders) and extra postmasters a test
+# started itself, so the END block can stop them when the test leaves early
+# (BAIL_OUT, die).  Without it a surviving child or node keeps its port and
+# makes the next test in the run fail.
+my $OWNER_PID = $$;
+my @tracked_children;
+my @tracked_datadirs;
+
+sub track_child   { push @tracked_children, @_; return; }
+sub track_datadir { push @tracked_datadirs, @_; return; }
+
+sub _stop_tracked {
+    return unless $$ == $OWNER_PID;
+
+    # kill(0, ...) is true only while the group still has members, so a child
+    # the test already reaped is left alone.
+    for my $pid (@tracked_children) {
+        next unless kill(0, -$pid);
+        kill('TERM', -$pid);
+    }
+    for (1 .. 20) {
+        last unless grep { kill(0, -$_) } @tracked_children;
+        usleep(250_000);
+    }
+    for my $pid (@tracked_children) {
+        next unless kill(0, -$pid);
+        kill('KILL', -$pid);
+        waitpid($pid, 0);
+    }
+    for my $dir (@tracked_datadirs) {
+        next unless -f "$dir/postmaster.pid";
+        system("$PG_BIN/pg_ctl -D '$dir' -m immediate -w stop >/dev/null 2>&1");
+    }
+}
+
+# Take a node whose join completed out of the cluster, the way a person has
+# to: spock_create_subscriber --cleanup refuses a live cluster member.  Drops
+# the reverse subscriptions on the other nodes (their slots live on the node,
+# so it must still be running), then the node's own subscriptions, then stops
+# it and removes its data directory and the pending-cleanup record.  Nodes
+# are given by port.  Returns true if every drop worked and the directory is
+# gone.
+sub teardown_joined_node {
+    my ($node_port, $node_name, $datadir, @peer_ports) = @_;
+
+    my $failed = 0;
+    my $on_port = sub {
+        my ($port, $sql) = @_;
+        system("$PG_BIN/psql", '-X', '-q', '-v', 'ON_ERROR_STOP=1',
+               '-p', $port, '-d', $DB_NAME, '-c', $sql) == 0
+          or do { $failed++;
+                  diag("teardown of $node_name: failed on port $port: $sql"); };
+    };
+
+    for my $peer (@peer_ports) {
+        $on_port->($peer,
+            "SELECT spock.sub_drop(s.sub_name, true) FROM spock.subscription s "
+          . "JOIN spock.node n ON n.node_id = s.sub_origin "
+          . "WHERE n.node_name = '$node_name'");
+    }
+    $on_port->($node_port,
+        "SELECT spock.sub_drop(sub_name, true) FROM spock.subscription");
+    system("$PG_BIN/pg_ctl -D '$datadir' -m fast -w stop >/dev/null 2>&1")
+        if -f "$datadir/postmaster.pid";
+    remove_tree($datadir) if -d $datadir;
+    unlink("$datadir.spock_bidir_pending.json");
+    return !$failed && !-d $datadir;
+}
+
 # Ensure cleanup on module destruction
 END {
+    _stop_tracked();
     destroy_cluster() if $nodes_created;
 }
 
