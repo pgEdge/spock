@@ -52,6 +52,24 @@
  *                                real.  Like the INSERT point it is a no-op
  *                                under SPOCK_RANDOM_DELAYS.
  *
+ *   SPOCK_SLOT_CHECK_STALL()   – subscriber side, in the apply worker of a
+ *                                subscription created disabled, after it
+ *                                has read its origin at 0/0 and before it
+ *                                asks the provider whether the slot exists
+ *                                ('spock-slot-check-stall').  A test holds
+ *                                the worker there while a forwarding worker
+ *                                moves that origin.  A no-op under
+ *                                SPOCK_RANDOM_DELAYS.
+ *
+ *   SPOCK_FORWARD_ADVANCE_STALL() – subscriber side, after a forwarded
+ *                                transaction has committed and before the
+ *                                origin of the subscription to its node is
+ *                                moved ('spock-forward-advance-stall').
+ *                                Past the last check for SIGTERM, so a test
+ *                                can stop the subscription while the worker
+ *                                is held and still see the origin move.  A
+ *                                no-op under SPOCK_RANDOM_DELAYS.
+ *
  * A third, independent point is a boolean check rather than a fire site:
  *
  *   SPOCK_CONFLICT_TIE_FORCED()  – true once a test attaches to
@@ -83,6 +101,8 @@ extern void spock_random_delay(void);
 /* Per-row: delaying here would take the suite hours.  See above. */
 #define SPOCK_INSERT_CONFLICT_STALL()	((void) 0)
 #define SPOCK_APPLY_UPDATE_STALL()	((void) 0)
+#define SPOCK_SLOT_CHECK_STALL()	((void) 0)
+#define SPOCK_FORWARD_ADVANCE_STALL()	((void) 0)
 
 #elif defined(USE_INJECTION_POINTS)
 
@@ -94,12 +114,18 @@ extern void spock_random_delay(void);
 #define SPOCK_INSERT_CONFLICT_STALL()	\
 	INJECTION_POINT("spock-insert-conflict-stall", NULL)
 #define SPOCK_APPLY_UPDATE_STALL()	INJECTION_POINT("spock-apply-update-stall", NULL)
+#define SPOCK_SLOT_CHECK_STALL()	INJECTION_POINT("spock-slot-check-stall", NULL)
+#define SPOCK_FORWARD_ADVANCE_STALL()	\
+	INJECTION_POINT("spock-forward-advance-stall", NULL)
 #else
 #define SPOCK_WORKER_DELAY()		INJECTION_POINT("spock-worker-delay")
 #define SPOCK_OUTPUT_TXN_STALL()	INJECTION_POINT("spock-output-txn-stall")
 #define SPOCK_INSERT_CONFLICT_STALL()	\
 	INJECTION_POINT("spock-insert-conflict-stall")
 #define SPOCK_APPLY_UPDATE_STALL()	INJECTION_POINT("spock-apply-update-stall")
+#define SPOCK_SLOT_CHECK_STALL()	INJECTION_POINT("spock-slot-check-stall")
+#define SPOCK_FORWARD_ADVANCE_STALL()	\
+	INJECTION_POINT("spock-forward-advance-stall")
 #endif
 
 #else
@@ -108,6 +134,8 @@ extern void spock_random_delay(void);
 #define SPOCK_OUTPUT_TXN_STALL()	((void) 0)
 #define SPOCK_INSERT_CONFLICT_STALL()	((void) 0)
 #define SPOCK_APPLY_UPDATE_STALL()	((void) 0)
+#define SPOCK_SLOT_CHECK_STALL()	((void) 0)
+#define SPOCK_FORWARD_ADVANCE_STALL()	((void) 0)
 
 #endif							/* SPOCK_RANDOM_DELAYS / USE_INJECTION_POINTS */
 

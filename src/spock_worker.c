@@ -23,6 +23,7 @@
 
 #include "catalog/dependency.h"
 #include "catalog/indexing.h"
+#include "catalog/pg_replication_origin.h"
 #include "catalog/pg_type.h"
 
 #include "nodes/makefuncs.h"
@@ -78,6 +79,95 @@ static void wait_for_worker_startup(SpockWorker *worker,
 									BackgroundWorkerHandle *handle);
 static void signal_worker_xact_callback(XactEvent event, void *arg);
 static uint32 spock_ch_stats_hash(const void *key, Size keysize);
+
+/*
+ * A session-level lock on a replication origin, for workers that move the
+ * origin of another subscription (see handle_commit()) and for the apply
+ * worker of that subscription while it decides whether to create its slot.
+ * The two never overlap in one process, so one is enough.
+ *
+ * Session locks outlive commit but are released by any transaction abort,
+ * and they are not released at process exit, so the lock is released in a
+ * before_shmem_exit callback too.
+ */
+static LOCKTAG origin_locktag;
+static LOCKMODE origin_lockmode = NoLock;
+
+static void
+spock_unlock_origin_on_exit(int code, Datum arg)
+{
+	spock_unlock_origin();
+}
+
+/*
+ * Lock the origin, waiting as long as it takes.  If waitmsg is given, it is
+ * logged once when the lock is not free at first.  Returns false, without
+ * the lock, if SIGTERM arrives while waiting.
+ *
+ * Waits by retrying, not in the lock queue, because the SIGTERM handler of
+ * spock workers only sets a flag, and a worker sleeping in the queue could
+ * not be stopped until the lock was granted.
+ */
+bool
+spock_lock_origin(RepOriginId originid, LOCKMODE lockmode, const char *waitmsg)
+{
+	static bool registered = false;
+
+	Assert(origin_lockmode == NoLock);
+
+	if (!registered)
+	{
+		before_shmem_exit(spock_unlock_origin_on_exit, (Datum) 0);
+		registered = true;
+	}
+
+	SET_LOCKTAG_OBJECT(origin_locktag, InvalidOid,
+					   ReplicationOriginRelationId, originid, 0);
+
+	while (LockAcquire(&origin_locktag, lockmode, true, true) ==
+		   LOCKACQUIRE_NOT_AVAIL)
+	{
+		int			rc;
+
+		if (waitmsg)
+		{
+			elog(LOG, "%s", waitmsg);
+			waitmsg = NULL;
+		}
+
+		rc = WaitLatch(&MyProc->procLatch,
+					   WL_LATCH_SET | WL_TIMEOUT | WL_POSTMASTER_DEATH,
+					   100L);
+		ResetLatch(&MyProc->procLatch);
+		if (rc & WL_POSTMASTER_DEATH)
+			proc_exit(1);
+		CHECK_FOR_INTERRUPTS();
+		if (got_SIGTERM)
+			return false;
+	}
+
+	origin_lockmode = lockmode;
+	return true;
+}
+
+/* Release the origin lock if this process holds it. */
+void
+spock_unlock_origin(void)
+{
+	LOCKMODE	lockmode = origin_lockmode;
+
+	if (lockmode == NoLock)
+		return;
+	origin_lockmode = NoLock;
+
+	/* A transaction abort has already released it. */
+#if PG_VERSION_NUM >= 170000
+	if (LockHeldByMe(&origin_locktag, lockmode, false))
+#else
+	if (LockHeldByMe(&origin_locktag, lockmode))
+#endif
+		LockRelease(&origin_locktag, lockmode, true);
+}
 
 void
 handle_sigterm(SIGNAL_ARGS)

@@ -99,7 +99,9 @@ enabled
     it is.  The slot is not created if the subscription's replication
     origin has already moved, for example because another subscription
     with forward_origins has applied this provider's changes; create the
-    slot on the provider by hand in that case.
+    slot on the provider by hand in that case.  This also holds when such
+    a subscription was disabled just before, and its worker applies one
+    last change while the slot is being checked.
 
 skip_schema
 

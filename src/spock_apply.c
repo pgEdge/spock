@@ -1328,6 +1328,7 @@ handle_commit(StringInfo s)
 	 * transaction there is no local commit, so InvalidXLogRecPtr is passed.
 	 */
 	maybe_advance_forwarded_origin(local_commit_lsn, xact_had_exception);
+	spock_unlock_origin();
 
 	/* Update the entry in the progress table. */
 	elog(DEBUG1, "SPOCK %s: updating progress table for node_id %d" \
@@ -1552,6 +1553,22 @@ resolve_forwarded_origin_for_transaction(RepOriginId remote_origin_id)
 	forwarded_local_origin_id = resolve_forward_peer_origin(remote_origin_id);
 	CommitTransactionCommand();
 	MemoryContextSwitchTo(MessageContext);
+
+	/*
+	 * Applying this transaction and moving the origin of the local
+	 * subscription to its node must look like one step to that
+	 * subscription's apply worker while it decides whether to create its
+	 * slot (see subscription_slot_never_created()).  Released after
+	 * maybe_advance_forwarded_origin(), or in apply_work() on error.  On
+	 * SIGTERM while waiting, return without it: the apply loop stops before
+	 * the next message.
+	 */
+	if (forwarded_local_origin_id != InvalidRepOriginId)
+	{
+		spock_unlock_origin();
+		(void) spock_lock_origin(forwarded_local_origin_id, RowExclusiveLock,
+								 NULL);
+	}
 }
 
 /*
@@ -4006,9 +4023,11 @@ stream_replay:
 			 * Periodically clean up old rows from spock.resolutions.  We run
 			 * at most once per day regardless of whether the worker is idle
 			 * or processing traffic.  spock_cleanup_resolutions() manages its
-			 * own transaction and error handling.
+			 * own transaction and error handling.  Not inside a remote
+			 * transaction: an abort there would drop the origin lock taken at
+			 * its ORIGIN message.
 			 */
-			if (!IsTransactionState() &&
+			if (!in_remote_transaction && !IsTransactionState() &&
 				spock_resolutions_retention_days > 0)
 			{
 				TimestampTz cleanup_due;
@@ -4309,6 +4328,9 @@ stream_replay:
 	{
 		MemoryContextSwitchTo(MessageContext);
 		edata = CopyErrorData();
+
+		/* Taken at the ORIGIN message; a forwarder must not keep it. */
+		spock_unlock_origin();
 
 		/*----------
 		 * Connection-class errors must NOT enter the apply-side replay
@@ -5652,6 +5674,8 @@ maybe_advance_forwarded_origin(XLogRecPtr local_lsn, bool xact_had_exception)
 		remote_origin_name == NULL ||
 		forwarded_local_origin_id == InvalidRepOriginId)
 		return;
+
+	SPOCK_FORWARD_ADVANCE_STALL();
 
 	elog(DEBUG2, "SPOCK %s: advancing forwarded origin (oid %u) "
 		 "remote_lsn %X/%X local_lsn %X/%X",

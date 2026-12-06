@@ -186,6 +186,10 @@ extern int	spock_stats_max_entries;
 
 extern volatile sig_atomic_t got_SIGTERM;
 
+extern bool spock_lock_origin(RepOriginId originid, LOCKMODE lockmode,
+							  const char *waitmsg);
+extern void spock_unlock_origin(void);
+
 extern void handle_sigterm(SIGNAL_ARGS);
 
 extern void spock_subscription_changed(Oid subid, bool kill);

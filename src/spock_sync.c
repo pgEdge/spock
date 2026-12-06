@@ -59,6 +59,7 @@
 
 #include "spock_common.h"
 #include "spock_group.h"
+#include "spock_injection.h"
 #include "spock_exception_handler.h"
 #include "spock_relcache.h"
 #include "spock_repset.h"
@@ -1611,6 +1612,21 @@ spock_sync_tmpfile_cleanup_cb(int code, Datum arg)
  * slot's confirmed position.  Streaming starts there anyway, and with the
  * origin off 0/0 a later loss of that slot is reported, not papered over.
  *
+ * A worker that forwards this provider's changes from another node commits
+ * each such change and then moves this subscription's origin
+ * (maybe_advance_forwarded_origin()), and it can outlive the sub_disable()
+ * or sub_alter_options() that stopped it.  So before a missing slot is
+ * made, the origin is locked against those workers and read again.  A
+ * forwarding worker holds the lock from the start of a forwarded
+ * transaction until it has moved the origin, so this waits for one in the
+ * middle of such a transaction, and none can start one until the init path
+ * has moved the origin to the new slot; spock_sync_subscription() releases
+ * the lock then.  Without it, a forwarded change committed after the first
+ * read would leave the origin at 0/0 here, and the new slot would skip the
+ * provider's changes written since, with nothing to report it.  Forwarders
+ * wait out the slot creation on the provider, and a steady stream of
+ * forwarded transactions can keep this worker waiting.
+ *
  * The init path this leads to drops an inactive slot of the same name
  * before making its own, so if init keeps failing, a slot made by hand in
  * the meantime is replaced.  That is the init path's existing behavior.
@@ -1640,9 +1656,34 @@ subscription_slot_never_created(SpockSubscription *sub, SpockSyncStatus *sync)
 	if (originid == InvalidRepOriginId || origin_lsn != InvalidXLogRecPtr)
 		return false;
 
+	SPOCK_SLOT_CHECK_STALL();
+
 	conn = spock_connect(sub->origin_if->dsn, sub->name, "slotcheck");
 	exists = spock_remote_slot_exists(conn, sub->slot_name, &confirmed_flush);
 	PQfinish(conn);
+
+	if (!exists)
+	{
+		char	   *waitmsg;
+
+		waitmsg = psprintf("SPOCK %s: waiting for a worker that forwards changes from other nodes to finish with origin \"%s\"",
+						   sub->name, sub->slot_name);
+		if (!spock_lock_origin(originid, ExclusiveLock, waitmsg))
+			proc_exit(0);
+		pfree(waitmsg);
+
+		StartTransactionCommand();
+		origin_lsn = replorigin_get_progress(originid, false);
+		CommitTransactionCommand();
+
+		if (origin_lsn != InvalidXLogRecPtr)
+		{
+			spock_unlock_origin();
+			elog(LOG, "SPOCK %s: origin \"%s\" was moved to %X/%X by a forwarding worker, not creating the slot",
+				 sub->name, sub->slot_name, LSN_FORMAT_ARGS(origin_lsn));
+			return false;
+		}
+	}
 
 	if (exists && confirmed_flush != InvalidXLogRecPtr)
 	{
@@ -1887,6 +1928,9 @@ spock_sync_subscription(SpockSubscription *sub)
 				table_close(replorigin_rel, RowExclusiveLock);
 
 				CommitTransactionCommand();
+
+				/* Taken by subscription_slot_never_created(), if at all. */
+				spock_unlock_origin();
 
 				if (SyncKindStructure(sync->kind))
 				{
