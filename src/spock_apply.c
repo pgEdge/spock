@@ -1556,9 +1556,9 @@ resolve_forwarded_origin_for_transaction(RepOriginId remote_origin_id)
 
 	/*
 	 * Applying this transaction and moving the origin of the local
-	 * subscription to its node must look like one step to that
-	 * subscription's apply worker while it decides whether to create its
-	 * slot (see subscription_slot_never_created()).  Released after
+	 * subscription to its node must look like one step to that subscription's
+	 * apply worker while it decides whether to create its slot (see
+	 * subscription_slot_never_created()).  Released after
 	 * maybe_advance_forwarded_origin(), or in apply_work() on error.  On
 	 * SIGTERM while waiting, return without it: the apply loop stops before
 	 * the next message.

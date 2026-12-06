@@ -833,11 +833,10 @@ spock_create_subscription(PG_FUNCTION_ARGS)
 		/*
 		 * A subscription created disabled is what Zero-Downtime-Add-Node
 		 * uses: it creates and positions the provider slot itself before
-		 * enabling the subscription.  This cannot use any synchronization
-		 * and we immediately mark the local sync status as READY.  If the
-		 * apply worker starts while the slot does not exist and the origin
-		 * is still at 0/0, it creates the slot (see
-		 * spock_sync_subscription()).
+		 * enabling the subscription.  This cannot use any synchronization and
+		 * we immediately mark the local sync status as READY.  If the apply
+		 * worker starts while the slot does not exist and the origin is still
+		 * at 0/0, it creates the slot (see spock_sync_subscription()).
 		 */
 		if (sync_structure || sync_data)
 			ereport(ERROR,

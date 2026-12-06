@@ -1729,8 +1729,8 @@ spock_sync_subscription(SpockSubscription *sub)
 
 	/*
 	 * A subscription created disabled whose slot nobody made: run the
-	 * initialization, which creates the slot and moves the origin to it.
-	 * With no structure or data sync requested it copies nothing.
+	 * initialization, which creates the slot and moves the origin to it. With
+	 * no structure or data sync requested it copies nothing.
 	 */
 	if (subscription_slot_never_created(sub, sync))
 	{
