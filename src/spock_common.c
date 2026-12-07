@@ -17,9 +17,13 @@
 #include "fmgr.h"
 
 #include "executor/executor.h"
+#include "replication/slot.h"
+#include "replication/syncrep.h"
+#include "replication/walsender_private.h"
 #include "storage/ipc.h"
 #include "storage/lmgr.h"
 #include "storage/proc.h"
+#include "storage/procarray.h"
 #include "utils/builtins.h"
 #include "utils/datetime.h"
 #include "utils/guc.h"
@@ -910,4 +914,250 @@ append_escaped_qualified_name(StringInfo buf, PGconn *conn,
 	append_escaped_identifier(buf, conn, nspname);
 	appendStringInfoChar(buf, '.');
 	append_escaped_identifier(buf, conn, relname);
+}
+
+#if PG_VERSION_NUM < 160000
+/*
+ * Does the walsender with this pid stream from a logical slot?  A walsender
+ * has no kind before PostgreSQL 16, so look at the slot it holds.
+ */
+bool
+spock_walsender_slot_is_logical(pid_t pid)
+{
+	bool		logical = false;
+	int			i;
+
+	LWLockAcquire(ReplicationSlotControlLock, LW_SHARED);
+	for (i = 0; i < max_replication_slots; i++)
+	{
+		ReplicationSlot *slot = &ReplicationSlotCtl->replication_slots[i];
+		bool		found;
+
+		if (!slot->in_use)
+			continue;
+
+		SpinLockAcquire(&slot->mutex);
+		found = slot->active_pid == pid;
+		SpinLockRelease(&slot->mutex);
+
+		if (found)
+		{
+			logical = SlotIsLogical(slot);
+			break;
+		}
+	}
+	LWLockRelease(ReplicationSlotControlLock);
+
+	return logical;
+}
+
+/*
+ * Is the walsender with this pid known to be physical?
+ *
+ * The slot lookup above cannot tell: a logical walsender releases its slot
+ * before it leaves the streaming state, and a physical one may hold no slot
+ * at all.  Counting a logical walsender as physical would let a subscriber's
+ * flush release a hold the physical standbys have not flushed, so ask for
+ * positive evidence instead.  A logical walsender is always connected to a
+ * database, a physical standby's is not.  A walsender that has exited is not
+ * known to be anything.
+ */
+static bool
+walsender_is_physical(pid_t pid)
+{
+	PGPROC	   *proc;
+	bool		physical;
+
+	LWLockAcquire(ProcArrayLock, LW_SHARED);
+	proc = BackendPidGetProcWithLock(pid);
+	physical = proc != NULL && proc->databaseId == InvalidOid;
+	LWLockRelease(ProcArrayLock);
+
+	return physical;
+}
+#endif
+
+/*
+ * Is there a logical replication slot with this name?  A Spock subscription
+ * connects with the name of its slot as application_name, so such a name in
+ * synchronous_standby_names is a subscriber of this node, connected or not.
+ */
+static bool
+is_logical_slot_name(const char *name)
+{
+	bool		found = false;
+	int			i;
+
+	LWLockAcquire(ReplicationSlotControlLock, LW_SHARED);
+	for (i = 0; i < max_replication_slots; i++)
+	{
+		ReplicationSlot *slot = &ReplicationSlotCtl->replication_slots[i];
+
+		if (slot->in_use && SlotIsLogical(slot) &&
+			pg_strcasecmp(NameStr(slot->data.name), name) == 0)
+		{
+			found = true;
+			break;
+		}
+	}
+	LWLockRelease(ReplicationSlotControlLock);
+
+	return found;
+}
+
+/*
+ * The number of members of synchronous_standby_names that are not subscribers
+ * of this node, hence physical standbys.  A wildcard can match any number.
+ */
+static int
+count_physical_members(void)
+{
+	const char *member = SyncRepConfig->member_names;
+	const char *end = (const char *) SyncRepConfig + SyncRepConfig->config_size;
+	int			nphysical = 0;
+	int			i;
+
+	/*
+	 * member_names holds nmembers NUL-terminated names back to back, and
+	 * config_size covers them all.  Bound each name by the end of the block
+	 * all the same.  A name running past it cannot happen; if it did, count
+	 * it like a wildcard, which keeps the holds rather than dropping them.
+	 */
+	for (i = 0; i < SyncRepConfig->nmembers; i++)
+	{
+		size_t		len;
+
+		if (member >= end)
+			return INT_MAX;
+		len = strnlen(member, end - member);
+		if (len == (size_t) (end - member))
+			return INT_MAX;
+		if (strcmp(member, "*") == 0)
+			return INT_MAX;
+		if (!is_logical_slot_name(member))
+			nphysical++;
+		member += len + 1;
+	}
+	return nphysical;
+}
+
+/*
+ * Is a physical standby named in synchronous_standby_names?
+ *
+ * A subscriber of another node can be named there too, and it is not a
+ * failover target.  A physical standby that is down still counts.
+ */
+bool
+spock_physical_sync_standby_configured(void)
+{
+	return SyncRepConfig != NULL && count_physical_members() > 0;
+}
+
+/* A physical walsender that can confirm a commit right now. */
+typedef struct SyncWalSndCand
+{
+	int			priority;
+	XLogRecPtr	flush;
+} SyncWalSndCand;
+
+static int
+sync_cand_cmp_priority(const void *a, const void *b)
+{
+	return ((const SyncWalSndCand *) a)->priority -
+		((const SyncWalSndCand *) b)->priority;
+}
+
+static int
+sync_cand_cmp_flush_desc(const void *a, const void *b)
+{
+	XLogRecPtr	fa = ((const SyncWalSndCand *) a)->flush;
+	XLogRecPtr	fb = ((const SyncWalSndCand *) b)->flush;
+
+	if (fa == fb)
+		return 0;
+	return fa > fb ? -1 : 1;
+}
+
+/*
+ * The position up to which the physical synchronous standbys have flushed, as
+ * synchronous_standby_names asks for it, or InvalidXLogRecPtr when too few of
+ * them are streaming.
+ *
+ * Candidates are the physical walsenders SyncRepGetCandidateStandbys() would
+ * choose: named, streaming and with a flush position.  As in core, FIRST
+ * takes the needed standbys in priority order and their lowest flush
+ * position, and ANY the flush position that many standbys have reached.  The
+ * number needed is num_sync, but no more than the physical members: a commit
+ * the subscriber is held for must reach a physical standby however the
+ * configuration would acknowledge it.
+ */
+XLogRecPtr
+spock_physical_sync_flush_lsn(void)
+{
+	SyncWalSndCand *cands;
+	XLogRecPtr	result = InvalidXLogRecPtr;
+	int			ncands = 0;
+	int			need;
+	int			i;
+
+	if (SyncRepConfig == NULL)
+		return InvalidXLogRecPtr;
+
+	need = Min(SyncRepConfig->num_sync, count_physical_members());
+	cands = palloc(max_wal_senders * sizeof(SyncWalSndCand));
+
+	for (i = 0; i < max_wal_senders; i++)
+	{
+		WalSnd	   *walsnd = &WalSndCtl->walsnds[i];
+		pid_t		pid;
+		WalSndState state;
+		XLogRecPtr	flush;
+		int			priority;
+		bool		logical = false;
+
+		SpinLockAcquire(&walsnd->mutex);
+		pid = walsnd->pid;
+		state = walsnd->state;
+		flush = walsnd->flush;
+		priority = walsnd->sync_standby_priority;
+#if PG_VERSION_NUM >= 160000
+		logical = walsnd->kind == REPLICATION_KIND_LOGICAL;
+#endif
+		SpinLockRelease(&walsnd->mutex);
+
+		if (pid == 0 || priority == 0 || flush == InvalidXLogRecPtr ||
+			(state != WALSNDSTATE_STREAMING && state != WALSNDSTATE_STOPPING))
+			continue;
+
+#if PG_VERSION_NUM < 160000
+		logical = !walsender_is_physical(pid);
+#endif
+		if (logical)
+			continue;
+
+		cands[ncands].priority = priority;
+		cands[ncands].flush = flush;
+		ncands++;
+	}
+
+	if (need > 0 && ncands >= need)
+	{
+		if (SyncRepConfig->syncrep_method == SYNC_REP_PRIORITY)
+		{
+			qsort(cands, ncands, sizeof(SyncWalSndCand),
+				  sync_cand_cmp_priority);
+			result = cands[0].flush;
+			for (i = 1; i < need; i++)
+				result = Min(result, cands[i].flush);
+		}
+		else
+		{
+			qsort(cands, ncands, sizeof(SyncWalSndCand),
+				  sync_cand_cmp_flush_desc);
+			result = cands[need - 1].flush;
+		}
+	}
+
+	pfree(cands);
+	return result;
 }

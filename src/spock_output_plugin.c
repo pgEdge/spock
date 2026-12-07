@@ -41,6 +41,7 @@
 #include "storage/latch.h"
 #include "libpq/libpq-be.h"
 
+#include "spock_common.h"
 #include "spock_output_plugin.h"
 #include "spock.h"
 #include "spock_injection.h"
@@ -704,42 +705,6 @@ pg_decode_begin_txn(LogicalDecodingContext *ctx, ReorderBufferTXN *txn)
 	SPOCK_OUTPUT_TXN_STALL();
 }
 
-#if PG_VERSION_NUM < 160000
-/*
- * Does the walsender with this pid stream from a logical slot?  A walsender
- * has no kind before PostgreSQL 16, so look at the slot it holds.
- */
-static bool
-walsender_slot_is_logical(pid_t pid)
-{
-	bool		logical = false;
-	int			i;
-
-	LWLockAcquire(ReplicationSlotControlLock, LW_SHARED);
-	for (i = 0; i < max_replication_slots; i++)
-	{
-		ReplicationSlot *slot = &ReplicationSlotCtl->replication_slots[i];
-		bool		found;
-
-		if (!slot->in_use)
-			continue;
-
-		SpinLockAcquire(&slot->mutex);
-		found = slot->active_pid == pid;
-		SpinLockRelease(&slot->mutex);
-
-		if (found)
-		{
-			logical = SlotIsLogical(slot);
-			break;
-		}
-	}
-	LWLockRelease(ReplicationSlotControlLock);
-
-	return logical;
-}
-#endif
-
 /*
  * Work space of sync_standbys_confirm(), one entry for each walsender.  It is
  * allocated once for a wait, not for every look.
@@ -808,7 +773,7 @@ sync_standbys_confirm(XLogRecPtr lsn, SyncStandbyScan *scan)
 			continue;
 
 #if PG_VERSION_NUM < 160000
-		logical = walsnd == MyWalSnd || walsender_slot_is_logical(pid);
+		logical = walsnd == MyWalSnd || spock_walsender_slot_is_logical(pid);
 #endif
 
 		candidate = (state == WALSNDSTATE_STREAMING ||
