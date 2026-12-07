@@ -110,6 +110,7 @@
 #include "spock_sync.h"
 #include "spock_worker.h"
 #include "spock_group.h"
+#include "spock_group_slot.h"
 #include "spock_readonly.h"
 
 #include "spock.h"
@@ -306,6 +307,26 @@ spock_create_node(PG_FUNCTION_ARGS)
 	spock_monitor_record_event(SPOCK_EVENT_NODE_CREATED, InvalidOid,
 							   InvalidXLogRecPtr, "node %s", node_name);
 
+	/*
+	 * Seed durable group-slot metadata for this node.  No-op when the group
+	 * slots feature is disabled.  The physical (inactive) slot itself is
+	 * created by the group-slot background worker, because a logical slot
+	 * cannot be created in a transaction that has already written.
+	 */
+	CommandCounterIncrement();
+	spock_group_slot_init_local(node.id);
+
+	/*
+	 * With group slots enabled, wake the supervisor at commit so that a
+	 * manager is started for this database at once.  A node with no
+	 * subscription would otherwise have no manager, and so no group-slot
+	 * worker, until the supervisor looks again.  Without group slots a
+	 * manager is only needed once there is a subscription, and creating that
+	 * wakes the supervisor itself.
+	 */
+	if (spock_group_slots_enabled)
+		spock_wake_manager_at_commit();
+
 	PG_RETURN_OID(node.id);
 }
 
@@ -373,6 +394,14 @@ spock_drop_node(PG_FUNCTION_ARGS)
 				elog(ERROR, "SPI query failed: %d", res);
 
 			SPI_finish();
+
+			/*
+			 * Deliberately tear down the internally managed group slot for
+			 * this node.  This is the only place a group slot is dropped; the
+			 * generic "spk_.*" cleanup above never matches the "spkgrp_"
+			 * group-slot prefix.
+			 */
+			spock_group_slot_drop_local();
 
 			/* And drop the local node association as well. */
 			drop_local_node();
