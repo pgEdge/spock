@@ -24,8 +24,9 @@
 #
 #   n1 <-> n2, n1 <-> n3, n2 <-> n3; no forwarding.
 #
-# A conflicting near-simultaneous UPDATE of the same row, fired from n1 and
-# n2, must resolve to the SAME winner on all three nodes. n1 and n2 each
+# Concurrent UPDATEs of the same row on n1 and n2, each made before the
+# other's reaches its node, must resolve to the SAME winner on all three
+# nodes. n1 and n2 each
 # compare the real pair of contending nodes directly; n3 -- applying a
 # conflict between two nodes neither of which is itself -- must agree with
 # them, not compare itself against one of them.
@@ -48,7 +49,7 @@
 use strict;
 use warnings;
 use Test::More;
-use POSIX qw(:sys_wait_h);
+use IPC::Run;
 use lib '.';
 use SpockTest qw(create_cluster cross_wire destroy_cluster system_or_bail
                  system_maybe scalar_query get_test_config psql_or_bail
@@ -130,18 +131,36 @@ sub psql_capture {
     return scalar_query($node_num, $sql);
 }
 
-sub spawn_background {
-    my ($logfile, @cmd) = @_;
-    my $pid = fork();
-    die "fork() failed: $!" unless defined $pid;
-    if ($pid == 0) {
-        open(my $fh, '>>', $logfile) or die "Cannot open $logfile: $!";
-        open(STDOUT, '>&', $fh) or die $!;
-        open(STDERR, '>&', $fh) or die $!;
-        close($fh);
-        exec(@cmd) or exit(127);
+# A psql session that keeps its transaction open between statements.
+sub start_session {
+    my ($node_num) = @_;
+    my %h = (in => '', out => '', node => $node_num);
+    $h{run} = IPC::Run::start(
+        [ "$pg_bin/psql", '-X', '-q', '-A', '-t', '-v', 'ON_ERROR_STOP=1',
+          '-p', $node_ports->[$node_num - 1], '-d', $dbname ],
+        '<', \$h{in}, '>', \$h{out}, '2>&1',
+        IPC::Run::timeout(120));
+    return \%h;
+}
+
+# Send $sql, then wait until the session has run it.
+sub session_run {
+    my ($h, $sql, $marker) = @_;
+    $h->{in} .= "$sql\nSELECT '$marker';\n";
+    until ($h->{out} =~ /\Q$marker\E/) {
+        BAIL_OUT("session on n$h->{node} ended early: $h->{out}")
+            unless $h->{run}->pumpable;
+        $h->{run}->pump;
     }
-    return $pid;
+}
+
+sub session_finish {
+    my ($h) = @_;
+    $h->{in} .= "\\q\n";
+    # result() ignores a signal death; finish() does not.
+    $h->{run}->finish
+        or BAIL_OUT("session on n$h->{node} failed (status "
+                    . $h->{run}->full_result . "): $h->{out}");
 }
 
 # =============================================================================
@@ -198,25 +217,25 @@ for my $id (1 .. $num_trials) {
             unless $seeded eq '1';
     }
 
-    my $pid1 = spawn_background("$log_dir/mesh_n1_update_$id.log",
-        "$pg_bin/psql", '-X', '-p', $node_ports->[0], '-d', $dbname,
-        '-c', "UPDATE lww_mesh_tbl SET val = 'from_n1' WHERE id = $id");
-    my $pid2 = spawn_background("$log_dir/mesh_n2_update_$id.log",
-        "$pg_bin/psql", '-X', '-p', $node_ports->[1], '-d', $dbname,
-        '-c', "UPDATE lww_mesh_tbl SET val = 'from_n2' WHERE id = $id");
-    waitpid($pid1, 0);
-    my $status1 = $?;
-    waitpid($pid2, 0);
-    my $status2 = $?;
-    if ($status1 != 0 || $status2 != 0) {
-        # Not the bug under test -- an infra hiccup here would otherwise let
-        # a trial silently settle at 'seed' on every node and pass an
-        # equality-only convergence check with nothing actually exercised.
-        BAIL_OUT("trial $id: background UPDATE failed " .
-                 "(n1 update exit=$status1, n2 update exit=$status2) -- see " .
-                 "$log_dir/mesh_n1_update_$id.log and " .
-                 "$log_dir/mesh_n2_update_$id.log");
-    }
+    # Each node updates the row in an open transaction, and neither commits
+    # until both have.  The two updates are then concurrent: each node holds
+    # its own new row version before the other's change can be applied there,
+    # so each node applies the other's change as a conflict with its own.
+    # That is the case a tie stands for.  Fired off without this, n2's update
+    # could be applied on n1 before n1's update locked the row; n1's update
+    # then overwrites it as an ordinary local change made after n2's, and
+    # with the tie forced n2 keeps its own value, a divergence that real
+    # commit timestamps (n1's being the later) would not produce.
+    my $s1 = start_session(1);
+    my $s2 = start_session(2);
+    session_run($s1, "BEGIN; UPDATE lww_mesh_tbl SET val = 'from_n1' WHERE id = $id;",
+                "n1-updated");
+    session_run($s2, "BEGIN; UPDATE lww_mesh_tbl SET val = 'from_n2' WHERE id = $id;",
+                "n2-updated");
+    $s1->{in} .= "COMMIT;\n";
+    $s2->{in} .= "COMMIT;\n";
+    session_finish($s1);
+    session_finish($s2);
 
     my ($v1, $v2) = ('', '');
     for (1 .. 15) {
@@ -227,7 +246,7 @@ for my $id (1 .. $num_trials) {
     }
     unless ($v1 eq $v2 && ($v1 eq 'from_n1' || $v1 eq 'from_n2')) {
         BAIL_OUT("trial $id: n1 and n2 never converged on a resolved value " .
-                 "(n1=$v1 n2=$v2) -- both background updates exited 0 but " .
+                 "(n1=$v1 n2=$v2) -- both updates committed but " .
                  "neither conflict-resolved value was ever reached");
     }
 
