@@ -1,324 +1,66 @@
 # Spock Release Notes
 
-## Spock 6.0.0-beta.2
+## Spock 6.0.0-rc.1
 
-This section lists what changed since 6.0.0-beta.1, for those testing the
-beta.  Most items are covered in full in the 6.0.0 notes below.  This section
-will be removed at general availability.
+This section is for those testing the 6.0.0 betas.  It lists what changed
+since 6.0.0-beta.2 and will be removed at general availability.  The
+[6.0.0 notes](https://github.com/pgEdge/spock/blob/v6.0.0-rc.1/docs/spock_release_notes.md) describe the whole release.
 
-### Upgrading from beta 1
+### Upgrading from a beta
 
-* Beta 1 and beta 2 both install extension version `6.0.0`, but the catalog
-  differs between them, so a plain `ALTER EXTENSION spock UPDATE` does
-  nothing on a beta 1 node.  Update a beta 1 node this way instead:
+* **From beta 2:** the catalog has not changed.  Install the rc.1 binaries
+  and restart each node.  No `ALTER EXTENSION` is needed.
+* **Zodan:** `add_node` and the procedures it uses come from
+  `samples/Z0DAN/zodan.sql`, which is loaded into the database by hand, so
+  new binaries do not update it.  Load the rc.1 `zodan.sql` again on the
+  node you add before running `add_node`; most of the `add_node` fixes
+  below are in that file.  No signatures changed since beta 2, so loading
+  it again replaces the old procedures.
+* **From beta 1:** the two-step update that beta 2 shipped for beta 1 nodes
+  (`ALTER EXTENSION spock UPDATE TO '6.0.0-beta1-to-beta2'`) is removed.
+  Update to beta 2 first, as its
+  [release notes](https://github.com/pgEdge/spock/blob/v6.0.0-beta.2/docs/spock_release_notes.md)
+  describe, then install rc.1.  Or rebuild the node.
+* **From 5.0.x:** the upgrade now starts at 5.0.15.  5.0.11 to 5.0.14 still
+  upgrade in one `ALTER EXTENSION spock UPDATE`, through 5.0.15.
 
-  1. Pause DDL on the cluster.
-  2. Install the beta 2 binaries and restart the node.
-  3. In every database where Spock is installed, run:
+### Changes since beta 2
 
-     ```sql
-     ALTER EXTENSION spock UPDATE TO '6.0.0-beta1-to-beta2';
-     ALTER EXTENSION spock UPDATE TO '6.0.0';
-     ```
-
-  4. Repeat for each node, then resume DDL.
-  5. On each primary, check that every Spock slot has the `failover` flag:
-
-     ```sql
-     SELECT slot_name, failover
-     FROM pg_replication_slots
-     WHERE plugin = 'spock_output';
-     ```
-
-     For any slot still showing `false`, pause the subscriber that holds it
-     and run `SELECT spock.slot_enable_failover();` on the primary.
-
-  The first command adds the objects beta 2 needs (the
-  `spock.reserved_object` catalog and its functions, the node metadata
-  functions and the trigger on `spock.node`, and the monitoring views and
-  functions with their `pg_monitor` grants), removes
-  `spock.wait_for_apply_worker()`, reimplements
-  `spock.get_apply_worker_status()` over `spock.get_worker_status()`,
-  marks `spock.md5_agg` parallel safe on a node upgraded from 5.x, and sets
-  the `failover` flag on existing slots.  The second only sets the version
-  name back to `6.0.0`.
-
-  The `failover` flag matters on PostgreSQL 17 and 18, where native slot sync
-  copies only flagged slots to a standby.  Beta 1's upgrade from 5.x did not
-  flag the slots that already existed, so a beta 1 node upgraded from 5.x may
-  have slots that would be missing on the standby after a failover.  Slots
-  created by 6.0.0 already have the flag.  The first command flags the rest,
-  but skips any slot in use at that moment and prints a NOTICE naming it.  On
-  PostgreSQL 16 and older, or with Spock's own slot sync worker on 17, the
-  flag is not used and step 5 can be skipped.
-
-  Until a database has been updated, AutoDDL, adding tables to a replication
-  set and structure sync fail there with `catalog "spock.reserved_object"
-  does not exist`, and its apply workers fail when a peer changes its
-  location, country or info, because `spock.node_info_apply()` is missing.
-  Running the commands on a node that already has beta 2's
-  catalog changes nothing.  These two update steps will be removed at general
-  availability.
-* The upgrade from 5.0.x now starts at 5.0.15.  A 5.0.11 to 5.0.14 node
-  still upgrades in one `ALTER EXTENSION spock UPDATE`, through 5.0.15.
-* On a server with PostgreSQL's fix for CVE-2026-6471, `spock_output` must be
-  listed in `output_plugin_libraries`.  See *Upgrading* below.
-* On PostgreSQL 18, `spock.pg_standby_slot_names` did nothing on beta 1, so a
-  value set there, or one inherited by a promoted standby, had no effect.
-  Beta 2 honours it: with the default `spock.standby_slots_min_confirmed` of
-  `-1` a logical walsender waits for every named slot until
-  `wal_sender_timeout` and then starts over, so replication stalls while a
-  named slot is missing.  Check the value on each PostgreSQL 18 node before
-  installing beta 2, and either create the slots it names or clear the
-  setting.
-
-### Node monitoring
-
-The largest change since beta 1.  See *Node monitoring views* in the 6.0.0
-notes for what each view shows.  SELECT on the views, and EXECUTE on the
-functions they read, is granted to `pg_monitor`.  USAGE on the `spock`
-schema is not, so a monitoring role needs that granted as well.
-
-**GUC**
-
-* `spock.event_history_size` (integer, default `1024`, range 16 to
-  1048576, `POSTMASTER`): how many recent events the `spock.events` view
-  keeps in shared memory.
-
-**Views**
-
-* `spock.node_status`: the whole node on one row: versions, pending
-  upgrade, worker and subscription counts, WAL retained by slots,
-  replication lag, last events.
-* `spock.peer_status`: the known nodes.
-* `spock.subscription_status`: configuration, status, serving worker,
-  replication position and lag, and the last error of every subscription.
-* `spock.subscription_stats`: per-subscription worker starts and failures,
-  provider connects, messages, transactions, tuple and conflict counters.
-* `spock.worker_status`: supervisor, manager, apply and sync workers,
-  including workers waiting for a restart.
-* `spock.slot_status`: provider side: spock slots with their walsender,
-  positions, retained WAL and feedback lag.
-* `spock.table_sync_status`: table synchronization state.
-* `spock.replication_set_status`: the replication sets.
-* `spock.system_status`: disk space, load, connections, long and idle
-  transactions, wraparound age, archiving.
-* `spock.settings`: the parameters replication depends on.
-* `spock.events`: the history of recent events.
-
-**Functions**
-
-* `spock.node_report(recent integer DEFAULT 50) RETURNS SETOF text`: the
-  whole node as one text report for support cases: host and versions,
-  installed extensions, settings, every monitoring view, and the most
-  recent exceptions, conflict resolutions and events.
-* `spock.replication_origin_status()`: the replication origins and their
-  progress, readable by `pg_monitor`, since `pg_replication_origin_status`
-  is for superusers only.
-* Internal functions behind the views and `node_report()`:
-  `spock.get_worker_status()`, `spock.get_events()`,
-  `spock.reset_events()`, `spock.get_apply_stats()`,
-  `spock.get_slot_groups()`, `spock.get_monitor_summary()`,
-  `spock.get_system_info()`, `spock.get_pending_exceptions()`,
-  `spock.redact_dsn()`, `spock.wal_size_bytes()` and
-  `spock.report_section()`.  `get_system_info()`, `get_events()`,
-  `get_apply_stats()` and `get_pending_exceptions()` are executable by
-  `pg_monitor` only, and `reset_events()` by superusers only.
-
-**Changed**
-
-* `spock.get_apply_worker_status()` is now a SQL function over
-  `spock.get_worker_status()`, with the same columns and rows as before.
-  `spock.get_worker_status()` and the `spock.worker_status` view cover
-  every worker type and give more detail.
-* `spock.reset_subscription_stats()` also resets the new activity counters,
-  on every supported PostgreSQL version, and EXECUTE on it is revoked from
-  PUBLIC.
-
-### Other GUC changes
-
-**New**
-
-* `spock.sync_timeout` (seconds, default `0`, `USERSET`): the time limit
-  for a single wait in the node management routines.  `0` keeps each
-  routine's built-in limit.
-* `spock.non_conflicting_inserts` (boolean, default `off`, `POSTMASTER`):
-  asserts that a replicated `INSERT` can never collide with a local row, so
-  the apply worker skips the conflict lookup and the speculative insertion.
-* `spock.failover_slots_naptime` (milliseconds, default `1000`, `SIGHUP`)
-  and `spock.failover_slots_feedback_naptime` (milliseconds, default
-  `10000`, `SIGHUP`): how often Spock's failover-slots worker syncs slots.
-  It used to wait a fixed 60 seconds.
-* `spock.failover_slots_recreate_invalidated` (boolean, default `on`,
-  `SIGHUP`): whether the failover-slots worker drops and recreates a
-  synchronized slot whose copy was invalidated on the standby.  Off leaves
-  the copy as it is and reports it once.
-* `spock.failover_slots_database` (string, default empty, `POSTMASTER`): on
-  PostgreSQL 16 and 17, the database the failover-slots worker connects to
-  so it can decode each slot copy on the standby.  Without it a copy has no
-  snapshot of its own, and after a promotion transactions committed shortly
-  before the failover can be skipped.  On PostgreSQL 16 it must be the
-  database the slots belong to.
-
-**Changed**
-
-* `spock.pause_timeout`: the 300-second maximum is removed.
-* `spock.restart_delay_default`, `spock.restart_delay_on_exception` and
-  `spock.output_delay` are now declared in milliseconds, so they accept
-  values with units such as `'5s'`.
-* `spock.restart_delay_default` now applies to every apply-worker restart,
-  including after a lost connection or a temporary error.
-
-### Other SQL function and catalog changes
-
-The monitoring views and functions are listed under *Node monitoring*
-above.
-
-**New**
-
-* Table `spock.reserved_object`, listing the schemas and extensions Spock
-  keeps out of the structure-sync dump, out of replication sets, or out of
-  DDL replication.
-* `spock.reserved_object_add(p_name name, p_kind text, p_exclude_from_dump
-  boolean DEFAULT true, p_block_in_repset boolean DEFAULT true,
-  p_replicate_ddl boolean DEFAULT true)`.
-* `spock.reserved_object_remove(p_name name, p_kind text)`.
-* `spock.node_alter(p_location text, p_country text, p_info_patch jsonb)`,
-  which changes the local node's metadata and validates a `tiebreaker`
-  value.
-* `spock.node_refresh_info(p_node_name name DEFAULT NULL)`, which fetches
-  the metadata of one peer, or of every peer, again.
-* `spock.slot_enable_failover() RETURNS integer`, called by the 5.x
-  upgrade.
-* Internal functions `spock.node_info_emit()`, `spock.node_info_apply()`,
-  `spock.node_info_broadcast()` and `spock.node_refresh_info_one()`, and
-  the `node_info_broadcast_trigger` trigger on `spock.node`.  EXECUTE on
-  the first two and on `node_refresh_info_one()` is revoked from PUBLIC.
-
-**Removed**
-
-* `spock.wait_for_apply_worker(p_subbid bigint, timeout int)`.
-
-**Changed**
-
-* `spock.repset_add_all_tables()` now skips a table it cannot add, with a
-  warning, instead of failing the whole call.
-
-### Other changes
-
-* The failover-slots worker no longer stops synchronizing every slot while
-  it waits for the primary's copy of a new slot to catch up.  The new copy
-  stays a temporary slot until then and is dropped, not kept, if the
-  standby is promoted first.
-* The walsender hold-back on `spock.pg_standby_slot_names` with
-  `spock.standby_slots_min_confirmed` is installed on PostgreSQL 18 and
-  later again.  It had been dropped there together with the failover slot
-  worker, but native slot sync only replaces the worker: PostgreSQL's
-  `synchronized_standby_slots` waits for every slot it names, so with two
-  standbys one that is down stopped replication to every subscriber.
-* The failover-slots worker recreates a slot copy that was invalidated on
-  the standby, instead of advancing a copy that could never be used and
-  breaking the subscription only after a promotion.  See
-  `spock.failover_slots_recreate_invalidated` above.
-* On PostgreSQL 16 and 17, with `spock.failover_slots_database` set and
-  `wal_level = logical` on the standby, the failover-slots worker decodes
-  each slot copy on the standby so it has a consistent snapshot.  Without
-  it, transactions committed shortly before a failover could be missed
-  after the promotion.  A copy that cannot be decoded is reported once with
-  a WARNING.
-* On PostgreSQL 17, once the failover-slots worker has taken over from
-  native slot sync, a copy made by native slot sync whose slot the primary
-  drops no longer makes the worker fail and restart every minute.
-* A change already being applied when `spock.sub_resync_table()` empties
-  the table is skipped, instead of failing and, with
-  `spock.exception_behaviour = sub_disable`, disabling the subscription.
-  The same holds for a partition whose partitioned table is being
-  resynchronized.  A table sync requested in the middle of a remote
-  transaction now starts its sync worker.
-* Under `last_update_wins`, an incoming `UPDATE` always won against a local
-  row that `VACUUM` had frozen, even when the local change was newer, so
-  nodes could end up with different values.  The commit timestamp of a
-  frozen row is now found.
-* A procedure that runs `COMMIT` or `ROLLBACK`, called over the extended
-  query protocol with a bound parameter, could crash the server.
-  `spock.wait_for_sync_event()` does this, so a client such as psycopg or
-  JDBC waiting for a sync event could crash a node.
-* With `spock.apply_change_logging` on, a table whose columns are laid out
-  differently on the provider and the subscriber was logged with values
-  under the wrong columns, and could crash the apply worker on every
-  restart.
-* Two table syncs finishing at the same time could both write
-  `resource.dat`, ending the apply worker and leaving its subscription
-  disabled after the restart.
-* On PostgreSQL 19, AutoDDL runs `REPACK (ANALYZE)` and
-  `REPACK (CONCURRENTLY)` locally and does not replicate them, since
-  neither can run inside the apply worker's transaction.
-* `spock.sub_wait_for_sync()` and `spock.table_wait_for_sync()` raise an
-  error instead of waiting forever when a subscription has no sync status
-  row, and the apply worker rejects a Spock message too short to hold its
-  type.
-* Direct DDL against the `spock` and `snowflake` schemas is refused while
-  DDL replication is on.
-* Large objects stored by lolor can be replicated, and Zodan `add_node`
-  copies them to the new node.
-* Zodan `add_node` can add a 6.0.0 node to a cluster of 5.0.9 or later
-  nodes, and copies the source node's replication sets to the new node.
-* `forward_origins` cannot be active on a subscription while another
-  subscription on the node is enabled.
-* The apply worker restarts and tries again after a temporary error, such
-  as a deadlock or lock timeout, instead of treating it as a data exception.
-* `pg_upgrade` of a Spock node on PostgreSQL 17 and later no longer fails
-  with `resource manager with ID 144 not registered`.
-* A node's location, country and info, including its `tiebreaker`, are sent
-  to its direct subscribers when they change.  `spock.sub_resync_table()`
-  warns when the provider's row differs from the local copy.
-* A replicated `INSERT` that collides with a row committed locally at the
-  same moment goes to conflict resolution instead of failing with a
-  duplicate key error.  Each `INSERT` into a table with a unique index now
-  takes a speculative insertion; see `spock.non_conflicting_inserts` above.
-* With three or more nodes, a conflict between two changes with the same
-  commit timestamp is decided by the existing row's real origin, so nodes
-  that agree on every node's `tiebreaker` pick the same winner.  When the
-  row's origin is unknown, the applying node is used, as before.  A row
-  copied by the initial table sync records a local origin ID, which can
-  still be taken for a different node.  The `CONFLICT: ... wins over ... by
-  tiebreaker` log messages now name the existing row's origin and the
-  incoming change's origin instead of the current and remote node.
-* Table sync no longer fails with `SET TRANSACTION SNAPSHOT must be called
-  before any query` when an extension such as pg_duckdb runs a query on
-  `SET`.
-* Documentation on running logical slot failover under Patroni, with the
-  sample `samples/set_synchronized_standby_slots.sh`.
-* Bug fixes from 5.0.11 to 5.0.14.  From 5.0.13: a promoted
-  physical standby of a subscriber no longer asks the provider to resend
-  transactions the subscriber had already applied, which showed up as
-  conflicts or as duplicate rows in tables without a primary key;
-  `spock.sub_wait_for_sync()` and `spock.table_wait_for_sync()` no longer
-  crash the server when the subscription is dropped while they wait; a
-  pg_dump or pg_restore failure
-  during structure sync reports how the child exited instead of an
-  unrelated error such as `Invalid argument`; and table sync no longer
-  fails against an origin older than 5.0.7, which lacks
-  `spock.pause_apply_workers()`.  From 5.0.14, besides the failover-slots,
-  frozen-row and `CALL` fixes listed above: a slot named in
-  `spock.pg_standby_slot_names` that does not exist is reported even when
-  the other slots meet `spock.standby_slots_min_confirmed`, a slot named
-  twice is counted once, AutoDDL no longer replicates `CLUSTER` without
-  a table or `CLUSTER` on a partitioned table, and an apply worker no
-  longer reports the exception log full while it has free entries, or
-  leaves a Spock lock held when it really is full.
-* An error from the provider's startup message, or a malformed `BEGIN`,
-  no longer makes the apply worker write outside its exception log entry
-  in shared memory.  The worker restarts after
-  `spock.restart_delay_default` instead.
-* AutoDDL failed `CREATE SCHEMA ... CREATE TABLE ...` with `relation "..."
-  does not exist`, which aborted the statement.  This happened on
-  PostgreSQL 19 RC2, and on earlier versions when the statement ran from a
-  function or over the extended query protocol.
-* Builds against PostgreSQL 19 beta 3, beta 4, RC1 and RC2, and against
-  PostgreSQL 15.20, 16.16, 17.11, 17.12 and 18.7.  The `attoptions` server
-  patches were refreshed for changes in these releases; only context lines
-  changed.
+* Zodan `add_node` could skip changes the other nodes made during the copy,
+  with only a warning, when the wait for the copy timed out.  It now stops
+  with an error when it cannot tell where the new node must resume.  The
+  waits for the copy and for the catch-up after it have no limit on their
+  whole time: `spock.sync_timeout` is the longest they wait without
+  progress.  See *Zodan* in the 6.0.0 notes.
+* The new node's starting position, read while the provider's apply
+  workers are paused, could be past the copy.  The pause now waits for
+  every apply worker, and the sync fails with a hint to raise
+  `spock.pause_timeout` rather than skip changes.  See *Zodan* in the
+  6.0.0 notes.
+* A walsender whose subscriber is itself named in
+  `synchronous_standby_names` waited forever to send a commit, and so did
+  the session that made it.
+* With a synchronous physical standby on the subscriber, the apply worker
+  reported changes to the publisher before the standby had flushed them, so
+  a failover of the subscriber could lose them.  It now waits for the
+  standby.  While the standby is down, the publisher's slot does not
+  advance and the publisher retains WAL.  See *Bug fixes specific to 6.0*
+  in the 6.0.0 notes.
+* The manager could stop an apply or table sync worker that had just
+  started, and a sync worker stopped at the wrong moment could mark a table
+  synchronized.
+* A table sync worker shared the apply worker's exception log entry, so a
+  write to a table just after `spock.sub_resync_table()` copied it could be
+  discarded under `transdiscard`, or disable the subscription under
+  `sub_disable`.
+* Failover slot copies on PostgreSQL 15 to 17: a new copy starts at the
+  primary slot's `restart_lsn`, so a standby built while the primary was
+  idle no longer loses its slots at an unplanned failover; a copy's
+  `restart_lsn` never moves past the WAL the standby has received; and the
+  worker tries `spock.failover_slots_database` again after a failed
+  connection.  See *Logical Slot Failover* in the 6.0.0 notes.
+* The RPM packages also provide `pgedge-spock_<PG major>`, a name shared by
+  every Spock release stream.
 
 ## Spock 6.0.0
 
@@ -367,9 +109,9 @@ see *Upgrading* below before running `ALTER EXTENSION spock UPDATE`.
   version-specific API changes (replication-origin session state folded into
   `replorigin_xact_state`, `CLUSTER` folded into `REPACK`, the `pgstat` and
   recovery-conflict signalling changes, and the `RepOriginId` rename).
-  Spock builds against PostgreSQL 19 beta 3, beta 4 and RC1. This support is
-  preliminary: PostgreSQL 19 has not been released, and Spock on 19 is not
-  supported for production use.
+  Spock builds against PostgreSQL 19 beta 3, beta 4, RC1 and RC2.  This
+  support is preliminary: PostgreSQL 19 has not been released, and Spock on
+  19 is not supported for production use.
 
 ### Catastrophic node failure recovery
 
@@ -470,7 +212,10 @@ unrecoverable errors:
   fully replaces it.  See the
   [Logical Slot Failover](configuring.md#logical-slot-failover-ha-standby)
   section of the configuration guide for required `postgresql.conf`
-  settings.
+  settings.  The walsender still holds back on `spock.pg_standby_slot_names`
+  with `spock.standby_slots_min_confirmed`, as in 5.0: PostgreSQL's
+  `synchronized_standby_slots` waits for every slot it names, so with two
+  standbys one that is down would stop replication to every subscriber.
 * On **PostgreSQL 17**, Spock's worker remains active but automatically
   yields to the native slotsync worker if `sync_replication_slots = on`
   is set, preventing conflicts.
@@ -497,6 +242,14 @@ unrecoverable errors:
     another reason, it tries again at once the first time and then after a
     wait of one to five minutes.
   * It is restarted 15 seconds after it exits, down from 60.
+  * A new copy starts at the primary slot's `restart_lsn`, as PostgreSQL's
+    own slot sync does, and is created only once the standby has received
+    that position.  It started at the standby's own position before, and
+    on an idle primary stayed temporary, so an unplanned failover of a new
+    standby left the promoted node without the slot.
+  * A copy's `restart_lsn` no longer moves past the WAL the standby has
+    received, where a promotion would leave it pointing at WAL the node
+    never had.
 
 ### More granular conflict classification
 
@@ -672,7 +425,19 @@ node could permanently miss rows or accumulate stale updates.  The root
 cause was that apply workers were not paused during slot creation
 (sub-second operation), so the captured resume LSN could fall before the
 COPY boundary.  The fix pauses apply workers during slot creation and
-captures the resume LSN deterministically.
+captures the resume LSN deterministically.  The pause waits until every
+apply worker has stopped, including one that has received a transaction but
+not written anything yet.  If a worker commits past the copy anyway, for
+example because its pause ran out, the sync fails with a hint to raise
+`spock.pause_timeout` instead of starting the new node past changes the copy
+does not have.  A peer reached through several subscriptions now gives the
+lowest of their positions.
+
+`add_node` also stops with an error, where it used to warn and go on, when
+it cannot tell where the new node must resume: a missing subscription or
+progress row, a slot on another node that is gone or has lost its WAL, or a
+position behind the one saved before the copy.  Its later phases now wait
+for the copy to finish and for a fresh sync event from each other node.
 
 Additional Zodan fixes in 6.0:
 
@@ -696,8 +461,10 @@ Additional Zodan fixes in 6.0:
   tables.  The initial data sync copies the large objects.
 * **Longer waits** — the new `spock.sync_timeout` GUC raises the time limit
   on each wait in the node management routines, which was fixed at about
-  three minutes and too short for large databases.  `spock.pause_timeout`
-  no longer has a 300-second maximum.
+  three minutes and too short for large databases.  The waits for the
+  initial copy and for the catch-up after it have no limit on their whole
+  time; for them `spock.sync_timeout` is the longest time without progress.
+  `spock.pause_timeout` no longer has a 300-second maximum.
 * The old Python versions, `zodan.py` and `zodremove.py`, are removed.
   Use the SQL procedures.
 
@@ -728,6 +495,9 @@ AutoDDL has been refactored and hardened:
   `REPLICA IDENTITY FULL` tables are now classified correctly.
 * **Safe `search_path` interpolation** — replicated DDL ships a valid
   `SET search_path` even when the session path is empty.
+* **`CREATE SCHEMA ... CREATE TABLE ...`** failed with `relation "..." does
+  not exist` on PostgreSQL 19, and on earlier versions when the statement
+  ran from a function or over the extended query protocol.
 * **Direct DDL against `spock` and `snowflake` is refused**
   (behaviour change) — while `spock.enable_ddl_replication` is on, a
   statement whose target schema is one of the built-in extension-owned
@@ -958,6 +728,32 @@ or `NOTHING` is also rejected.
 * **`spock.sub_wait_for_sync()` and `spock.table_wait_for_sync()` waited
   forever** for a subscription that had no sync status row.  They now raise
   an error.
+* **Short Spock messages** — the apply worker now rejects a Spock message
+  too short to hold its type.
+* **Out-of-bounds write on a bad startup message** — an error in the
+  provider's startup message, or a malformed `BEGIN`, made the apply worker
+  write outside its exception log entry in shared memory.  It now restarts
+  after `spock.restart_delay_default`.
+* **Table sync worker shared the apply worker's exception log entry** — the
+  sync worker took the transaction it was sent to catch up for one that had
+  failed before, so one write to a table just after
+  `spock.sub_resync_table()` copied it was discarded under `transdiscard`,
+  or disabled the subscription under `sub_disable`.  Each sync worker now
+  has its own entry.
+* **The manager stopped workers it had just started** — with an apply
+  worker that kept failing, the manager could send `SIGTERM` to the apply
+  worker it had just started or to a table sync worker of another
+  subscription.  A sync worker stopped while waiting for its apply worker
+  could mark the table synchronized; it now exits, and the table is marked
+  failed and needs a resync.
+* **Subscriber named in `synchronous_standby_names`** — before sending a
+  commit, the walsender waits for the synchronous standbys to confirm it.
+  When the subscriber was itself one of them, the commit could not be
+  confirmed until it was sent, and the walsender and the committing session
+  waited forever.  The walsender now waits only for the physical standbys
+  that `synchronous_standby_names` still needs.  The subscription
+  management guide explains why naming a subscriber there is not a way to
+  protect against data loss.
 * **Apply feedback ran ahead of the subscriber's synchronous standby** —
   when the subscriber had a synchronous physical standby, the apply worker
   reported its write, flush and apply positions to the publisher as soon as
@@ -1003,10 +799,14 @@ or `NOTHING` is also rejected.
   (PostgreSQL 17+).
 * **PostgreSQL 18 support** — compatibility work across core patches,
   initdb, row filters, and compiler warnings.
+* **Minor releases** — builds against PostgreSQL 15.20, 16.16, 17.11, 17.12
+  and 18.7.  The `attoptions` server patches were refreshed for changes in
+  these releases; only context lines changed.
 * **Source tree restructured** under `src/` and `include/` directories.
 * **Packaging** — the repository now builds the `spock60` RPM and DEB
   packages itself.  Debian bullseye, which has reached end of life, is no
-  longer built.
+  longer built.  The RPMs also provide `pgedge-spock_<PG major>`, a name
+  shared by every Spock release stream.
 * **Documentation** — a new guide on sizing PostgreSQL resources for Spock
   by node and database count (see [Sizing](sizing.md)), a `SECURITY.md`
   explaining how to report vulnerabilities, and the `output_plugin_libraries`
@@ -1057,7 +857,9 @@ or `NOTHING` is also rejected.
   replicating.  Raise it on large databases, where catching up takes longer
   than the built-in limits allow.  `0` keeps each routine's built-in limit.
   It can be set for one operation, for example
-  `SET spock.sync_timeout = '2h'`.
+  `SET spock.sync_timeout = '2h'`.  For the `add_node` waits for the
+  initial copy and the catch-up after it, it is the longest time without
+  progress rather than a limit on the whole wait.
 * `spock.failover_slots_naptime` (int milliseconds, default `1000`, range
   1–3600000, `SIGHUP`) — how long Spock's failover-slots worker sleeps
   between slot sync passes.  It used to be a fixed 60 seconds, which let a
@@ -1239,9 +1041,20 @@ so a monitoring role needs that granted as well.
 
 ### Bug fixes carried forward from the 5.0.x line
 
-These shipped in 5.0.6 – 5.0.14 and are included in 6.0.0.  The 5.0.14
-fixes are listed under *Other changes* in the 6.0.0-beta.2 notes above.
+These shipped in 5.0.6 – 5.0.15 and are included in 6.0.0.  The 5.0.15
+fixes, and the 5.0.14 fixes to the failover-slots worker, frozen rows under
+`last_update_wins` and `CALL` over the extended protocol, are described
+above under *Logical Slot Failover* and *Bug fixes specific to 6.0*.
 
+* A slot named in `spock.pg_standby_slot_names` that does not exist is
+  reported even when the other slots meet
+  `spock.standby_slots_min_confirmed`, and a slot named twice is counted
+  once.  (5.0.14)
+* AutoDDL no longer replicates `CLUSTER` without a table or `CLUSTER` on a
+  partitioned table.  (5.0.14)
+* An apply worker no longer reports the exception log full while it has
+  free entries, or leaves a Spock lock held when it really is full.
+  (5.0.14)
 * A promoted physical standby of a subscriber could replay transactions the
   subscriber had already applied.  The apply worker's commits record the
   origin node's progress, not the subscription's, so crash recovery and a
@@ -1349,6 +1162,14 @@ single step, through 5.0.15.  The upgrade:
   [Logical Slot Failover](logical_slot_failover.md) for how to handle any
   skipped slots.
 
+Zodan's `add_node` and `remove_node` are not part of the extension: they
+come from `samples/Z0DAN/zodan.sql` and `zodremove.sql`, which are loaded
+by hand, so `ALTER EXTENSION spock UPDATE` leaves a copy loaded from 5.0.x
+in place.  Before adding or removing a node, drop the old procedures with
+the 6.0.0 `samples/Z0DAN/zodan_cleanup.sql`, then load the 6.0.0
+`zodan.sql` on the node you add.  The
+[Zodan tutorial](modify/zodan/zodan_tutorial.md) shows how to load it.
+
 Check your runbooks and automation for direct DDL against the `spock` or
 `snowflake` schemas before upgrading.  Statements such as
 `DROP TABLE snowflake.x` or `CREATE INDEX` on a `spock` table succeeded on
@@ -1402,22 +1223,6 @@ instead of a disabled subscription or a discarded transaction.
   accepts connections. If connecting fails for another reason, it tries
   again at once the first time and then after a wait of one to five minutes.
   The worker is also restarted 15 seconds after it exits, down from 60.
-* When the subscriber had a synchronous physical standby, the apply worker
-  reported its write, flush and apply positions to the publisher as soon as
-  the change was committed locally, without waiting for the standby to flush
-  it. The publisher advanced the subscription's slot, and a commit waiting
-  in `remote_write` or `remote_apply` mode returned to its client, so a
-  failover of the subscriber to its standby could permanently lose the
-  change. The apply worker now reports positions only up to what the
-  synchronous standby has flushed, and releases them within about a second
-  of the standby catching up. A restarted apply worker holds its feedback
-  until the standby has flushed everything the subscriber had written when
-  the worker started, so a restart cannot bypass the wait.
-  While the standby is unavailable but still named in
-  `synchronous_standby_names`, the publisher's slot does not advance, its
-  replication lag grows, and it retains WAL until the standby returns or
-  `synchronous_standby_names` is changed. Commits made before
-  `synchronous_standby_names` was set are not covered.
 
 ## Spock 5.0.14
 
