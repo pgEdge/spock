@@ -97,6 +97,19 @@
 
 #include "spock_compat.h"
 
+#if PG_VERSION_NUM >= 170000
+#include "utils/injection_point.h"
+#endif
+
+/* Test hook; compiles to nothing unless the server has injection points. */
+#if PG_VERSION_NUM >= 180000
+#define SPOCK_INJECTION_POINT(name) INJECTION_POINT(name, NULL)
+#elif PG_VERSION_NUM >= 170000
+#define SPOCK_INJECTION_POINT(name) INJECTION_POINT(name)
+#else
+#define SPOCK_INJECTION_POINT(name) ((void) 0)
+#endif
+
 #define CATALOG_PROGRESS			"progress"
 #define CATALOG_PROGRESS_PKEY		"progress_pkey"
 
@@ -1734,6 +1747,8 @@ log_insert_exception(bool failed, char *errmsg, SpockRelation *rel,
 	 * piling up in TopTransactionContext for the outer apply transaction.
 	 */
 	oldctx = MemoryContextSwitchTo(ApplyOperationContext);
+
+	SPOCK_INJECTION_POINT("spock-apply-exception-log-before-local-tuple");
 
 	localtup = exception_log_ptr[my_exception_log_index].local_tuple;
 	if (localtup != NULL)
