@@ -52,6 +52,16 @@
  *                                real.  Like the INSERT point it is a no-op
  *                                under SPOCK_RANDOM_DELAYS.
  *
+ *   SPOCK_EXCEPTION_LOG_TUPLE_STALL() – subscriber side, in
+ *                                log_insert_exception() just before it reads
+ *                                the local tuple stored in the shared
+ *                                exception-log entry
+ *                                ('spock-apply-exception-log-before-local-tuple').
+ *                                A test holds one worker there while another
+ *                                apply worker updates the entry.  Like the
+ *                                INSERT point it is a no-op under
+ *                                SPOCK_RANDOM_DELAYS.
+ *
  * A third, independent point is a boolean check rather than a fire site:
  *
  *   SPOCK_CONFLICT_TIE_FORCED()  – true once a test attaches to
@@ -83,6 +93,7 @@ extern void spock_random_delay(void);
 /* Per-row: delaying here would take the suite hours.  See above. */
 #define SPOCK_INSERT_CONFLICT_STALL()	((void) 0)
 #define SPOCK_APPLY_UPDATE_STALL()	((void) 0)
+#define SPOCK_EXCEPTION_LOG_TUPLE_STALL()	((void) 0)
 
 #elif defined(USE_INJECTION_POINTS)
 
@@ -94,12 +105,16 @@ extern void spock_random_delay(void);
 #define SPOCK_INSERT_CONFLICT_STALL()	\
 	INJECTION_POINT("spock-insert-conflict-stall", NULL)
 #define SPOCK_APPLY_UPDATE_STALL()	INJECTION_POINT("spock-apply-update-stall", NULL)
+#define SPOCK_EXCEPTION_LOG_TUPLE_STALL()	\
+	INJECTION_POINT("spock-apply-exception-log-before-local-tuple", NULL)
 #else
 #define SPOCK_WORKER_DELAY()		INJECTION_POINT("spock-worker-delay")
 #define SPOCK_OUTPUT_TXN_STALL()	INJECTION_POINT("spock-output-txn-stall")
 #define SPOCK_INSERT_CONFLICT_STALL()	\
 	INJECTION_POINT("spock-insert-conflict-stall")
 #define SPOCK_APPLY_UPDATE_STALL()	INJECTION_POINT("spock-apply-update-stall")
+#define SPOCK_EXCEPTION_LOG_TUPLE_STALL()	\
+	INJECTION_POINT("spock-apply-exception-log-before-local-tuple")
 #endif
 
 #else
@@ -108,6 +123,7 @@ extern void spock_random_delay(void);
 #define SPOCK_OUTPUT_TXN_STALL()	((void) 0)
 #define SPOCK_INSERT_CONFLICT_STALL()	((void) 0)
 #define SPOCK_APPLY_UPDATE_STALL()	((void) 0)
+#define SPOCK_EXCEPTION_LOG_TUPLE_STALL()	((void) 0)
 
 #endif							/* SPOCK_RANDOM_DELAYS / USE_INJECTION_POINTS */
 

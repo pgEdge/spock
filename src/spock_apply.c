@@ -98,7 +98,6 @@
 
 #include "spock_compat.h"
 
-
 PGDLLEXPORT void spock_apply_main(Datum main_arg);
 
 static bool in_remote_transaction = false;
@@ -1756,6 +1755,8 @@ log_insert_exception(bool failed, char *errmsg, SpockRelation *rel,
 
 	if (errmsg == NULL)
 		errmsg = discard_collateral_message("tuple");
+
+	SPOCK_EXCEPTION_LOG_TUPLE_STALL();
 
 	localtup = exception_log_ptr[my_exception_log_index].local_tuple;
 	if (localtup != NULL)
