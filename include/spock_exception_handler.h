@@ -55,7 +55,8 @@
 
 typedef struct SpockExceptionLog
 {
-	NameData	slot_name;
+	Oid			dboid;			/* database of the owning apply worker */
+	NameData	slot_name;		/* subscription name; unique per database only */
 	XLogRecPtr	commit_lsn;
 	HeapTuple	local_tuple;
 	char		initial_error_message[1024];
