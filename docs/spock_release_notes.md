@@ -53,13 +53,20 @@ since 6.0.0-beta.2 and will be removed at general availability.  The
   write to a table just after `spock.sub_resync_table()` copied it could be
   discarded under `transdiscard`, or disable the subscription under
   `sub_disable`.
+* `spock.sub_enable()` now fails, and leaves the subscription disabled,
+  when the subscription was created with `enabled := false`, has not
+  replicated anything yet, and the provider has no Spock slot for it.
+  Before, the apply worker started and failed every few seconds on the
+  missing slot.  The error's hint gives the command that creates the slot.
+  Enabling such a subscription also fails now if the provider cannot be
+  reached.
 * Failover slot copies on PostgreSQL 15 to 17:
-  * A new copy starts at the primary slot's `restart_lsn` when the standby
-    still has the WAL from there, so it no longer waits for an idle
-    primary's slot to move.  When the primary slot is older than the
-    standby's redo pointer, the copy still stays temporary until the
-    primary slot moves past that point, and a promotion before then leaves
-    the new node without the slot.
+  * A new copy starts at the primary slot's `restart_lsn` when that is not
+    older than the standby's redo pointer, so it no longer waits for an
+    idle primary's slot to move.  When it is older, the copy starts at the
+    redo pointer and stays temporary until the primary slot moves past
+    that point, and a promotion before then leaves the new node without the
+    slot.
   * A copy's `restart_lsn` never moves past the WAL the standby has
     received.
   * The worker tries `spock.failover_slots_database` again after a failed
@@ -257,9 +264,11 @@ unrecoverable errors:
     slot's `restart_lsn` is older than the standby's redo pointer, whose
     WAL the standby may already have removed, the copy starts at the redo
     pointer instead and stays temporary until the primary slot moves past
-    it.  A promotion before then still leaves the new node without the
-    slot, so on an idle primary make sure its slots have moved on before
-    you rely on a new standby.
+    it.  A copy also stays temporary until the primary slot's
+    `catalog_xmin` has caught up with it and it has a consistent snapshot.
+    A promotion while a copy is temporary still leaves the new node without
+    that slot, so before you rely on a new standby, check on it that
+    `pg_replication_slots` shows each copy with `temporary = false`.
   * A copy's `restart_lsn` no longer moves past the WAL the standby has
     received, where a promotion would leave it pointing at WAL the node
     never had.
@@ -452,10 +461,12 @@ progress row, a slot on another node that is gone or has lost its WAL, or a
 position behind the one saved before the copy.  Its later phases now wait
 for the copy to finish.  When there are other nodes besides the source,
 `add_node` then triggers a fresh sync event on each of them and waits for
-the new node to apply it.  If a node does not answer, or the new node stops
-making progress on its changes, `add_node` only warns, names that node, and
-completes with the subscriptions enabled.  Wait until their lag is gone
-before you put the new node to use.
+the new node to apply it.  If the sync event cannot be triggered, or the
+new node stops making progress on a node's changes, `add_node` warns, names
+that node, and goes on.  It still fails if that node's subscription does
+not start replicating within `spock.sync_timeout`.  When it completes after
+such a warning, wait until the lag is gone before you put the new node to
+use.
 
 Additional Zodan fixes in 6.0:
 
@@ -808,6 +819,12 @@ or `NOTHING` is also rejected.
 * **Protocol cleanup** — removed unused SPI API support from the Spock
   protocol; fixed multiple protocol parameter validation issues.
 * **Prevented adding tables from ignored schemas to replication sets.**
+* **`spock.sub_enable()` checks for the provider slot** — a subscription
+  created with `enabled := false` gets no slot on the provider.  Until it
+  has replicated anything, enabling it now fails, and leaves it disabled,
+  when the provider has no usable Spock slot for it or cannot be reached.
+  The hint gives the command that creates the slot.  See
+  [spock.sub_enable](spock_functions/functions/spock_sub_enable.md).
 * **Snowflake removal** — removed snowflake-related functions and
   documentation since it is now in its own repository.
 * **SpockCtrl removal** — removed the SpockCtrl utility code.
