@@ -260,6 +260,11 @@ Some DDL statements are intentionally not replicated.
 The following types of DDL statements are not replicated:
 
 - `CREATE DATABASE` - Database creation is not replicated.
+- `DROP OWNED` - What a role owns differs from node to node, so the
+  statement runs only on the node where it is issued. Run it on every node
+  before `DROP ROLE`: `DROP ROLE` is replicated, and fails on a node where
+  the role still owns objects. To send it to the other nodes on purpose, use
+  `spock.replicate_ddl()`.
 - `CREATE TABLE...AS...` - This statement is replicated but may be unsafe
   because the table is replicated before being added to the replication
   set.

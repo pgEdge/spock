@@ -62,7 +62,11 @@
 #include "spock.h"
 
 
-static DropBehavior spock_lastDropBehavior = DROP_RESTRICT;
+/*
+ * What the statement being run asked for, RESTRICT or CASCADE, for the drop
+ * of a column that a row filter depends on.  See stmt_drop_behavior().
+ */
+static DropBehavior spock_column_drop_behavior = DROP_RESTRICT;
 static bool dropping_spock_obj = false;
 static object_access_hook_type next_object_access_hook = NULL;
 
@@ -166,6 +170,44 @@ spock_next_process_utility(PlannedStmt *pstmt, const char *queryString,
 								params, queryEnv, dest, qc);
 }
 
+/*
+ * The RESTRICT or CASCADE of a statement that can drop a column, for the
+ * object access hook, which does not get it from PostgreSQL.  RESTRICT for
+ * any other statement.
+ *
+ * It is used for columns only.  The membership of a dropped table or
+ * sequence in a replication set always goes with it.
+ */
+static DropBehavior
+stmt_drop_behavior(Node *parsetree)
+{
+	ListCell   *lc;
+
+	switch (nodeTag(parsetree))
+	{
+		case T_DropStmt:
+			return ((DropStmt *) parsetree)->behavior;
+
+		case T_DropOwnedStmt:
+			return ((DropOwnedStmt *) parsetree)->behavior;
+
+		case T_AlterTableStmt:
+			foreach(lc, ((AlterTableStmt *) parsetree)->cmds)
+			{
+				AlterTableCmd *cmd = (AlterTableCmd *) lfirst(lc);
+
+				if (cmd->behavior == DROP_CASCADE)
+					return DROP_CASCADE;
+			}
+			break;
+
+		default:
+			break;
+	}
+
+	return DROP_RESTRICT;
+}
+
 static void
 spock_ProcessUtility(PlannedStmt *pstmt, const char *queryString,
 					 bool readOnlyTree, ProcessUtilityContext context,
@@ -176,6 +218,8 @@ spock_ProcessUtility(PlannedStmt *pstmt, const char *queryString,
 	NodeTag		toplevel_stmt = nodeTag(parsetree);
 	bool		is_ddl = (GetCommandLogLevel(parsetree) == LOGSTMT_DDL);
 	bool		is_extension_drop;
+	bool		save_in_extension_drop = in_spock_extension_drop;
+	DropBehavior save_column_drop_behavior = spock_column_drop_behavior;
 
 	dropping_spock_obj = false;
 
@@ -185,18 +229,6 @@ spock_ProcessUtility(PlannedStmt *pstmt, const char *queryString,
 				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
 				 errmsg("cannot execute %s within spock cluster",
 						CreateCommandName(parsetree))));
-	}
-
-	if (nodeTag(parsetree) == T_DropStmt)
-	{
-		/*
-		 * Allow one to drop replication tables without specifying the CASCADE
-		 * option when in auto ddl replication mode.
-		 */
-		if (spock_enable_ddl_replication || in_spock_queue_ddl_command)
-			spock_lastDropBehavior = DROP_CASCADE;
-		else
-			spock_lastDropBehavior = ((DropStmt *) parsetree)->behavior;
 	}
 
 	/* There's no reason we should be in a long lived context here */
@@ -219,25 +251,24 @@ spock_ProcessUtility(PlannedStmt *pstmt, const char *queryString,
 	is_extension_drop = (nodeTag(parsetree) == T_DropStmt &&
 						 ((DropStmt *) parsetree)->removeType == OBJECT_EXTENSION);
 
+	/*
+	 * Both are set while this statement runs and put back after it, also on
+	 * an error, so they are never left over for a later statement.
+	 */
 	if (is_extension_drop)
-	{
-		bool		save_in_extension_drop = in_spock_extension_drop;
-
 		in_spock_extension_drop = true;
-		PG_TRY();
-		{
-			spock_next_process_utility(pstmt, queryString, readOnlyTree,
-									   context, params, queryEnv, dest, qc);
-		}
-		PG_FINALLY();
-		{
-			in_spock_extension_drop = save_in_extension_drop;
-		}
-		PG_END_TRY();
-	}
-	else
+	spock_column_drop_behavior = stmt_drop_behavior(parsetree);
+	PG_TRY();
+	{
 		spock_next_process_utility(pstmt, queryString, readOnlyTree,
 								   context, params, queryEnv, dest, qc);
+	}
+	PG_FINALLY();
+	{
+		in_spock_extension_drop = save_in_extension_drop;
+		spock_column_drop_behavior = save_column_drop_behavior;
+	}
+	PG_END_TRY();
 
 	/*
 	 * Check for AutoDDL.
@@ -324,10 +355,22 @@ spock_object_access(ObjectAccessType access,
 
 		ObjectAddressSubSet(object, classId, objectId, subId);
 
-		if (SessionReplicationRole == SESSION_REPLICATION_ROLE_REPLICA)
+		/*
+		 * The membership of a table or sequence in a replication set goes
+		 * with the relation, whatever statement drops it and with or without
+		 * CASCADE, as a table's entry in a publication does.  It is Spock's
+		 * own record, not an object of the user.
+		 *
+		 * A column is different: its drop takes the table out of a
+		 * replication set whose row filter uses the column, and the table
+		 * stays.  That needs the CASCADE of the statement, except in an apply
+		 * worker, which must not fail on what the origin already did.
+		 */
+		if (subId == 0 ||
+			SessionReplicationRole == SESSION_REPLICATION_ROLE_REPLICA)
 			behavior = DROP_CASCADE;
 		else
-			behavior = spock_lastDropBehavior;
+			behavior = spock_column_drop_behavior;
 
 		spock_checkDependency(&object, behavior);
 

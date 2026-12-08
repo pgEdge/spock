@@ -3540,6 +3540,18 @@ spock_auto_replicate_ddl(const char *query, List *replication_sets,
 			add_search_path = false;
 			goto skip_ddl;
 			break;
+
+			/*
+			 * What a role owns differs from node to node: a peer can have
+			 * tables, functions and grants of its own.  DROP OWNED there
+			 * would drop them, and all that depends on them, where nobody
+			 * looked at the list.  spock.replicate_ddl() still sends it on
+			 * request.
+			 */
+		case T_DropOwnedStmt:
+			goto skip_ddl;
+			break;
+
 		case T_AlterOwnerStmt:
 			if (castNode(AlterOwnerStmt, stmt)->objectType == OBJECT_DATABASE ||
 				castNode(AlterOwnerStmt, stmt)->objectType == OBJECT_SUBSCRIPTION)

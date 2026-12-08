@@ -115,11 +115,12 @@ source of truth for three behaviours:
   ... CASCADE` installs are installed only there.
 
   A statement that removes a node-local extension without naming it is not
-  caught: `DROP EXTENSION ... CASCADE` of an extension it requires, `DROP
-  SCHEMA ... CASCADE` of a schema it was created in, or `DROP OWNED BY` its
-  owner. Such a statement replicates, and each peer must then drop the
-  node-local extension from its apply worker. Drop the node-local extension
-  on each node first.
+  caught: `DROP EXTENSION ... CASCADE` of an extension it requires, or `DROP
+  SCHEMA ... CASCADE` of a schema it was created in. Such a statement
+  replicates, and each peer must then drop the node-local extension from its
+  apply worker. Drop the node-local extension on each node first. `DROP OWNED
+  BY` its owner is not replicated, so it removes the extension on the local
+  node only.
 
   For a schema, only DDL whose target schema Spock can identify is kept
   local: `CREATE`

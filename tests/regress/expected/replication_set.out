@@ -179,26 +179,28 @@ SELECT nspname, relname, set_name FROM spock.tables
 --too short
 SELECT spock.repset_create('');
 ERROR:  replication set name cannot be empty
--- Can't drop table while it's in a repset
+-- Dropping a table takes it out of its repsets, also without CASCADE
+BEGIN;
 DROP TABLE public.test_publicschema;
-ERROR:  cannot drop table test_publicschema because other objects depend on it
-DETAIL:  table test_publicschema membership in replication set default_insert_only depends on table test_publicschema
-table test_publicschema membership in replication set repset_replicate_all depends on table test_publicschema
-HINT:  Use DROP ... CASCADE to drop the dependent objects too.
--- Can't drop table while it's in a repset
+NOTICE:  drop cascades to 2 other objects
+DETAIL:  drop cascades to table test_publicschema membership in replication set default_insert_only
+drop cascades to table test_publicschema membership in replication set repset_replicate_all
+ROLLBACK;
+-- The same through replicate_ddl
 BEGIN;
 SELECT spock.replicate_ddl($$
 DROP TABLE public.test_publicschema;
 $$);
-ERROR:  cannot drop table test_publicschema because other objects depend on it
-DETAIL:  table test_publicschema membership in replication set default_insert_only depends on table test_publicschema
-table test_publicschema membership in replication set repset_replicate_all depends on table test_publicschema
-HINT:  Use DROP ... CASCADE to drop the dependent objects too.
-CONTEXT:  during execution of queued SQL statement: 
-DROP TABLE public.test_publicschema;
+NOTICE:  drop cascades to 2 other objects
+DETAIL:  drop cascades to table test_publicschema membership in replication set default_insert_only
+drop cascades to table test_publicschema membership in replication set repset_replicate_all
+ replicate_ddl 
+---------------
+ t
+(1 row)
 
 ROLLBACK;
--- Can CASCADE though, even outside ddlrep
+-- And with CASCADE
 BEGIN;
 DROP TABLE public.test_publicschema CASCADE;
 NOTICE:  drop cascades to 2 other objects
