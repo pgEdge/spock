@@ -53,6 +53,13 @@ since 6.0.0-beta.2 and will be removed at general availability.  The
   write to a table just after `spock.sub_resync_table()` copied it could be
   discarded under `transdiscard`, or disable the subscription under
   `sub_disable`.
+* Apply workers of different databases whose subscriptions have the same
+  name shared one exception log entry, so a worker logging an exception
+  could crash on a local tuple stored by the other.  An exception logged
+  for one change could also take the local tuple left by an earlier
+  change, and record it as its own or crash.
+  `spock.get_pending_exceptions()` now reports only the current database's
+  entries.
 * `spock.sub_enable()` now fails, and leaves the subscription disabled,
   when the subscription was created with `enabled := false`, has not
   replicated anything yet, and the provider has no usable Spock slot for it.
@@ -770,6 +777,19 @@ or `NOTHING` is also rejected.
   `spock.sub_resync_table()` copied it was discarded under `transdiscard`,
   or disabled the subscription under `sub_disable`.  Each sync worker now
   has its own entry.
+* **Apply workers of different databases shared an exception log entry**
+  — the entry was found by subscription name alone, and subscription names
+  are unique only within a database.  When subscriptions in two databases
+  had the same name, their apply workers used one entry, and a worker
+  logging an exception could read the local tuple the other worker had
+  stored, a pointer valid only in that process, and crash.  Each worker
+  now has its own entry.  `spock.get_pending_exceptions()` reports only the
+  current database's entries.
+* **Exception log recorded a stale local tuple** — the local tuple an
+  UPDATE or DELETE found was kept in the exception log entry after the
+  change finished.  A later change that failed before storing its own,
+  such as an INSERT whose column default raised an error, recorded that
+  tuple as its own, or crashed reading it after its memory was freed.
 * **The manager stopped workers it had just started** — with an apply
   worker that kept failing, the manager could send `SIGTERM` to the apply
   worker it had just started or to a table sync worker of another
