@@ -74,6 +74,7 @@ use SpockTest qw(
 #   ax a stop request during a repair pass does not wait out the
 #      worker's sleep
 #   bj a table renamed and replaced during a pass is not written to
+#   bk nor is a column renamed and replaced during a pass
 #   z  entries naming a dropped winner subscription are removed, even
 #      with a key the table no longer has
 #   aa a row last written before the subscription existed (initial sync)
@@ -2124,16 +2125,73 @@ ok(poll_query_until(1, "SELECT to_regclass('public.td_bj_old') IS NOT NULL OR EX
                      . "(SELECT 1 FROM pg_stat_activity WHERE application_name = 'td_rename_bj' "
                      . "AND wait_event_type = 'Lock')", 't', 30),
    '(bj) the rename ran or waits for the worker\'s lock');
+my $off_bj = log_offset(1);
 psql_or_bail(2, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'td_locker_bj'");
 $bj_locker->finish;
 $bj_rename->finish;
 is(scalar_query(1, "SELECT to_regclass('public.td_bj_old')::oid"), $bj_relid, '(bj) the table was renamed')
     or diag("rename: $bj_rerr");
-ok(poll_query_until(1, "SELECT count(*) FROM spock.toast_suspect WHERE relid = $bj_relid "
-                     . "AND last_error LIKE '%renamed or dropped%'", '1', 30),
-   '(bj) the entry failed and was kept');
+# The next pass reads the new name, which n2 does not have, and records
+# that error instead, so check the warning rather than last_error.
+ok(wait_for_log(1, qr/could not repair a row of relation $bj_relid: table public\.td_bj was renamed or dropped/,
+                $off_bj, 60),
+   '(bj) the entry failed');
+is(scalar_query(1, "SELECT count(*) FROM spock.toast_suspect WHERE relid = $bj_relid"), '1',
+   '(bj) and was kept');
 is(scalar_query(1, "SELECT small || '/' || (md5(big) = md5($BIG_Z)) FROM public.td_bj WHERE id = 1"),
    'new/true', '(bj) the table now named public.td_bj was not written');
+set_repair(1, 'off');
+psql_or_bail(1, "ALTER SYSTEM RESET spock.toast_divergence_lock_timeout");
+psql_or_bail(1, "SELECT pg_reload_conf()");
+psql_or_bail(1, "DELETE FROM spock.toast_suspect");
+
+# (bk) The same for columns: the suspect column is renamed, and another
+#      column given its old name, between the batch read and the repair.
+#      The entry fails, and neither column is written.
+set_repair(1, 'off');
+td_like('(bk)', 'public.td_bk', 'id int', 1);
+race('(bk)',
+     "UPDATE public.td_bk SET big = $BIG_X WHERE id = 1",
+     "UPDATE public.td_bk SET small = 'bk' WHERE id = 1");
+is(suspects(1, "relid = 'public.td_bk'::regclass"), '1', '(bk) recorded');
+my $bk_relid = scalar_query(1, "SELECT 'public.td_bk'::regclass::oid");
+psql_or_bail(1, "ALTER SYSTEM SET spock.toast_divergence_lock_timeout = 60000");
+my $bk_locker = IPC::Run::start(
+    [ "$cfg->{pg_bin}/psql", '-X', '-p', $cfg->{node_ports}->[1], '-d', $cfg->{db_name}, '-c',
+      "SET application_name = 'td_locker_bk'; BEGIN; LOCK TABLE public.td_bk IN ACCESS EXCLUSIVE MODE; "
+    . "SELECT pg_sleep(120);" ],
+    '>', \my $bk_lout, '2>', \my $bk_lerr);
+ok(poll_query_until(2, "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'td_locker_bk' "
+                     . "AND wait_event = 'PgSleep'", '1', 30),
+   '(bk) public.td_bk locked on n2') or diag("locking session: $bk_lerr");
+set_repair(1, 'on');
+ok(poll_query_until(2, "SELECT count(*) FROM pg_stat_activity WHERE application_name LIKE '%toastdiv%' "
+                     . "AND wait_event_type = 'Lock'", '1', 30),
+   '(bk) the worker\'s fetch waits on the lock on n2');
+my $bk_rename = IPC::Run::start(
+    [ "$cfg->{pg_bin}/psql", '-X', '-p', $cfg->{node_ports}->[0], '-d', $cfg->{db_name}, '-c',
+      "SET application_name = 'td_rename_bk'; SET spock.enable_ddl_replication = off; BEGIN; "
+    . "ALTER TABLE public.td_bk RENAME big TO big_old; "
+    . "ALTER TABLE public.td_bk RENAME small TO big; COMMIT;" ],
+    '>', \my $bk_rout, '2>', \my $bk_rerr);
+ok(poll_query_until(1, "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = $bk_relid "
+                     . "AND attname = 'big_old') OR EXISTS "
+                     . "(SELECT 1 FROM pg_stat_activity WHERE application_name = 'td_rename_bk' "
+                     . "AND wait_event_type = 'Lock')", 't', 30),
+   '(bk) the renames ran or wait for the worker\'s lock');
+my $off_bk = log_offset(1);
+psql_or_bail(2, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'td_locker_bk'");
+$bk_locker->finish;
+$bk_rename->finish;
+is(scalar_query(1, "SELECT count(*) FROM pg_attribute WHERE attrelid = $bk_relid AND attname = 'big_old'"),
+   '1', '(bk) the columns were renamed') or diag("rename: $bk_rerr");
+ok(wait_for_log(1, qr/could not repair a row of relation $bk_relid: column big of table public\.td_bk was renamed or dropped/,
+                $off_bk, 60),
+   '(bk) the entry failed');
+is(scalar_query(1, "SELECT count(*) FROM spock.toast_suspect WHERE relid = $bk_relid"), '1',
+   '(bk) and was kept');
+is(scalar_query(1, "SELECT big || '/' || (md5(big_old) = md5($BIG_X)) FROM public.td_bk WHERE id = 1"),
+   'bk/true', '(bk) neither column was written');
 set_repair(1, 'off');
 psql_or_bail(1, "ALTER SYSTEM RESET spock.toast_divergence_lock_timeout");
 psql_or_bail(1, "SELECT pg_reload_conf()");

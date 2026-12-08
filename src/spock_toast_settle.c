@@ -31,6 +31,7 @@
 #include "miscadmin.h"
 #include "utils/builtins.h"
 #include "utils/datum.h"
+#include "utils/lsyscache.h"
 #include "utils/resowner.h"
 #if PG_VERSION_NUM >= 160000
 #include "varatt.h"
@@ -655,6 +656,29 @@ repair_kept_columns(RepairEntry *e, WinnerRow *w, const LocalRow *lr,
 }
 
 /*
+ * Check, with the table locked, that each suspect column still has the
+ * name read with the batch.  The entry records columns by attnum, but the
+ * statements below name them, so a column renamed in between, and another
+ * given its old name, would take the winner's value of the first.
+ */
+static void
+check_column_names(RepairEntry *e)
+{
+	int			i;
+
+	for (i = 0; i < e->ncols; i++)
+	{
+		char	   *name = get_attname(e->relid, e->attnums[i], true);
+
+		if (name == NULL || strcmp(quote_identifier(name), e->colnames[i]) != 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 errmsg("column %s of table %s was renamed or dropped while it was being repaired",
+							e->colnames[i], e->qualname)));
+	}
+}
+
+/*
  * Lock the local row FOR NO KEY UPDATE and read it into *lr: xmin, and
  * the suspect columns as text.  Returns how many rows the key matched;
  * *lr is filled only when that is 1.
@@ -835,11 +859,12 @@ settle_one(RepairEntry *e, WinnerRow *w)
 			any_diff |= w->diff[i];
 
 	/*
-	 * Every statement below names the table by e->qualname, read with the
-	 * batch; the error fails the entry, and the next pass reads the name
-	 * again.
+	 * Every statement below names the table by e->qualname and its columns by
+	 * e->colnames, read with the batch; an error fails the entry, and the
+	 * next pass reads the names again.
 	 */
 	lock_table_named(e->relid, e->qualname, RowExclusiveLock);
+	check_column_names(e);
 
 	nrows = lock_local_row(e, w, any_diff, &lr);
 	if (nrows == 0)
