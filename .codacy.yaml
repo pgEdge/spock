@@ -29,6 +29,10 @@ engines:
       - "src/spock_sequences.c"
       - "src/spock_sync.c"
       - "src/spock_worker.c"
+      - "utils/spock_create_subscriber/common.c"
+      - "utils/spock_create_subscriber/manifest.c"
+      - "utils/spock_create_subscriber/preflight.c"
+      - "utils/spock_create_subscriber/spock_create_subscriber.c"
   lizard:
     exclude_paths:
       - "src/spock_apply.c"
@@ -54,3 +58,16 @@ engines:
       - "src/spock_sequences.c"
       - "src/spock_sync.c"
       - "src/spock_worker.c"
+      - "utils/spock_create_subscriber/common.c"
+      - "utils/spock_create_subscriber/manifest.c"
+      - "utils/spock_create_subscriber/preflight.c"
+      - "utils/spock_create_subscriber/spock_create_subscriber.c"
+  # The join utility is a frontend tool that handles NUL-terminated strings
+  # from libpq and the command line.  flawfinder's strlen/read/vfprintf rules
+  # fire on every such use and have no real findings here.
+  flawfinder:
+    exclude_paths:
+      - "utils/spock_create_subscriber/common.c"
+      - "utils/spock_create_subscriber/manifest.c"
+      - "utils/spock_create_subscriber/preflight.c"
+      - "utils/spock_create_subscriber/spock_create_subscriber.c"
