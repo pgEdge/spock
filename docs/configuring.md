@@ -778,7 +778,8 @@ this budget or `spock.toast_divergence_batch` is reached first, so a batch
 of rows with large TOAST columns does not hold that many full values in the
 worker at once. The budget is an estimate from the stored size of each
 suspect column here, which can be compressed, so the text the winner sends
-for the columns that differ can be several times larger. Default `32MB`.
+for the columns that differ can be several times larger, and larger still
+when the winner's value is much bigger than this node's. Default `32MB`.
 
 ### `spock.log_origin_change`
 

@@ -266,11 +266,15 @@ origin, and applies the configured conflict resolution. If the winner still
 wins, the columns that differ are rewritten. The repaired row carries the
 winner row's commit timestamp, so later conflicts on it resolve against the
 right history, and the repair is not replicated: every other node already
-holds the winner's value. It also carries the winner's origin.
-A repaired value therefore takes the version stamp of the winner's row, not
-of the transaction that wrote the value, so a later update from another node
-can record the row again; the worker then finds the values equal and removes
-the entry.
+holds the winner's value. It also carries the winner's origin. Each
+repaired value keeps its own version stamp from the winner, the node and
+commit timestamp of the transaction that wrote it there, which can be older
+than the winner row's. So every node that holds this version of the value
+holds it under the same stamp, and a later update from another node does not
+record the row again. A value whose stamp the winner cannot read is stamped
+with this node and the time of the repair instead; a later update from
+another node can then record the row again, and the worker finds the values
+equal and removes the entry.
 
 If the local row was changed again since detection and is now the newer one,
 the row stays as it is, except for suspect columns that newer update left
@@ -330,6 +334,13 @@ path of the last DDL it replicated, so the two can differ. Give such
 functions a `SET search_path` clause of their own to avoid both. A
 `SET search_path` the code runs lasts only for that statement, here and in
 the read on the winning node.
+
+A repair can update the row more than once: once for each distinct version
+stamp among the values it writes, and once more to give the row its commit
+timestamp and origin. Healing a stamp updates the row the same way. A
+trigger enabled `ALWAYS` or `REPLICA` fires on each of these updates, so a
+trigger that counts updates, for example, counts more than one for a single
+repair.
 
 If the winning node no longer keeps its row's commit timestamp, because the
 row is older than that node's commit timestamp horizon, the conflict rule
@@ -426,11 +437,15 @@ cap new divergences are not recorded.
 ### Verifying and repairing
 
 Verification and the repair worker read and hash the full value of each
-suspect column on both nodes. They send one query to each winning node per
-table in each batch, and a batch ends at `spock.toast_divergence_batch`
-entries or `spock.toast_divergence_fetch_bytes` of values. For small values
-the round trips set the pace, so the rate falls with network latency; for
-large values, reading, hashing and copying the values set the pace.
+suspect column on both nodes. Verification checks up to its `max_rows`
+argument (1000 by default) in one call, with one query to each winning node
+per table. The repair worker works in waves, one query per winning node and
+table in each: a wave ends at `spock.toast_divergence_batch` entries or once
+the sizes of the local values reach `spock.toast_divergence_fetch_bytes`.
+That budget is estimated from the values on this node, so a wave can bring
+back more when the winner's values are much larger. For small values the
+round trips set the pace, so the rate falls with network latency; for large
+values, reading, hashing and copying the values set the pace.
 
 When the worker finds that a row recorded with a stamp mismatch agrees after
 all, it rewrites the row's values under the winner's stamp, which adds a

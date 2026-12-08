@@ -370,10 +370,13 @@ is(row_stamp(1, 72), $i_row, '(i) n1\'s row kept its own stamp');
 #     the worker finds the values equal and heals the stamp, keeping the
 #     row's own stamp, so the mismatch does not come back.
 # ---------------------------------------------------------------------------
-# The rows are written compressed, for the stored-bytes check below.
+# The rows are written compressed, for the stored-bytes check below.  pglz
+# keeps the value out of line; lz4, the default from PostgreSQL 19 when
+# built with it, compresses it small enough to stay in the row.
 for my $n (1, 2) {
     psql_or_bail($n, "SET spock.enable_ddl_replication = off; "
-                   . "ALTER TABLE public.td ALTER COLUMN big SET STORAGE EXTENDED");
+                   . "ALTER TABLE public.td ALTER COLUMN big SET STORAGE EXTENDED, "
+                   . "ALTER COLUMN big SET COMPRESSION pglz");
 }
 insert_rows('(j)', 81, 82);
 # On n1 only: replicated by AutoDDL, n2 would run the same CLUSTER under
@@ -729,7 +732,7 @@ $locker = IPC::Run::start(
     . "SELECT pg_sleep(120);" ],
     '>', \my $u_out, '2>', \my $u_err);
 ok(poll_query_until(1, "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'td_locker' "
-                     . "AND state = 'active' AND query LIKE '%pg_sleep%'", '1', 30),
+                     . "AND wait_event = 'PgSleep'", '1', 30),
    '(u) row 113 locked on n1') or diag("locking session: $u_err");
 psql_or_bail(1, "ALTER SYSTEM SET spock.toast_divergence_lock_timeout = '1s'");
 set_repair(1, 'on');
@@ -791,7 +794,7 @@ $locker = IPC::Run::start(
     . "SELECT pg_sleep(120);" ],
     '>', \my $v_out, '2>', \my $v_err);
 ok(poll_query_until(2, "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'td_locker' "
-                     . "AND state = 'active' AND query LIKE '%pg_sleep%'", '1', 30),
+                     . "AND wait_event = 'PgSleep'", '1', 30),
    '(v) public.td locked on n2') or diag("locking session: $v_err");
 set_repair(1, 'on');
 ok(suspect_gone(9130), '(v) the entry is deleted while n2 is locked');

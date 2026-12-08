@@ -1956,7 +1956,7 @@ my $ax_locker = IPC::Run::start(
     . "SELECT pg_sleep(120);" ],
     '>', \my $ax_out, '2>', \my $ax_err);
 ok(poll_query_until(1, "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'td_locker' "
-                     . "AND state = 'active' AND query LIKE '%pg_sleep%'", '1', 30),
+                     . "AND wait_event = 'PgSleep'", '1', 30),
    '(ax) row 611 locked on n1') or diag("locking session: $ax_err");
 psql_or_bail(1, "ALTER SYSTEM SET spock.toast_divergence_interval = '1h'");
 psql_or_bail(1, "ALTER SYSTEM SET spock.toast_divergence_retry_interval = 3600");
@@ -1999,7 +1999,7 @@ my $az_locker = IPC::Run::start(
     . "SELECT pg_sleep(120);" ],
     '>', \my $az_out, '2>', \my $az_err);
 ok(poll_query_until(2, "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'td_locker_az' "
-                     . "AND state = 'active' AND query LIKE '%pg_sleep%'", '1', 30),
+                     . "AND wait_event = 'PgSleep'", '1', 30),
    '(az) public.td locked on n2') or diag("locking session: $az_err");
 set_repair(1, 'on');
 ok(poll_query_until(1, "SELECT last_error LIKE '%lock timeout%' AND state = '$az_state' "

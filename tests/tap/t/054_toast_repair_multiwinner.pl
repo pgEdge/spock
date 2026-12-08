@@ -255,7 +255,7 @@ my $locker = IPC::Run::start(
     . "SELECT pg_sleep(120);" ],
     '>', \my $l_out, '2>', \my $l_err);
 ok(poll_query_until(1, "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'td_locker' "
-                     . "AND state = 'active' AND query LIKE '%pg_sleep%'", '1', 30),
+                     . "AND wait_event = 'PgSleep'", '1', 30),
    '(c) row 13 locked on n1') or diag("locking session: $l_err");
 hold($_) for qw(sub_n2_n3 sub_n3_n2 sub_n1_n3);
 psql_or_bail(2, "UPDATE public.td SET small = 'lock' WHERE id = 13");
