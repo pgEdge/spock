@@ -53,12 +53,19 @@ since 6.0.0-beta.2 and will be removed at general availability.  The
   write to a table just after `spock.sub_resync_table()` copied it could be
   discarded under `transdiscard`, or disable the subscription under
   `sub_disable`.
-* Failover slot copies on PostgreSQL 15 to 17: a new copy starts at the
-  primary slot's `restart_lsn`, so a standby built while the primary was
-  idle no longer loses its slots at an unplanned failover; a copy's
-  `restart_lsn` never moves past the WAL the standby has received; and the
-  worker tries `spock.failover_slots_database` again after a failed
-  connection.  See *Logical Slot Failover* in the 6.0.0 notes.
+* Failover slot copies on PostgreSQL 15 to 17:
+  * A new copy starts at the primary slot's `restart_lsn` when the standby
+    still has the WAL from there, so it no longer waits for an idle
+    primary's slot to move.  When the primary slot is older than the
+    standby's redo pointer, the copy still stays temporary until the
+    primary slot moves past that point, and a promotion before then leaves
+    the new node without the slot.
+  * A copy's `restart_lsn` never moves past the WAL the standby has
+    received.
+  * The worker tries `spock.failover_slots_database` again after a failed
+    connection.
+
+  See *Logical Slot Failover* in the 6.0.0 notes.
 * The RPM packages also provide `pgedge-spock_<PG major>`, a name shared by
   every Spock release stream.
 
@@ -246,7 +253,13 @@ unrecoverable errors:
     own slot sync does, and is created only once the standby has received
     that position.  It started at the standby's own position before, and
     on an idle primary stayed temporary, so an unplanned failover of a new
-    standby left the promoted node without the slot.
+    standby left the promoted node without the slot.  When the primary
+    slot's `restart_lsn` is older than the standby's redo pointer, whose
+    WAL the standby may already have removed, the copy starts at the redo
+    pointer instead and stays temporary until the primary slot moves past
+    it.  A promotion before then still leaves the new node without the
+    slot, so on an idle primary make sure its slots have moved on before
+    you rely on a new standby.
   * A copy's `restart_lsn` no longer moves past the WAL the standby has
     received, where a promotion would leave it pointing at WAL the node
     never had.
@@ -437,7 +450,12 @@ lowest of their positions.
 it cannot tell where the new node must resume: a missing subscription or
 progress row, a slot on another node that is gone or has lost its WAL, or a
 position behind the one saved before the copy.  Its later phases now wait
-for the copy to finish and for a fresh sync event from each other node.
+for the copy to finish.  When there are other nodes besides the source,
+`add_node` then triggers a fresh sync event on each of them and waits for
+the new node to apply it.  If a node does not answer, or the new node stops
+making progress on its changes, `add_node` only warns, names that node, and
+completes with the subscriptions enabled.  Wait until their lag is gone
+before you put the new node to use.
 
 Additional Zodan fixes in 6.0:
 
@@ -1165,9 +1183,11 @@ single step, through 5.0.15.  The upgrade:
 Zodan's `add_node` and `remove_node` are not part of the extension: they
 come from `samples/Z0DAN/zodan.sql` and `zodremove.sql`, which are loaded
 by hand, so `ALTER EXTENSION spock UPDATE` leaves a copy loaded from 5.0.x
-in place.  Before adding or removing a node, drop the old procedures with
-the 6.0.0 `samples/Z0DAN/zodan_cleanup.sql`, then load the 6.0.0
-`zodan.sql` on the node you add.  The
+in place.  Before adding a node, drop the old procedures with the 6.0.0
+`samples/Z0DAN/zodan_cleanup.sql`, then load the 6.0.0 `zodan.sql` on the
+node you add.  Before removing a node, load the 6.0.0 `zodremove.sql` in
+the database where you call `spock.remove_node()`; it replaces the 5.0.x
+procedures, whose signatures are the same.  The
 [Zodan tutorial](modify/zodan/zodan_tutorial.md) shows how to load it.
 
 Check your runbooks and automation for direct DDL against the `spock` or
