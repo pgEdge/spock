@@ -2223,8 +2223,9 @@ spock_replication_origin_status(PG_FUNCTION_ARGS)
  * The transactions that apply workers are currently retrying under
  * spock.exception_behaviour: one row per shared exception log slot that
  * has an error recorded, with the commit LSN of the failed transaction.
- * The slot is keyed by subscription name; a slot with an LSN but no error
- * only marks the transaction in flight and is not reported.
+ * The slot is keyed by database and subscription name, and only slots of the
+ * current database are reported.  A slot with an LSN but no error only marks
+ * the transaction in flight and is not reported.
  */
 Datum
 spock_get_pending_exceptions(PG_FUNCTION_ARGS)
@@ -2256,7 +2257,8 @@ spock_get_pending_exceptions(PG_FUNCTION_ARGS)
 		Datum		values[PE_NUM_COLUMNS] = {0};
 		bool		nulls[PE_NUM_COLUMNS] = {0};
 
-		if (NameStr(entry->slot_name)[0] == '\0' ||
+		if (entry->dboid != MyDatabaseId ||
+			NameStr(entry->slot_name)[0] == '\0' ||
 			entry->initial_error_message[0] == '\0')
 			continue;
 

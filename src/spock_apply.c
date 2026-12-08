@@ -98,7 +98,6 @@
 
 #include "spock_compat.h"
 
-
 PGDLLEXPORT void spock_apply_main(Datum main_arg);
 
 static bool in_remote_transaction = false;
@@ -847,7 +846,10 @@ handle_begin(StringInfo s)
 	/*
 	 * We either create a new shared memory struct in the error log for
 	 * ourselves if it doesn't exist, or check the commit lsn of the existing
-	 * entry. There are four cases here:
+	 * entry.  An entry belongs to one apply worker and is identified by
+	 * database and subscription name: the name alone is not unique across
+	 * databases, and the entry holds process-local pointers.  There are four
+	 * cases here:
 	 *
 	 * 1. The error log is empty and we need to create a new slot anyway.
 	 *
@@ -867,11 +869,18 @@ handle_begin(StringInfo s)
 	{
 		first_begin_at_startup = false;
 
+		/*
+		 * The database and the name are two reads, and an entry can be given
+		 * to another worker between them.
+		 */
+		LWLockAcquire(SpockCtx->lock, LW_SHARED);
+
 		for (int i = 0; i < SpockCtx->total_workers; i++)
 		{
 			exception_log = &exception_log_ptr[i];
 
-			if (namestrcmp(&exception_log->slot_name,
+			if (exception_log->dboid == MyDatabaseId &&
+				namestrcmp(&exception_log->slot_name,
 						   exception_log_entry_name()) == 0)
 			{
 				/* We found our slot in shared memory. */
@@ -885,6 +894,8 @@ handle_begin(StringInfo s)
 				break;
 			}
 		}
+
+		LWLockRelease(SpockCtx->lock);
 
 		if (!slot_found)
 		{
@@ -909,7 +920,8 @@ handle_begin(StringInfo s)
 			{
 				exception_log = &exception_log_ptr[i];
 
-				if (namestrcmp(&exception_log->slot_name,
+				if (exception_log->dboid == MyDatabaseId &&
+					namestrcmp(&exception_log->slot_name,
 							   exception_log_entry_name()) == 0)
 				{
 					/* We found our slot in shared memory. */
@@ -935,7 +947,7 @@ handle_begin(StringInfo s)
 			{
 				/*
 				 * Only an error if we need a new entry: another worker may
-				 * have taken our name since the unlocked search, and the loop
+				 * have taken our name since the first search, and the loop
 				 * stops there before seeing a free entry.  Release the lock
 				 * first, since we are outside a transaction and nothing else
 				 * will.  Class 53 makes apply_work() restart the worker
@@ -959,6 +971,7 @@ handle_begin(StringInfo s)
 				 * leak
 				 */
 				new_elog_entry = &exception_log_ptr[free_slot_index];
+				new_elog_entry->dboid = MyDatabaseId;
 				namestrcpy(&new_elog_entry->slot_name,
 						   exception_log_entry_name());
 				if (MySpockWorker->worker_type == SPOCK_WORKER_SYNC)
@@ -1037,6 +1050,14 @@ handle_begin(StringInfo s)
 
 	exception_log = &exception_log_ptr[my_exception_log_index];
 	exception_log->commit_lsn = commit_lsn;
+
+	/*
+	 * local_tuple is a copy made in MessageContext and is not cleared when a
+	 * transaction commits, so at BEGIN it can only be a dangling pointer left
+	 * by an earlier transaction or, after a restart, by another process.
+	 * Anything that needs it sets it again while applying this transaction.
+	 */
+	exception_log->local_tuple = NULL;
 
 	/* don't want the overhead otherwise */
 	if (apply_delay > 0)
@@ -1745,7 +1766,14 @@ log_insert_exception(bool failed, char *errmsg, SpockRelation *rel,
 	HeapTuple	localtup;
 
 	if (!should_log_exception(failed))
+	{
+		/*
+		 * Nothing consumes the tuple stored by this operation, so don't leave
+		 * it for the next one.
+		 */
+		exception_log_ptr[my_exception_log_index].local_tuple = NULL;
 		return;
+	}
 
 	/*
 	 * Run the exception-log work in ApplyOperationContext so its JSON and
@@ -1757,7 +1785,17 @@ log_insert_exception(bool failed, char *errmsg, SpockRelation *rel,
 	if (errmsg == NULL)
 		errmsg = discard_collateral_message("tuple");
 
+	SPOCK_EXCEPTION_LOG_TUPLE_STALL();
+
 	localtup = exception_log_ptr[my_exception_log_index].local_tuple;
+
+	/*
+	 * The copy lives in MessageContext, which is reset before the next
+	 * message.  An operation that fails before it stores or clears its own
+	 * local tuple must not find this one.
+	 */
+	exception_log_ptr[my_exception_log_index].local_tuple = NULL;
+
 	if (localtup != NULL)
 	{
 		local_origin_found = get_tuple_origin(rel, localtup,
@@ -1883,6 +1921,7 @@ handle_insert(StringInfo s)
 		else
 		{
 			/* DISCARD mode: try block with subtransactions */
+			exception_log_ptr[my_exception_log_index].local_tuple = NULL;
 			PG_TRY();
 			{
 				exception_command_counter++;
@@ -2059,6 +2098,7 @@ handle_update(StringInfo s)
 		else
 		{
 			/* DISCARD mode: try block with subtransactions */
+			exception_log_ptr[my_exception_log_index].local_tuple = NULL;
 			PG_TRY();
 			{
 				exception_command_counter++;
@@ -2192,6 +2232,7 @@ handle_delete(StringInfo s)
 		else
 		{
 			/* DISCARD mode: try block with subtransactions */
+			exception_log_ptr[my_exception_log_index].local_tuple = NULL;
 			PG_TRY();
 			{
 				exception_command_counter++;
@@ -3019,6 +3060,7 @@ handle_sql_or_exception(QueuedMessage *queued_message, bool tx_just_started)
 		else
 		{
 			/* DISCARD mode: try block with subtransactions */
+			exception_log_ptr[my_exception_log_index].local_tuple = NULL;
 			PG_TRY();
 			{
 				exception_command_counter++;
