@@ -80,6 +80,7 @@
 #include "spock_repset.h"
 #include "spock_rpc.h"
 #include "spock_sync.h"
+#include "spock_toast_divergence.h"
 #include "spock_worker.h"
 #include "spock_apply_heap.h"
 #include "spock_apply.h"
@@ -655,6 +656,22 @@ spock_handle_conflict_and_apply(SpockRelation *rel, EState *estate,
 	if (apply && applytuple == remotetuple)
 	{
 		slot_modify_data(remoteslot, localslot, rel, newtup);
+
+		/*
+		 * The row about to be written keeps the local value for every column
+		 * that arrived unchanged.  That value may not be the winner's, when
+		 * the row was last written by another origin or the sender's version
+		 * stamp says the column differs; record the row so it can be checked
+		 * against the winner.  INSERTs never carry an unchanged column, so
+		 * only UPDATEs are looked at.  A row this transaction already wrote
+		 * was checked when the earlier change was applied; with stamps, a
+		 * second update in the same transaction would otherwise be recorded
+		 * again.
+		 */
+		if (!is_insert && !TransactionIdIsCurrentTransactionId(xmin))
+			spock_toast_suspect_record(rel, remoteslot, newtup,
+									   local_origin_found, local_origin,
+									   local_ts);
 	}
 
 	/*
