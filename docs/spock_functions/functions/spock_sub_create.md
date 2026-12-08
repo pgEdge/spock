@@ -90,6 +90,11 @@ enabled
     If true, the subscription is enabled immediately. If false, the
     subscription is created but not activated. Default is true.
 
+    A disabled subscription cannot synchronize structure or data, and
+    Spock does not create its replication slot on the provider. Create the
+    slot before you enable the subscription; see spock.sub_enable for
+    details.
+
 skip_schema
 
     An array of schema names to exclude from structure and data
