@@ -58,5 +58,5 @@ For more information, review the following resources:
 - [Using Zodan](zodan_readme.md)
 - [Zodan Tutorial](zodan_tutorial.md)
 - [Zodan Scripts and Workflows](https://github.com/pgEdge/spock/tree/main/samples/Z0DAN)
-- [Spock Documentation](https://docs.pgedge.com/spock-v5/)
+- [Spock Documentation](https://docs.pgedge.com/spock-v6/)
 
