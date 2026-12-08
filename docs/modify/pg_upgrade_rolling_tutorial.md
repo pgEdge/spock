@@ -204,7 +204,7 @@ our example. Finish all steps for one node before starting the next.
    For PostgreSQL 18 on RHEL, Rocky Linux, or AlmaLinux:
 
     ```bash
-    sudo dnf install -y pgedge-postgres18-server pgedge-postgres18-contrib pgedge-spock50_18
+    sudo dnf install -y pgedge-postgresql18-server pgedge-postgresql18-contrib pgedge-spock50_18
     ```
 
     On Ubuntu or Debian:
