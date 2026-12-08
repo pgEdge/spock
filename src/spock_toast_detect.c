@@ -34,6 +34,7 @@
 
 #include "spock.h"
 #include "spock_common.h"
+#include "spock_conflict.h"
 #include "spock_toast_divergence.h"
 #include "spock_toast_internal.h"
 #include "spock_toast_stamp.h"
@@ -70,6 +71,7 @@ typedef struct SuspectRecordArg
 	/* set by suspect_record_cb(): {"attname": "value", ...} */
 	char	   *pkey;
 	const char *attnums;		/* int2[] literal */
+	const char *toast_ptrs;		/* text[] literal, parallel to attnums */
 	const char *winner_stamps;	/* text[] literal, parallel to attnums */
 	const char *reason;			/* stamp_mismatch, no_local_stamp, no_stamp */
 	RepOriginId local_origin;
@@ -81,9 +83,10 @@ typedef struct SuspectRecordArg
  * ON CONFLICT clause and the refresh at the cap in suspect_record_cb().
  */
 #define SUSPECT_REFRESH_SET \
-	"attnums = $3::int2[], " \
-	"winner_stamps = $10::text[], reason = $11, state = 'suspect', " \
+	"attnums = $3::int2[], toast_ptrs = $10::text[], " \
+	"winner_stamps = $11::text[], reason = $12, state = 'suspect', " \
 	"winner_subid = $4, winner_origin = $5, winner_ts = $6, " \
+	"first_winner_ts = LEAST(coalesce(spock.toast_suspect.first_winner_ts, spock.toast_suspect.winner_ts), $6), " \
 	"local_origin = $7, local_ts = $8, " \
 	"detect_count = spock.toast_suspect.detect_count + 1, " \
 	"detected_at = now(), verified_at = NULL, differing = NULL, last_error = $9"
@@ -108,20 +111,22 @@ static const char *const reason_names[] = {
 
 /*
  * The array literals of one suspect row, one element per suspect column,
- * built side by side so they stay aligned: the attnums (int2[]) and the
- * sender's version stamps (text[]).
+ * built side by side so they stay aligned: the attnums (int2[]), the TOAST
+ * pointers of the local values (text[]) and the sender's version stamps
+ * (text[]).
  */
 typedef struct SuspectColumns
 {
 	int			n;				/* columns added */
 	StringInfoData attnums;
+	StringInfoData ptrs;
 	StringInfoData stamps;
 } SuspectColumns;
 
 /*
- * Pin the text-output settings that spock.toast_divergence_verify() uses,
- * for the rest of the current GUC nest level.  Returns the level for
- * AtEOXact_GUC().  An error before that call is fine: the
+ * Pin the text-output settings that spock.toast_divergence_verify() and the
+ * repair worker use, for the rest of the current GUC nest level.  Returns the
+ * level for AtEOXact_GUC().  An error before that call is fine: the
  * (sub)transaction abort unwinds the level.
  */
 static int
@@ -229,10 +234,10 @@ prepare_kept_plan(const char *sql, int nargs, Oid *argtypes, const char *what)
  * which is too much to run on every detection: detections happen on
  * routine cross-origin UPDATEs, not rare events, and this runs in the
  * apply hot path.  So the answer is cached for CAP_PROBE_INTERVAL_USEC.
- * The table drains through spock.toast_divergence_verify(), so the answer
- * changes slowly, and the cap is already approximate; caching it just
- * adds one more way it can be overshot, by however many detections land
- * inside one interval.
+ * The table drains through the repair worker and
+ * spock.toast_divergence_verify(), so the answer changes slowly, and the
+ * cap is already approximate; caching it just adds one more way it can
+ * be overshot, by however many detections land inside one interval.
  */
 static bool
 suspect_table_at_cap(void)
@@ -266,7 +271,7 @@ suspect_table_at_cap(void)
 	return last_at_cap;
 }
 
-/* Render the row key under the settings verify() parses it with. */
+/* Render the row key under the settings verify() and repair parse it with. */
 static char *
 pinned_pkey_json(Relation rel, TupleTableSlot *slot)
 {
@@ -319,21 +324,22 @@ static void
 suspect_record_cb(void *arg)
 {
 	SuspectRecordArg *a = (SuspectRecordArg *) arg;
-	Oid			argtypes[11] = {
+	Oid			argtypes[12] = {
 		OIDOID, TEXTOID, TEXTOID, OIDOID, OIDOID,
-		TIMESTAMPTZOID, OIDOID, TIMESTAMPTZOID, TEXTOID, TEXTOID, TEXTOID
+		TIMESTAMPTZOID, OIDOID, TIMESTAMPTZOID, TEXTOID, TEXTOID, TEXTOID,
+		TEXTOID
 	};
-	Datum		values[11];
-	char		nulls[11];
+	Datum		values[12];
+	char		nulls[12];
 	Oid			winner_subid = MyApplyWorker->subid;
 	char	   *forward_note = NULL;
 	int			nestlevel;
 	int			ret;
 
 	/*
-	 * The key is parsed back later under pinned settings, by verify(), so
-	 * render it under the same ones.  Otherwise a date key written as
-	 * '03/11/2026' under a DMY datestyle would name another row.
+	 * The key is parsed back later under pinned settings, by verify() and the
+	 * repair worker, so render it under the same ones.  Otherwise a date key
+	 * written as '03/11/2026' under a DMY datestyle would name another row.
 	 */
 	a->pkey = pinned_pkey_json(a->rel, a->slot);
 	if (a->pkey == NULL)
@@ -381,8 +387,9 @@ suspect_record_cb(void *arg)
 	values[6] = ObjectIdGetDatum((Oid) a->local_origin);
 	values[7] = TimestampTzGetDatum(a->local_ts);
 	values[8] = forward_note ? CStringGetTextDatum(forward_note) : (Datum) 0;
-	values[9] = CStringGetTextDatum(a->winner_stamps);
-	values[10] = CStringGetTextDatum(a->reason);
+	values[9] = CStringGetTextDatum(a->toast_ptrs);
+	values[10] = CStringGetTextDatum(a->winner_stamps);
+	values[11] = CStringGetTextDatum(a->reason);
 	memset(nulls, ' ', sizeof(nulls));
 	if (forward_note == NULL)
 		nulls[8] = 'n';
@@ -394,7 +401,13 @@ suspect_record_cb(void *arg)
 	 * and kept.
 	 *
 	 * At the cap no row is added, but an entry the row already has is still
-	 * refreshed, so it names the newest winner.
+	 * refreshed: left naming an older winner, the repair worker would copy
+	 * that winner's value, which has since lost, and delete the entry.
+	 *
+	 * first_winner_ts keeps the oldest winner timestamp the entry has had
+	 * since it was created.  The winner's pending-entry check compares it,
+	 * not winner_ts: a newer detection on this node does not make the older
+	 * divergence any less pending, and the other node must still wait.
 	 */
 
 	if (suspect_table_at_cap())
@@ -404,7 +417,7 @@ suspect_record_cb(void *arg)
 		if (refresh_plan == NULL)
 			refresh_plan = prepare_kept_plan("UPDATE spock.toast_suspect SET " SUSPECT_REFRESH_SET
 											 " WHERE relid = $1 AND pkey = $2::jsonb",
-											 11, argtypes, "refreshing a TOAST suspect");
+											 12, argtypes, "refreshing a TOAST suspect");
 		ret = SPI_execute_plan(refresh_plan, values, nulls, false, 0);
 		if (ret != SPI_OK_UPDATE)
 			elog(ERROR, "SPI_execute_plan failed refreshing a TOAST suspect: %d", ret);
@@ -427,12 +440,12 @@ suspect_record_cb(void *arg)
 	if (record_plan == NULL)
 		record_plan = prepare_kept_plan("INSERT INTO spock.toast_suspect "
 										"  (relid, pkey, attnums, state, winner_subid, winner_origin, winner_ts, "
-										"   local_origin, local_ts, detected_at, last_error, "
-										"   winner_stamps, reason) "
-										"VALUES ($1, $2::jsonb, $3::int2[], 'suspect', $4, $5, $6, $7, $8, now(), $9, "
-										"        $10::text[], $11) "
+										"   first_winner_ts, local_origin, local_ts, detected_at, last_error, "
+										"   toast_ptrs, winner_stamps, reason) "
+										"VALUES ($1, $2::jsonb, $3::int2[], 'suspect', $4, $5, $6, $6, $7, $8, now(), "
+										"        $9, $10::text[], $11::text[], $12) "
 										"ON CONFLICT (relid, pkey) DO UPDATE SET " SUSPECT_REFRESH_SET,
-										11, argtypes, "recording a TOAST suspect");
+										12, argtypes, "recording a TOAST suspect");
 	ret = SPI_execute_plan(record_plan, values, nulls, false, 0);
 	if (ret != SPI_OK_INSERT)
 		elog(ERROR, "SPI_execute_plan failed recording a TOAST suspect: %d", ret);
@@ -488,7 +501,11 @@ column_suspect_reason(TupleTableSlot *newslot, SpockTupleData *newtup,
 		if (!toast_stamp_read_with(reader, value, cached_local_nodeid(), &local))
 			return REASON_NO_LOCAL_STAMP;
 
-		/* Equal stamps name the same version. */
+		/*
+		 * Equal stamps name the same version, also for a value a repair
+		 * wrote: it carries the winner's own stamp for that value
+		 * (write_with_value_stamps()).
+		 */
 		return toast_stamp_equal(&local, remote) ? REASON_NONE : REASON_STAMP_MISMATCH;
 	}
 
@@ -501,23 +518,61 @@ column_suspect_reason(TupleTableSlot *newslot, SpockTupleData *newtup,
 	return REASON_NO_LOCAL_STAMP;
 }
 
+/*
+ * Whether the sender is older than 6.1.0.  Such a sender has no
+ * spock.toast_suspect: it records nothing of its own, and its value may
+ * itself be one that lost an earlier conflict, with nothing to say so.  The
+ * repair worker could not tell, so repairing from it could spread a losing
+ * value, and entries waiting for it to be upgraded could fill the queue
+ * during a long rolling upgrade.  Nothing is recorded for it; ACE covers
+ * these rows once every node is upgraded.  Said once per apply worker.
+ */
+static bool
+sender_too_old(void)
+{
+	static bool warned = false;
+	int			v = spock_apply_get_remote_version_num();
+
+	if (v >= SPOCK_TOAST_MIN_SENDER_VERSION_NUM)
+		return false;
+	if (!warned)
+	{
+		if (v > 0)
+			ereport(WARNING,
+					(errmsg("SPOCK %s: provider runs spock %d.%d.%d, older than 6.1.0; TOAST divergence on its changes is not recorded",
+							apply_sub_name(), v / 10000, (v / 100) % 100, v % 100),
+					 errhint("Compare the replicated tables with ACE once every node runs spock 6.1.0 or later.")));
+		else
+			ereport(WARNING,
+					(errmsg("SPOCK %s: provider did not report its spock version; TOAST divergence on its changes is not recorded",
+							apply_sub_name()),
+					 errhint("Compare the replicated tables with ACE once every node runs spock 6.1.0 or later.")));
+		warned = true;
+	}
+	return true;
+}
+
 static void
 suspect_columns_init(SuspectColumns *sc)
 {
 	sc->n = 0;
 	initStringInfo(&sc->attnums);
+	initStringInfo(&sc->ptrs);
 	initStringInfo(&sc->stamps);
 	appendStringInfoChar(&sc->attnums, '{');
+	appendStringInfoChar(&sc->ptrs, '{');
 	appendStringInfoChar(&sc->stamps, '{');
 }
 
-/* Add one column; a NULL stamp is a NULL element. */
+/* Add one column; a NULL ptr or stamp is a NULL element. */
 static void
-suspect_columns_add(SuspectColumns *sc, int attnum, const char *stamp)
+suspect_columns_add(SuspectColumns *sc, int attnum, const char *ptr,
+					const char *stamp)
 {
 	const char *sep = sc->n > 0 ? "," : "";
 
 	appendStringInfo(&sc->attnums, "%s%d", sep, attnum);
+	appendStringInfo(&sc->ptrs, "%s%s", sep, ptr ? ptr : "NULL");
 	appendStringInfo(&sc->stamps, "%s%s", sep, stamp ? stamp : "NULL");
 	sc->n++;
 }
@@ -526,6 +581,7 @@ static void
 suspect_columns_close(SuspectColumns *sc)
 {
 	appendStringInfoChar(&sc->attnums, '}');
+	appendStringInfoChar(&sc->ptrs, '}');
 	appendStringInfoChar(&sc->stamps, '}');
 }
 
@@ -533,6 +589,7 @@ static void
 suspect_columns_free(SuspectColumns *sc)
 {
 	pfree(sc->attnums.data);
+	pfree(sc->ptrs.data);
 	pfree(sc->stamps.data);
 }
 
@@ -646,6 +703,10 @@ spock_toast_suspect_record(SpockRelation *rel, TupleTableSlot *newslot,
 		local_ts < MySubscription->created_at)
 		return;
 
+	/* Only a sender that keeps its own queue (see sender_too_old()). */
+	if (sender_too_old())
+		return;
+
 	/*
 	 * 3: collect the unchanged columns that may differ as an int2[] literal.
 	 * A column that arrived with a version stamp ('U') is compared with the
@@ -653,7 +714,13 @@ spock_toast_suspect_record(SpockRelation *rel, TupleTableSlot *newslot,
 	 * the same version.  Anything that cannot be told is kept, never assumed
 	 * equal (column_suspect_reason()).
 	 *
-	 * Next to each column goes the sender's stamp.  One open of the TOAST
+	 * Next to each column go the TOAST pointer of the local value the row
+	 * keeps, and the sender's stamp.  The repair worker compares the pointer
+	 * with the current one: if they still match, the column was not written
+	 * here since, so it still holds the value that lost and must take the
+	 * winner's even when the row has a newer local update.  The value came
+	 * from the local heap tuple (slot_modify_data() copies unchanged columns
+	 * from it), so it is still the on-disk pointer.  One open of the TOAST
 	 * relation serves all of the row's columns.
 	 */
 	suspect_columns_init(&cols);
@@ -661,6 +728,7 @@ spock_toast_suspect_record(SpockRelation *rel, TupleTableSlot *newslot,
 	for (i = 0; i < rel->natts; i++)
 	{
 		int			attid = rel->attmap[i];
+		char	   *ptr = NULL;
 		SuspectReason col_reason;
 
 		if (newtup->changed[attid])
@@ -673,9 +741,14 @@ spock_toast_suspect_record(SpockRelation *rel, TupleTableSlot *newslot,
 		if (same_origin && col_reason != REASON_STAMP_MISMATCH)
 			continue;
 		reason = Max(reason, col_reason);
-		suspect_columns_add(&cols, attid + 1,
+		if (!newslot->tts_isnull[attid] &&
+			TupleDescAttr(newslot->tts_tupleDescriptor, attid)->attlen == -1)
+			ptr = toast_pointer_text(newslot->tts_values[attid]);
+		suspect_columns_add(&cols, attid + 1, ptr,
 							SPOCK_TUPLE_STAMPED(newtup, attid) ?
 							toast_stamp_to_text(&newtup->stamps[attid]) : NULL);
+		if (ptr != NULL)
+			pfree(ptr);
 	}
 	toast_stamp_reader_close(&reader);
 	suspect_columns_close(&cols);
@@ -691,6 +764,7 @@ spock_toast_suspect_record(SpockRelation *rel, TupleTableSlot *newslot,
 	arg.slot = newslot;
 	arg.pkey = NULL;
 	arg.attnums = cols.attnums.data;
+	arg.toast_ptrs = cols.ptrs.data;
 	arg.winner_stamps = cols.stamps.data;
 	arg.reason = reason_names[reason];
 	arg.local_origin = local_origin;

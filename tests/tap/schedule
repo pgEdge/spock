@@ -59,6 +59,7 @@ test: 049_wait_for_sync_dropped
 test: 050_disabled_sub_enable
 test: 052_change_log_attmap
 test: 053_toast_divergence_detect
+test: 054_toast_repair_multiwinner
 test: 055_toast_forwarded
 test: 056_toast_stamps
 # Upgrade schema match test (builds from source, slow):

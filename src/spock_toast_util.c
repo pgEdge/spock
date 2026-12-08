@@ -3,10 +3,11 @@
  * spock_toast_util.c
  *		Helpers shared by the TOAST divergence code
  *
- * Helpers the detection and verify code share: running one step in a
- * subtransaction, so an error settles only that step (run_in_subxact()),
- * this node's id (cached_local_nodeid()), and running a statement on a user
- * table as its owner (owner_enter() and owner_leave()).
+ * Helpers the detection, verify and repair code share: running one step in a
+ * subtransaction, so an error settles only that step (run_in_subxact()), this
+ * node's id (cached_local_nodeid()), reading and writing a user table as its
+ * owner (spi_execute_as_owner()), and the TOAST pointer a value is stored
+ * under (toast_pointer_text()).
  * It also holds the text-output settings pinned wherever values are
  * compared across nodes (toast_pinned_output).
  *
@@ -18,11 +19,18 @@
  */
 #include "postgres.h"
 
+#include "access/detoast.h"
 #include "access/xact.h"
 #include "executor/spi.h"
+#include "storage/lmgr.h"
+#include "utils/builtins.h"
 #include "utils/guc.h"
+#include "utils/lsyscache.h"
 #include "utils/resowner.h"
 #include "utils/syscache.h"
+#if PG_VERSION_NUM >= 160000
+#include "varatt.h"
+#endif
 
 #include "spock.h"
 #include "spock_common.h"
@@ -101,11 +109,13 @@ subxact_run(void (*fn) (void *arg), void *arg, char **errmsg,
 {
 	MemoryContext oldcontext = CurrentMemoryContext;
 	ResourceOwner oldowner = CurrentResourceOwner;
+	int			level;
 
 	*errmsg = NULL;
 
 	BeginInternalSubTransaction("spock_toast_divergence");
 	MemoryContextSwitchTo(oldcontext);
+	level = GetCurrentTransactionNestLevel();
 
 	PG_TRY();
 	{
@@ -121,7 +131,9 @@ subxact_run(void (*fn) (void *arg), void *arg, char **errmsg,
 		MemoryContextSwitchTo(oldcontext);
 		edata = CopyErrorData();
 		FlushErrorState();
-		RollbackAndReleaseCurrentSubTransaction();
+		/* fn may have left its own subtransactions open (a repair write) */
+		while (GetCurrentTransactionNestLevel() >= level)
+			RollbackAndReleaseCurrentSubTransaction();
 		MemoryContextSwitchTo(oldcontext);
 		CurrentResourceOwner = oldowner;
 
@@ -138,9 +150,56 @@ subxact_run(void (*fn) (void *arg), void *arg, char **errmsg,
 }
 
 /*
- * This node's Spock node id, for mapping origin 0 in a local stamp.  Read
- * once per process; 0 until a local node exists.  Needs a transaction the
- * first time.
+ * The on-disk TOAST pointer of a value as 'toastrelid/valueid/rawsize/
+ * extsize', or NULL if the value is not stored out of line.
+ *
+ * The value id changes on every write of new contents, even the same text:
+ * the TOAST code reuses the old pointer only when the new datum is that same
+ * pointer, which is what an UPDATE leaving the column alone (or setting it to
+ * itself, a no-op on the value) produces.  VACUUM FULL and CLUSTER swap
+ * the TOAST table by content and keep both the TOAST table OID and the
+ * value ids.  So an unchanged pointer means the column was not
+ * written since it was read.  A table rewrite by ALTER TABLE assigns new ids,
+ * so the column reads as written: for healing that is the safe direction,
+ * but the kept-column repair then leaves a losing value alone (a limit the
+ * docs list).
+ */
+char *
+toast_pointer_text(Datum value)
+{
+	struct varlena *attr = (struct varlena *) DatumGetPointer(value);
+	struct varatt_external ptr;
+
+	if (!VARATT_IS_EXTERNAL_ONDISK(attr))
+		return NULL;
+	VARATT_EXTERNAL_GET_POINTER(ptr, attr);
+	return psprintf("%u/%u/%d/%u", ptr.va_toastrelid, ptr.va_valueid,
+					ptr.va_rawsize, (uint32) VARATT_EXTERNAL_GET_EXTSIZE(ptr));
+}
+
+PG_FUNCTION_INFO_V1(spock_toast_pointer);
+
+/* spock.toast_pointer("any"): see toast_pointer_text(). */
+Datum
+spock_toast_pointer(PG_FUNCTION_ARGS)
+{
+	Oid			argtype = get_fn_expr_argtype(fcinfo->flinfo, 0);
+	char	   *txt;
+
+	if (!OidIsValid(argtype))
+		elog(ERROR, "could not determine the argument type");
+	if (get_typlen(argtype) != -1)
+		PG_RETURN_NULL();
+	txt = toast_pointer_text(PG_GETARG_DATUM(0));
+	if (txt == NULL)
+		PG_RETURN_NULL();
+	PG_RETURN_TEXT_P(cstring_to_text(txt));
+}
+
+/*
+ * This node's Spock node id: for mapping origin 0 in a local stamp, and for
+ * the repair worker's origin decisions.  Read once per process; 0
+ * until a local node exists.  Needs a transaction the first time.
  */
 uint32
 cached_local_nodeid(void)
@@ -158,10 +217,11 @@ cached_local_nodeid(void)
 }
 
 /*
- * The owner of relid.  Reads of a user table run as that user, as the apply
- * worker's writes do, so code they run (casts and operators of the key and
- * column types, domain constraints) does not run as the caller, typically a
- * superuser.
+ * The owner of relid.  Repair reads and writes of a user table run as that
+ * user, as the apply worker's writes do, so code they run (casts and
+ * operators of the key and column types, domain constraints, triggers
+ * enabled ALWAYS or REPLICA, CHECK constraints, index expressions,
+ * generated columns) does not run as the superuser the worker connects as.
  */
 Oid
 table_owner(Oid relid)
@@ -177,6 +237,30 @@ table_owner(Oid relid)
 }
 
 /*
+ * Lock relid and check that qualname, the name a statement is about to use
+ * for it, still resolves to it.  Statements name the table, while the owner
+ * and the entry come from relid: a table renamed and replaced by another of
+ * the same name since the batch read would otherwise be read or written as
+ * the first table, under its owner and for its entries.
+ */
+void
+lock_table_named(Oid relid, const char *qualname, LOCKMODE lockmode)
+{
+	char	   *relname;
+	char	   *nspname;
+
+	LockRelationOid(relid, lockmode);
+	relname = get_rel_name(relid);
+	nspname = relname ? get_namespace_name(get_rel_namespace(relid)) : NULL;
+	if (relname == NULL || nspname == NULL ||
+		strcmp(quote_qualified_identifier(nspname, relname), qualname) != 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("table %s was renamed or dropped while it was being checked",
+						qualname)));
+}
+
+/*
  * Switch to owner, a table's owner, for one statement, in a GUC nest level
  * of its own, and return that level for owner_leave(), which switches back
  * and rolls the level back.  An error in between needs neither: aborting the
@@ -184,9 +268,9 @@ table_owner(Oid relid)
  *
  * SwitchToUntrustedUser() opens a nest level only for an owner who cannot
  * SET ROLE back to this user.  For one who can, such as any superuser, a
- * SET in a function the statement runs would otherwise outlast it, and a
- * SET search_path would replace TOAST_SEARCH_PATH for every later statement
- * in the session.
+ * SET in a trigger or function the statement runs would otherwise outlast
+ * it, and a SET search_path would replace TOAST_SEARCH_PATH for every later
+ * statement in the session.
  */
 int
 owner_enter(Oid owner, UserContext *ucxt)
@@ -202,4 +286,18 @@ owner_leave(UserContext *ucxt, int nestlevel)
 {
 	RestoreUserContext(ucxt);
 	AtEOXact_GUC(false, nestlevel);
+}
+
+/* SPI_execute() as the owner of relid (owner_enter()). */
+int
+spi_execute_as_owner(Oid relid, const char *sql, long count)
+{
+	UserContext ucxt;
+	int			nestlevel;
+	int			ret;
+
+	nestlevel = owner_enter(table_owner(relid), &ucxt);
+	ret = SPI_execute(sql, false, count);
+	owner_leave(&ucxt, nestlevel);
+	return ret;
 }

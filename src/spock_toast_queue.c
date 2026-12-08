@@ -22,7 +22,6 @@
 #include "catalog/pg_operator.h"
 #include "executor/spi.h"
 #include "miscadmin.h"
-#include "storage/lmgr.h"
 #include "utils/guc.h"
 #include "utils/builtins.h"
 #include "utils/json.h"
@@ -32,6 +31,7 @@
 
 #include "spock.h"
 #include "spock_common.h"
+#include "spock_conflict.h"
 #include "spock_toast_internal.h"
 
 /* Last: it redefines core macros such as WaitLatch() on some majors. */
@@ -96,6 +96,7 @@ typedef struct GroupHashArg
 	int			nrows;
 	char	  **pkey;			/* nrows entries: the row's __pkey__ text */
 	char	 ***hash;			/* nrows x ncols: COLUMN_HASH_SQL, or NULL */
+	int64	   *est_bytes;
 } GroupHashArg;
 
 /*
@@ -107,6 +108,7 @@ typedef enum EntryColumn
 	EC_RELID = 1,
 	EC_PKEY,
 	EC_WINNER_SUBID,
+	EC_SUB_ENABLED,
 	EC_WINNER_NODE_ID,
 	EC_TABLE_EXISTS,
 	EC_QUALNAME,
@@ -119,6 +121,11 @@ typedef enum EntryColumn
 	EC_KEY_VALUES,
 	EC_KEY_TYPIDS,
 	EC_STATE,
+	EC_STORED_PTRS,
+	EC_FIRST_WINNER_TS,
+	EC_WINNER_NODE_NAME,
+	EC_SUB_EXISTS,
+	EC_REASON,
 	EC_DETECTED_AT
 } EntryColumn;
 
@@ -219,25 +226,8 @@ group_hash_cb(void *arg)
 	int			ret;
 	uint64		r;
 
-	/*
-	 * The query names the table, and the owner comes from relid.  Lock relid
-	 * and check that the name still resolves to it, so a table renamed and
-	 * replaced by another of the same name since the batch read is not read
-	 * as the first table's owner, nor its rows taken for the first table's.
-	 */
-	LockRelationOid(a->relid, AccessShareLock);
-	{
-		char	   *relname = get_rel_name(a->relid);
-		char	   *nspname = get_namespace_name(get_rel_namespace(a->relid));
-
-		if (relname == NULL || nspname == NULL ||
-			strcmp(quote_qualified_identifier(nspname, relname),
-				   a->qualname) != 0)
-			ereport(ERROR,
-					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
-					 errmsg("table %s was renamed or dropped while it was being checked",
-							a->qualname)));
-	}
+	/* The query names the table, and the owner comes from relid. */
+	lock_table_named(a->relid, a->qualname, AccessShareLock);
 
 	argvals[0] = CStringGetTextDatum(a->json_param);
 	/* owner_enter(): the subtransaction abort restores. */
@@ -260,15 +250,20 @@ group_hash_cb(void *arg)
 
 		a->pkey = palloc(a->nrows * sizeof(char *));
 		a->hash = palloc(a->nrows * sizeof(char **));
+		a->est_bytes = palloc(a->nrows * sizeof(int64));
 		for (r = 0; r < (uint64) a->nrows; r++)
 		{
 			HeapTuple	row = SPI_tuptable->vals[r];
 			TupleDesc	desc = SPI_tuptable->tupdesc;
+			bool		isnull;
 
 			a->pkey[r] = SPI_getvalue(row, desc, 1);
 			a->hash[r] = palloc(a->ncols * sizeof(char *));
 			for (c = 0; c < a->ncols; c++)
 				a->hash[r][c] = SPI_getvalue(row, desc, 2 + c);
+			a->est_bytes[r] = DatumGetInt64(SPI_getbinval(row, desc, 2 + a->ncols, &isnull));
+			if (isnull)
+				a->est_bytes[r] = 0;
 		}
 		MemoryContextSwitchTo(oldcxt);
 	}
@@ -308,12 +303,28 @@ entry_usable(const RepairEntry *e)
 }
 
 /*
+ * Whether the batch read hashes the entry's local row.  Not for one the
+ * repair worker can only leave waiting or delete (its winner subscription
+ * disabled, dropped or never known): hashing it on every pass would read
+ * its large values for nothing.
+ */
+static bool
+entry_needs_hash(const RepairEntry *e, bool for_repair)
+{
+	if (!entry_usable(e))
+		return false;
+	if (for_repair && (!e->sub_enabled || (OidIsValid(e->subid) && !e->sub_exists)))
+		return false;
+	return true;
+}
+
+/*
  * Append one entry's row of a batched query's $1 array: "k", its key object
  * (already jsonb text, values as JSON strings), and "__pkey__", a copy of
  * that text, so a returned row can be matched back to its entry.  For the
- * winner fetch, also "h0".."hN", its local hashes, null for a NULL column.
- * The key is nested so that no key column name can clash with these fields
- * (KEY_FROM_PARAM).
+ * winner fetch, also "__wts__", the entry's oldest winner timestamp, and
+ * "h0".."hN", its local hashes, null for a NULL column.  The key is nested
+ * so that no key column name can clash with these fields (KEY_FROM_PARAM).
  */
 void
 append_key_object(StringInfo buf, const RepairEntry *e, bool for_fetch)
@@ -326,6 +337,8 @@ append_key_object(StringInfo buf, const RepairEntry *e, bool for_fetch)
 	{
 		int			c;
 
+		appendStringInfoString(buf, ",\"__wts__\":");
+		escape_json(buf, e->first_winner_ts);
 		for (c = 0; c < e->ncols; c++)
 		{
 			appendStringInfo(buf, ",\"h%d\":", c);
@@ -361,8 +374,11 @@ hash_local_rows(RepairEntry **group, int n, MemoryContext destcxt,
 	appendStringInfoString(&sql, "SELECT x.__pkey__");
 	for (c = 0; c < base->ncols; c++)
 		appendStringInfo(&sql, ", " COLUMN_HASH_SQL " AS h%d", base->colnames[c], c);
+	appendStringInfoString(&sql, ", (0::bigint");
+	for (c = 0; c < base->ncols; c++)
+		appendStringInfo(&sql, " + coalesce(pg_column_size(t.%s), 0)::bigint", base->colnames[c]);
 	appendStringInfo(&sql,
-					 " FROM jsonb_to_recordset($1::jsonb) AS x(k jsonb, __pkey__ text) "
+					 ") AS est_bytes FROM jsonb_to_recordset($1::jsonb) AS x(k jsonb, __pkey__ text) "
 					 KEY_FROM_PARAM " JOIN %s t ON %s",
 					 base->pkcols_text, base->qualname, base->pkjoin);
 
@@ -411,6 +427,7 @@ hash_local_rows(RepairEntry **group, int n, MemoryContext destcxt,
 				{
 					e->local = LOCAL_FOUND;
 					e->local_hash = harg.hash[r];
+					e->est_bytes = harg.est_bytes[r];
 				}
 				break;
 			}
@@ -578,6 +595,7 @@ entry_from_tuple(RepairEntry *e, HeapTuple row, TupleDesc desc)
 	e->relid = DatumGetObjectId(SPI_getbinval(row, desc, EC_RELID, &isnull));
 	e->pkey = SPI_getvalue(row, desc, EC_PKEY);
 	e->subid = DatumGetObjectId(SPI_getbinval(row, desc, EC_WINNER_SUBID, &isnull));
+	e->sub_enabled = DatumGetBool(SPI_getbinval(row, desc, EC_SUB_ENABLED, &isnull));
 	d = SPI_getbinval(row, desc, EC_WINNER_NODE_ID, &isnull);
 	e->winner_node_id = isnull ? InvalidOid : DatumGetObjectId(d);
 	e->table_exists = DatumGetBool(SPI_getbinval(row, desc, EC_TABLE_EXISTS, &isnull));
@@ -601,6 +619,28 @@ entry_from_tuple(RepairEntry *e, HeapTuple row, TupleDesc desc)
 	/* fetch_wave() runs without SPI, so the entry carries the clauses. */
 	entry_key_clauses(e, row, desc);
 	e->orig_state = SPI_getvalue(row, desc, EC_STATE);
+
+	/*
+	 * Aligned with colnames: both list the live suspect columns in attnum
+	 * order.  An entry without pointers (written before they were recorded,
+	 * or by hand) gets all NULLs.
+	 */
+	if (e->ncols > 0)
+	{
+		e->stored_ptr = palloc0(e->ncols * sizeof(char *));
+		d = SPI_getbinval(row, desc, EC_STORED_PTRS, &isnull);
+		if (!isnull)
+		{
+			char	  **ptrs = text_array_cstrings(d, true, &n);
+
+			for (i = 0; i < n && i < e->ncols; i++)
+				e->stored_ptr[i] = ptrs[i];
+		}
+	}
+	e->first_winner_ts = SPI_getvalue(row, desc, EC_FIRST_WINNER_TS);
+	e->winner_node_name = SPI_getvalue(row, desc, EC_WINNER_NODE_NAME);
+	e->sub_exists = DatumGetBool(SPI_getbinval(row, desc, EC_SUB_EXISTS, &isnull));
+	e->reason = SPI_getvalue(row, desc, EC_REASON);
 	d = SPI_getbinval(row, desc, EC_DETECTED_AT, &isnull);
 	e->detected_at = isnull ? 0 : DatumGetTimestampTz(d);
 }
@@ -615,7 +655,8 @@ entry_from_tuple(RepairEntry *e, HeapTuple row, TupleDesc desc)
  * LOCAL_UNREAD.
  */
 static void
-hash_entries(RepairEntry *entries, int n, MemoryContext destcxt)
+hash_entries(RepairEntry *entries, int n, bool for_repair,
+			 MemoryContext destcxt)
 {
 	bool	   *grouped = palloc0(n * sizeof(bool));
 	RepairEntry **group = palloc(n * sizeof(RepairEntry *));
@@ -631,13 +672,14 @@ hash_entries(RepairEntry *entries, int n, MemoryContext destcxt)
 		if (grouped[i])
 			continue;
 		grouped[i] = true;
-		if (!entry_usable(&entries[i]))
+		if (!entry_needs_hash(&entries[i], for_repair))
 			continue;
 
 		group[ngroup++] = &entries[i];
 		for (j = i + 1; j < n; j++)
 		{
-			if (!grouped[j] && same_shape(&entries[i], &entries[j]))
+			if (!grouped[j] && entry_needs_hash(&entries[j], for_repair) &&
+				same_shape(&entries[i], &entries[j]))
 			{
 				grouped[j] = true;
 				group[ngroup++] = &entries[j];
@@ -673,9 +715,16 @@ hash_entries(RepairEntry *entries, int n, MemoryContext destcxt)
  * winner fetch can compare hashes there and send back only the columns that
  * differ.  Must be called inside a transaction with SPI connected.
  *
- * Entries in state 'suspect' are read, those never tried first.
- * suspect_mark() stamps verified_at on every attempt, so an entry that
- * keeps failing goes to the back of the queue and cannot hold up the rest.
+ * With for_repair (the worker), entries in state 'suspect' and 'confirmed'
+ * are read, those the pass can act on first: a dropped table or winner
+ * subscription (deleted) or an enabled winner subscription.  The rest only
+ * wait, so they fill what is left of a batch and cannot keep the worker from
+ * the entries behind them.  A batch of only waiting entries settles nothing,
+ * and the worker then sleeps rather than reading them again at once.
+ * verify() reads only 'suspect' entries.  Either way, entries never tried
+ * come first, and suspect_mark() stamps verified_at on every attempt, so an
+ * entry that keeps failing goes to the back of the queue and cannot hold up
+ * the rest.
  *
  * The SQL fragments (qualified table name, column lists, WHERE clause and
  * join from the key) are built here from the local catalog.  Spock requires
@@ -688,11 +737,12 @@ hash_entries(RepairEntry *entries, int n, MemoryContext destcxt)
  * The key fragments are all or nothing (KEY_COLUMNS_LATERAL).
  */
 RepairEntry *
-read_entries(int max_rows, MemoryContext destcxt, int *nentries)
+read_entries(int max_rows, bool for_repair, MemoryContext destcxt,
+			 int *nentries)
 {
 	RepairEntry *entries = NULL;
-	Oid			argtypes[1] = {INT4OID};
-	Datum		argvals[1];
+	Oid			argtypes[3] = {INT4OID, TEXTOID, BOOLOID};
+	Datum		argvals[3];
 	int			ret;
 	uint64		r;
 	int			nestlevel;
@@ -713,8 +763,11 @@ read_entries(int max_rows, MemoryContext destcxt, int *nentries)
 							 GUC_ACTION_SAVE, true, 0, false);
 
 	argvals[0] = Int32GetDatum(max_rows);
+	argvals[1] = CStringGetTextDatum(for_repair ? "confirmed" : "suspect");
+	argvals[2] = BoolGetDatum(for_repair);
 	ret = SPI_execute_with_args(
 								"SELECT s.relid, s.pkey::text, s.winner_subid, "
+								"       coalesce(sub.sub_enabled, false) AS sub_enabled, "
 								"       sub.sub_origin AS winner_node_id, "
 								"       c.oid IS NOT NULL AS table_exists, "
 								"       CASE WHEN c.oid IS NOT NULL "
@@ -726,6 +779,15 @@ read_entries(int max_rows, MemoryContext destcxt, int *nentries)
 								"       CASE WHEN kc.ok THEN kc.vals END AS key_values, "
 								"       CASE WHEN kc.ok THEN kc.typids END AS key_typids, "
 								"       s.state, "
+								"       (SELECT array_agg(s.toast_ptrs[i] ORDER BY s.attnums[i]) "
+								"          FROM generate_subscripts(s.attnums, 1) i "
+								"          JOIN pg_attribute a ON a.attrelid = s.relid "
+								"           AND a.attnum = s.attnums[i] AND NOT a.attisdropped) AS stored_ptrs, "
+								"       to_json(coalesce(s.first_winner_ts, s.winner_ts)) #>> '{}' "
+								"         AS first_winner_ts, "
+								"       wn.node_name AS winner_node_name, "
+								"       sub.sub_id IS NOT NULL AS sub_exists, "
+								"       s.reason, "
 								"       s.detected_at "
 								"  FROM spock.toast_suspect s "
 								"  LEFT JOIN pg_class c ON c.oid = s.relid "
@@ -738,10 +800,13 @@ read_entries(int max_rows, MemoryContext destcxt, int *nentries)
 								"      FROM pg_attribute a WHERE a.attrelid = s.relid "
 								"       AND a.attnum = ANY (s.attnums) AND NOT a.attisdropped) cols ON true "
 								"  LEFT JOIN spock.subscription sub ON sub.sub_id = s.winner_subid "
-								" WHERE s.state = 'suspect' "
-								" ORDER BY s.verified_at NULLS FIRST, s.detected_at "
+								"  LEFT JOIN spock.node wn ON wn.node_id = sub.sub_origin "
+								" WHERE s.state IN ('suspect', $2) "
+								" ORDER BY ($3 AND (c.oid IS NULL OR coalesce(sub.sub_enabled, false) "
+								"           OR (s.winner_subid <> 0 AND sub.sub_id IS NULL))) DESC, "
+								"          s.verified_at NULLS FIRST, s.detected_at "
 								" LIMIT $1",
-								1, argtypes, argvals, NULL, true, 0);
+								3, argtypes, argvals, NULL, true, 0);
 	AtEOXact_GUC(true, nestlevel);
 	if (ret != SPI_OK_SELECT)
 		elog(ERROR, "SPI_execute_with_args failed reading spock.toast_suspect: %d", ret);
@@ -756,7 +821,7 @@ read_entries(int max_rows, MemoryContext destcxt, int *nentries)
 							 SPI_tuptable->tupdesc);
 		*nentries = SPI_processed;
 		MemoryContextSwitchTo(oldcxt);
-		hash_entries(entries, *nentries, destcxt);
+		hash_entries(entries, *nentries, for_repair, destcxt);
 	}
 
 	return entries;

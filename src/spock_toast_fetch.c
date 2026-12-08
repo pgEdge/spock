@@ -7,7 +7,8 @@
  * one query on the winner that compares the winner's column hashes with the
  * local ones carried in its parameter.  Groups on different winners run at the
  * same time.  On the winner the query runs as the table's owner, through
- * spock.toast_read_as_owner().
+ * spock.toast_read_as_owner().  For a repair it also returns each value that
+ * differs.
  *
  * Copyright (c) 2022-2026, pgEdge, Inc.
  * Portions Copyright (c) 1996-2021, PostgreSQL Global Development Group
@@ -58,7 +59,7 @@ typedef struct FetchGroup
 } FetchGroup;
 
 static void fetch_groups(RepairEntry **entries, int n, List **conns,
-						 WinnerRow *rows, bool retry,
+						 WinnerRow *rows, bool for_repair, bool retry,
 						 MemoryContext rescxt, MemoryContext conncxt);
 
 /*
@@ -70,8 +71,8 @@ static void fetch_groups(RepairEntry **entries, int n, List **conns,
  * The query casts columns to text and matches keys with their types' casts
  * and operators, all of which the owner of a type can define.  Run as the
  * connecting role, often a superuser, that code would run with the role's
- * rights, so it runs here as the table's owner, as verify()'s own reads
- * do: in a GUC nest level of its own (owner_enter()), and with
+ * rights, so it runs here as the table's owner, as the repair worker's own
+ * reads do: in a GUC nest level of its own (owner_enter()), and with
  * SECURITY_RESTRICTED_OPERATION for an owner who cannot SET ROLE back to
  * the caller.  The function's own SET clause is not enough: a plain SET in
  * code the query runs would outlast the function, and the caller's
@@ -206,11 +207,12 @@ group_fail(FetchGroup *g, WinnerRow *rows, char *err)
 
 /*
  * Classify each entry of a wave before fetching: only the fetchable ones
- * (WINNER_SETTLE) are grouped and queried; the rest are settled without
- * asking the winner.
+ * (WINNER_SETTLE) are grouped and queried; the rest the fused pass settles
+ * directly.
  */
 static void
-classify_entries(RepairEntry **entries, int n, WinnerRow *rows)
+classify_entries(RepairEntry **entries, int n, WinnerRow *rows,
+				 bool for_repair)
 {
 	int			i;
 
@@ -223,11 +225,24 @@ classify_entries(RepairEntry **entries, int n, WinnerRow *rows)
 
 		if (!e->table_exists || e->ncols == 0)
 			w->status = WINNER_DROP;
+
+		/*
+		 * The winner subscription was dropped, typically because its node
+		 * left the cluster: there is nothing left to repair from, and the
+		 * entry would otherwise wait forever and count toward the cap.
+		 * Entries that never had one (forwarded changes) are kept for the
+		 * user.  verify() reports both as failed (verify_conn_cb()).  Checked
+		 * before the key, which deleting the entry does not need.
+		 */
+		else if (for_repair && OidIsValid(e->subid) && !e->sub_exists)
+			w->status = WINNER_ORPHAN;
 		else if (!entry_usable(e))
 		{
 			w->status = WINNER_FAIL;
 			w->err = "key columns not found in the local table";
 		}
+		else if (for_repair && !e->sub_enabled)
+			w->status = WINNER_WAIT;
 
 		/* No local row, nothing to converge: no need to ask the winner. */
 		else if (e->local == LOCAL_MISSING)
@@ -253,10 +268,19 @@ classify_entries(RepairEntry **entries, int n, WinnerRow *rows)
 
 /*
  * The winner fetch for one group (fetch_wave()).  Result columns:
- * __pkey__, per suspect column cN_diff, then ts and origin.
+ * __pkey__, per suspect column cN_diff and cN_val, then ts, origin,
+ * pending, and per suspect column cN_stamp.
+ *
+ * The read hashes each column once, in a lateral subquery that OFFSET 0
+ * keeps the planner from pulling up (it would copy the hash into each
+ * use), and returns a value only when its hash differs, so a row that
+ * has already converged costs the winner its hashes alone.
+ *
+ * Without for_repair (verify()) the values, the pending check and the stamps
+ * come back NULL and are not computed: verify() needs only the diff flags.
  */
 static char *
-build_fetch_sql(const RepairEntry *base)
+build_fetch_sql(const RepairEntry *base, bool for_repair)
 {
 	StringInfoData inner;
 	StringInfoData sql;
@@ -265,39 +289,116 @@ build_fetch_sql(const RepairEntry *base)
 	/*
 	 * The read of the table, which the winner runs as the table's owner
 	 * (spock.toast_read_as_owner()): per suspect column a diff flag (the
-	 * winner's hash differs from the local one carried in the key row), and
-	 * the row's xmin.  Identifiers and types come from the local catalog via
+	 * winner's hash differs from the local one carried in the key row) and,
+	 * for a repair, the value as text when it differs; the row's xmin; and
+	 * for a repair each column itself, whose version stamp comes back in its
+	 * place.  The entry's oldest winner timestamp passes through for the
+	 * checks below.  Identifiers and types come from the local catalog via
 	 * the entry; only the keys and hashes cross as the one jsonb parameter.
 	 */
 	initStringInfo(&inner);
-	appendStringInfoString(&inner, "SELECT x.__pkey__");
+	appendStringInfoString(&inner, "SELECT x.__pkey__, x.__wts__");
 	for (c = 0; c < base->ncols; c++)
-		appendStringInfo(&inner, ", (" COLUMN_HASH_SQL " IS DISTINCT FROM x.h%d)",
-						 base->colnames[c], c);
+	{
+		appendStringInfo(&inner, ", d.d%d", c);
+		if (for_repair)
+			appendStringInfo(&inner, ", CASE WHEN d.d%d THEN t.%s::text END",
+							 c, base->colnames[c]);
+	}
 	appendStringInfoString(&inner, ", t.xmin::text");
+	if (for_repair)
+	{
+		for (c = 0; c < base->ncols; c++)
+			appendStringInfo(&inner, ", t.%s", base->colnames[c]);
+	}
 	appendStringInfoString(&inner,
-						   " FROM jsonb_to_recordset($1::jsonb) AS x(k jsonb, __pkey__ text");
+						   " FROM jsonb_to_recordset($1::jsonb) AS x(k jsonb, __pkey__ text, __wts__ timestamptz");
 	for (c = 0; c < base->ncols; c++)
 		appendStringInfo(&inner, ", h%d text", c);
 	appendStringInfo(&inner, ") " KEY_FROM_PARAM " JOIN %s t ON %s",
 					 base->pkcols_text, base->qualname, base->pkjoin);
+	appendStringInfoString(&inner, " CROSS JOIN LATERAL (SELECT ");
+	for (c = 0; c < base->ncols; c++)
+		appendStringInfo(&inner, "%s(" COLUMN_HASH_SQL " IS DISTINCT FROM x.h%d) AS d%d",
+						 c > 0 ? ", " : "", base->colnames[c], c, c);
+	appendStringInfoString(&inner, " OFFSET 0) d");
 
 	/*
-	 * The rest runs as the connecting role, on what the read returned: the
-	 * row's commit timestamp and origin come from its xmin.
+	 * The rest runs as the connecting role, on what the read returned.  A
+	 * differing value always comes back, so a NULL one is the winner's SQL
+	 * NULL: holding it back while the entry waits would leave the worker
+	 * unable to tell the two apart.
 	 */
 	initStringInfo(&sql);
 	appendStringInfoString(&sql, "SELECT __pkey__");
 	for (c = 0; c < base->ncols; c++)
-		appendStringInfo(&sql, ", c%d_diff", c);
+	{
+		if (for_repair)
+			appendStringInfo(&sql, ", c%d_diff, c%d_raw AS c%d_val", c, c, c);
+		else
+			appendStringInfo(&sql, ", c%d_diff, NULL::text AS c%d_val", c, c);
+	}
+	appendStringInfoString(&sql, for_repair ? ", ts, origin, pending" :
+						   ", ts, origin, NULL::text AS pending");
+	for (c = 0; c < base->ncols; c++)
+	{
+		if (for_repair)
+			appendStringInfo(&sql, ", c%d_stamp", c);
+		else
+			appendStringInfo(&sql, ", NULL::text AS c%d_stamp", c);
+	}
 	appendStringInfoString(&sql,
+						   " FROM (SELECT q.*"
 						   ", (spock.xact_commit_timestamp_origin(q.xmin::xid)).timestamp::text AS ts"
 						   ", (spock.xact_commit_timestamp_origin(q.xmin::xid)).roident::text AS origin");
-	appendStringInfo(&sql, " FROM spock.toast_read_as_owner(%s::regclass, %s, $1::jsonb, 0) AS q(__pkey__ text",
-					 quote_literal_cstr(base->qualname), quote_literal_cstr(inner.data));
+
+	if (for_repair)
+	{
+		/*
+		 * Whether the winner itself holds a pending entry for this row from
+		 * an older winning write.  Then its value for the column may be the
+		 * one that lost that older conflict, carried forward by a later local
+		 * update that left the column alone, and copying it would undo the
+		 * older winner.  The winner's worker repairs it first; this entry
+		 * waits.  Both sides compare first_winner_ts, the oldest winner
+		 * timestamp of the entry, so a later detection on either node does
+		 * not hide an older divergence.  Only older entries count: the
+		 * winner's newer entry for the same row is normally the mirror image
+		 * of this one, and waiting on it too would leave the two nodes
+		 * waiting on each other.  Entries with no winner subscription
+		 * (forwarded changes) are never settled by the worker, so they are
+		 * not waited on.
+		 *
+		 * The winner's entry comes back described, its own last_error
+		 * included, so a wait that lasts shows here what holds it up there.
+		 */
+		appendStringInfo(&sql,
+						 ", (SELECT format('state %%s, detected %%s%%s', s.state, s.detected_at,"
+						 " coalesce(', its last error: ' || s.last_error, ''))"
+						 " FROM spock.toast_suspect s"
+						 " WHERE s.relid = %s::regclass AND s.pkey = q.__pkey__::jsonb"
+						 " AND s.state IN ('suspect', 'confirmed') AND s.winner_subid <> 0"
+						 " AND coalesce(s.first_winner_ts, s.winner_ts) < q.__wts__"
+						 " ORDER BY coalesce(s.first_winner_ts, s.winner_ts) LIMIT 1) AS pending",
+						 quote_literal_cstr(base->qualname));
+	}
+
+	appendStringInfo(&sql, " FROM spock.toast_read_as_owner(%s::regclass, %s, $1::jsonb, %d) AS q(__pkey__ text, __wts__ timestamptz",
+					 quote_literal_cstr(base->qualname), quote_literal_cstr(inner.data),
+					 for_repair ? base->ncols : 0);
 	for (c = 0; c < base->ncols; c++)
+	{
 		appendStringInfo(&sql, ", c%d_diff boolean", c);
-	appendStringInfoString(&sql, ", xmin text)");
+		if (for_repair)
+			appendStringInfo(&sql, ", c%d_raw text", c);
+	}
+	appendStringInfoString(&sql, ", xmin text");
+	if (for_repair)
+	{
+		for (c = 0; c < base->ncols; c++)
+			appendStringInfo(&sql, ", c%d_stamp text", c);
+	}
+	appendStringInfoString(&sql, ")) q");
 	pfree(inner.data);
 	return sql.data;
 }
@@ -312,8 +413,8 @@ build_fetch_sql(const RepairEntry *base)
  */
 static FetchGroup *
 build_fetch_groups(RepairEntry **entries, int n, WinnerRow *rows,
-				   List **conns, MemoryContext conncxt, bool retry,
-				   int *ngroups)
+				   List **conns, MemoryContext conncxt, bool for_repair,
+				   bool retry, int *ngroups)
 {
 	WinnerFetchStatus pick = retry ? WINNER_RETRY : WINNER_SETTLE;
 	FetchGroup *groups = palloc0(n * sizeof(FetchGroup));
@@ -354,7 +455,7 @@ build_fetch_groups(RepairEntry **entries, int n, WinnerRow *rows,
 		for (j = 0; j < g->nidx; j++)
 			g->idx[j] = members[j];
 
-		g->sql = build_fetch_sql(base);
+		g->sql = build_fetch_sql(base, for_repair);
 
 		/* $1: the group's keys and local hashes (append_key_object()). */
 		initStringInfo(&params);
@@ -371,11 +472,12 @@ build_fetch_groups(RepairEntry **entries, int n, WinnerRow *rows,
 		{
 			MemoryContext oldcxt = MemoryContextSwitchTo(conncxt);
 
-			g->vc = verify_conn_get(conns, base->subid);
+			g->vc = verify_conn_get(conns, base->subid, for_repair);
 			MemoryContextSwitchTo(oldcxt);
 		}
 		if (g->vc->conn == NULL)
-			group_fail(g, rows, g->vc->error);
+			group_fail(g, rows, g->vc->error ? g->vc->error :
+					   "winner connection unavailable");
 	}
 	pfree(members);
 	pfree(grouped);
@@ -393,8 +495,10 @@ parse_winner_rows(PGresult *res, FetchGroup *g, RepairEntry **entries,
 {
 	int			nt = PQntuples(res);
 	int			ncols = entries[g->idx[0]]->ncols;
-	int			tsidx = 1 + ncols;
-	int			oidx = 2 + ncols;
+	int			tsidx = 1 + 2 * ncols;
+	int			oidx = 2 + 2 * ncols;
+	int			pidx = 3 + 2 * ncols;
+	int			sidx = 4 + 2 * ncols;
 	int			t;
 	int			k;
 
@@ -436,8 +540,21 @@ parse_winner_rows(PGresult *res, FetchGroup *g, RepairEntry **entries,
 
 		w->present = true;
 		w->diff = MemoryContextAlloc(rescxt, ncols * sizeof(bool));
+		w->val = MemoryContextAlloc(rescxt, ncols * sizeof(char *));
+		w->stamp = MemoryContextAlloc(rescxt, ncols * sizeof(char *));
 		for (c = 0; c < ncols; c++)
-			w->diff[c] = (PQgetvalue(res, t, 1 + c)[0] == 't');
+		{
+			const char *d = PQgetvalue(res, t, 1 + 2 * c);
+
+			w->stamp[c] = PQgetisnull(res, t, sidx + c) ? NULL :
+				MemoryContextStrdup(rescxt, PQgetvalue(res, t, sidx + c));
+			w->diff[c] = (d[0] == 't');
+			if (w->diff[c] && !PQgetisnull(res, t, 2 + 2 * c))
+				w->val[c] = MemoryContextStrdup(rescxt,
+												PQgetvalue(res, t, 2 + 2 * c));
+			else
+				w->val[c] = NULL;
+		}
 
 		ts_text = PQgetisnull(res, t, tsidx) ? NULL :
 			PQgetvalue(res, t, tsidx);
@@ -453,23 +570,34 @@ parse_winner_rows(PGresult *res, FetchGroup *g, RepairEntry **entries,
 
 		/*
 		 * A winner's row with roident 0 was written by the winner itself, so
-		 * its own node id is the origin to record.  So is a row whose origin
-		 * can no longer be read (its commit timestamp is gone): nothing says
-		 * which node wrote it, and the winner stands in.
+		 * its own node id is the origin to use; the apply worker already
+		 * stamped the losing local row with that same node id, so the
+		 * conflict rule's same-origin shortcut needs the two to match.  A row
+		 * whose origin can no longer be read (its commit timestamp is gone)
+		 * is given the winner's node id too: nothing says which node wrote
+		 * it, and settle_one() handles such a row on its own.
 		 */
 		if (w->origin == InvalidRepOriginId)
 			w->origin = (RepOriginId) e->winner_node_id;
+
+		if (!PQgetisnull(res, t, pidx))
+		{
+			w->status = WINNER_PENDING;
+			w->pending = MemoryContextStrdup(rescxt,
+											 PQgetvalue(res, t, pidx));
+		}
 	}
 }
 
 void
-fetch_wave(RepairEntry **entries, int n, List **conns, WinnerRow *rows)
+fetch_wave(RepairEntry **entries, int n, List **conns, WinnerRow *rows,
+		   bool for_repair)
 {
 	MemoryContext rescxt = GetMemoryChunkContext(rows);
 	MemoryContext conncxt = MemoryContextGetParent(rescxt);
 	int			attempt;
 
-	classify_entries(entries, n, rows);
+	classify_entries(entries, n, rows, for_repair);
 
 	/*
 	 * A group's query can fail for one entry's sake, for example a key value
@@ -477,7 +605,8 @@ fetch_wave(RepairEntry **entries, int n, List **conns, WinnerRow *rows)
 	 * at a time in a second attempt, so the failure stays with that entry.
 	 */
 	for (attempt = 0; attempt < 2; attempt++)
-		fetch_groups(entries, n, conns, rows, attempt > 0, rescxt, conncxt);
+		fetch_groups(entries, n, conns, rows, for_repair, attempt > 0,
+					 rescxt, conncxt);
 }
 
 /*
@@ -495,20 +624,22 @@ fetch_wave(RepairEntry **entries, int n, List **conns, WinnerRow *rows)
  * time.  Results are waited for through conn_get_result(), so a cancel or
  * shutdown is acted on while a winner is still working.
  *
- * Holds no row locks.  The results (the WinnerRow arrays and values) are
- * allocated in the context rows[] came from, and the connection cells,
- * which must outlive the wave, in its parent.
+ * Holds no row locks; the per-entry settle that follows takes the lock.
+ * Results (the WinnerRow arrays and values) are allocated in the context
+ * rows[] came from (the caller's per-wave context), and the connection
+ * cells, which must outlive the wave, in its parent (the per-pass context).
  */
 static void
 fetch_groups(RepairEntry **entries, int n, List **conns, WinnerRow *rows,
-			 bool retry, MemoryContext rescxt, MemoryContext conncxt)
+			 bool for_repair, bool retry, MemoryContext rescxt,
+			 MemoryContext conncxt)
 {
 	FetchGroup *groups;
 	int			ngroups;
 	int			first_pending = 0;
 	int			gi;
 
-	groups = build_fetch_groups(entries, n, rows, conns, conncxt,
+	groups = build_fetch_groups(entries, n, rows, conns, conncxt, for_repair,
 								retry, &ngroups);
 
 	/*
