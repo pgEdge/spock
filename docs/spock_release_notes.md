@@ -55,7 +55,7 @@ since 6.0.0-beta.2 and will be removed at general availability.  The
   `sub_disable`.
 * `spock.sub_enable()` now fails, and leaves the subscription disabled,
   when the subscription was created with `enabled := false`, has not
-  replicated anything yet, and the provider has no Spock slot for it.
+  replicated anything yet, and the provider has no usable Spock slot for it.
   Before, the apply worker started and failed every few seconds on the
   missing slot.  The error's hint gives the command that creates the slot.
   Enabling such a subscription also fails now if the provider cannot be
@@ -265,7 +265,8 @@ unrecoverable errors:
     WAL the standby may already have removed, the copy starts at the redo
     pointer instead and stays temporary until the primary slot moves past
     it.  A copy also stays temporary until the primary slot's
-    `catalog_xmin` has caught up with it and it has a consistent snapshot.
+    `catalog_xmin` has caught up with it and, where the standby decodes it,
+    it has a consistent snapshot.
     A promotion while a copy is temporary still leaves the new node without
     that slot, so before you rely on a new standby, check on it that
     `pg_replication_slots` shows each copy with `temporary = false`.
