@@ -1020,6 +1020,123 @@ spock_alter_subscription_disable(PG_FUNCTION_ARGS)
 }
 
 /*
+ * The SQLSTATE the provider sent with a failed result, or the fallback when
+ * it sent none, as when the connection broke.  A SQLSTATE is five digits or
+ * capitals; anything else is ignored, as in spock_sync.c.
+ */
+static int
+provider_sqlstate(const PGresult *res, int fallback)
+{
+	const char *state = PQresultErrorField(res, PG_DIAG_SQLSTATE);
+	int			i;
+
+	if (state == NULL)
+		return fallback;
+	for (i = 0; i < 5; i++)
+		if (!((state[i] >= '0' && state[i] <= '9') ||
+			  (state[i] >= 'A' && state[i] <= 'Z')))
+			return fallback;
+	if (state[5] != '\0')
+		return fallback;
+	return MAKE_SQLSTATE(state[0], state[1], state[2], state[3], state[4]);
+}
+
+/*
+ * Refuse to enable a subscription whose provider slot was never made.
+ *
+ * sub_create(enabled := false) takes no sync and leaves the slot to the
+ * add-node procedure (samples/Z0DAN), which creates it before it enables the
+ * subscription.  A user who just enables such a subscription would get an
+ * apply worker that fails on the missing slot over and over.  So for a
+ * subscription that took no sync and whose origin has never moved, check
+ * that the provider has the slot, in the subscription's database and with
+ * the spock_output plugin, and fail with the way to create it if not.
+ *
+ * The slot is not created here.  Whether a slot made now would skip changes
+ * this node needs, for example after part of an add-node procedure copied
+ * data from the provider, cannot be told reliably from this node, so the
+ * user decides.  A subscription whose origin has moved is left alone: its
+ * worker reports a lost slot.
+ */
+static void
+check_slot_exists(SpockSubscription *sub)
+{
+	SpockSyncStatus *sync;
+	RepOriginId originid;
+	PGconn	   *conn;
+	char	   *dbname = NULL;
+	bool		exists = false;
+	bool		usable = false;
+
+	sync = get_subscription_sync_status(sub->id, true);
+	if (sync == NULL || sync->kind != SYNC_KIND_INIT ||
+		sync->status != SYNC_STATUS_READY)
+		return;
+
+	originid = replorigin_by_name(sub->slot_name, true);
+	if (originid == InvalidRepOriginId ||
+		replorigin_get_progress(originid, false) != InvalidXLogRecPtr)
+		return;
+
+	conn = spock_connect(sub->origin_if->dsn, sub->name, "enable");
+	PG_TRY();
+	{
+		const char *values[1] = {sub->slot_name};
+		PGresult   *res;
+
+		dbname = pstrdup(PQdb(conn));
+
+		/* Slot names are cluster-wide; the worker needs one it can use. */
+		res = PQexecParams(conn,
+						   "SELECT slot_type = 'logical' AND plugin = 'spock_output' "
+						   "AND database = current_database() "
+						   "FROM pg_catalog.pg_replication_slots "
+						   "WHERE slot_name = $1",
+						   1, NULL, values, NULL, NULL, 0);
+		if (PQresultStatus(res) != PGRES_TUPLES_OK)
+		{
+			char	   *msg = pstrdup(res != NULL && *PQresultErrorMessage(res)
+									  ? PQresultErrorMessage(res)
+									  : PQerrorMessage(conn));
+			int			code = provider_sqlstate(res, ERRCODE_CONNECTION_FAILURE);
+
+			PQclear(res);
+			ereport(ERROR,
+					(errcode(code),
+					 errmsg("could not look up replication slot \"%s\" on the provider: %s",
+							sub->slot_name, msg)));
+		}
+		exists = PQntuples(res) > 0;
+		usable = exists && strcmp(PQgetvalue(res, 0, 0), "t") == 0;
+		PQclear(res);
+	}
+	PG_FINALLY();
+	{
+		PQfinish(conn);
+	}
+	PG_END_TRY();
+
+	if (exists && !usable)
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("replication slot \"%s\" on provider \"%s\" cannot be used by subscription \"%s\"",
+						sub->slot_name, sub->origin->name, sub->name),
+				 errdetail("The slot must be a logical slot of plugin spock_output in database \"%s\".",
+						   dbname),
+				 errhint("Drop the slot on the provider and create it again in database \"%s\" with pg_create_logical_replication_slot('%s', 'spock_output').",
+						 dbname, sub->slot_name)));
+	if (!exists)
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("replication slot \"%s\" does not exist on provider \"%s\"",
+						sub->slot_name, sub->origin->name),
+				 errdetail("Subscription \"%s\" was created disabled, and its slot is not created automatically.",
+						   sub->name),
+				 errhint("Create the slot in database \"%s\" on the provider with pg_create_logical_replication_slot('%s', 'spock_output'), adding failover => true on PostgreSQL 17 and later, and enable the subscription again. Changes made on the provider before the slot is created are not replicated; if this node is being added with an add-node procedure, let that procedure create the slot.",
+						 dbname, sub->slot_name)));
+}
+
+/*
  * Enable subscription.
  */
 Datum
@@ -1033,6 +1150,10 @@ spock_alter_subscription_enable(PG_FUNCTION_ARGS)
 	(void) get_local_node(true, false);
 
 	enforce_forwarding_exclusivity(sub->id, sub->name, true, sub->forward_origins);
+
+	/* Only when disabled: an enabled subscription's worker reports itself. */
+	if (!sub->enabled)
+		check_slot_exists(sub);
 
 	sub->enabled = true;
 

@@ -251,6 +251,13 @@ Parameters:
 This fails if another subscription on this node already has forwarding
 active; see [Origin Forwarding](#origin-forwarding) above.
 
+A subscription created with `enabled := false` has no replication slot on
+the provider. Until such a subscription has replicated anything, enabling
+it checks the provider for its slot, and fails if the provider has no
+usable slot or cannot be reached. Create the slot as the error's hint
+says, or let the add-node procedure create it; see
+[spock.sub_enable](functions/spock_sub_enable.md).
+
 ### spock.sub_alter_interface
 
 Use `spock.sub_alter_interface` to modify the subscription to use a different
