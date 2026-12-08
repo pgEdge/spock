@@ -97,6 +97,19 @@
 
 #include "spock_compat.h"
 
+#if PG_VERSION_NUM >= 170000
+#include "utils/injection_point.h"
+#endif
+
+/* Test hook; compiles to nothing unless the server has injection points. */
+#if PG_VERSION_NUM >= 180000
+#define SPOCK_INJECTION_POINT(name) INJECTION_POINT(name, NULL)
+#elif PG_VERSION_NUM >= 170000
+#define SPOCK_INJECTION_POINT(name) INJECTION_POINT(name)
+#else
+#define SPOCK_INJECTION_POINT(name) ((void) 0)
+#endif
+
 #define CATALOG_PROGRESS			"progress"
 #define CATALOG_PROGRESS_PKEY		"progress_pkey"
 
@@ -964,7 +977,10 @@ handle_begin(StringInfo s)
 	/*
 	 * We either create a new shared memory struct in the error log for
 	 * ourselves if it doesn't exist, or check the commit lsn of the existing
-	 * entry. There are four cases here:
+	 * entry.  An entry belongs to one apply worker and is identified by
+	 * database and subscription name: the name alone is not unique across
+	 * databases, and the entry holds process-local pointers.  There are four
+	 * cases here:
 	 *
 	 * 1. The error log is empty and we need to create a new slot anyway.
 	 *
@@ -988,7 +1004,8 @@ handle_begin(StringInfo s)
 		{
 			exception_log = &exception_log_ptr[i];
 
-			if (namestrcmp(&exception_log->slot_name,
+			if (exception_log->dboid == MyDatabaseId &&
+				namestrcmp(&exception_log->slot_name,
 						   MySubscription->name) == 0)
 			{
 				/* We found our slot in shared memory. */
@@ -1027,7 +1044,8 @@ handle_begin(StringInfo s)
 				exception_log = &exception_log_ptr[i];
 				slot_name = NameStr(exception_log->slot_name);
 
-				if (namestrcmp(&exception_log->slot_name,
+				if (exception_log->dboid == MyDatabaseId &&
+					namestrcmp(&exception_log->slot_name,
 							   MySubscription->name) == 0)
 				{
 					/* We found our slot in shared memory. */
@@ -1069,6 +1087,7 @@ handle_begin(StringInfo s)
 
 				/* TODO: What happens if a subscription is dropped? Memory leak */
 				new_elog_entry = &exception_log_ptr[free_slot_index];
+				new_elog_entry->dboid = MyDatabaseId;
 				namestrcpy(&new_elog_entry->slot_name, MySubscription->name);
 
 				/*
@@ -1136,6 +1155,14 @@ handle_begin(StringInfo s)
 
 	exception_log = &exception_log_ptr[my_exception_log_index];
 	exception_log->commit_lsn = commit_lsn;
+
+	/*
+	 * local_tuple is a copy made in MessageContext and is not cleared when a
+	 * transaction commits, so at BEGIN it can only be a dangling pointer left
+	 * by an earlier transaction or, after a restart, by another process.
+	 * Anything that needs it sets it again while applying this transaction.
+	 */
+	exception_log->local_tuple = NULL;
 
 	/* don't want the overhead otherwise */
 	if (apply_delay > 0)
@@ -1718,7 +1745,14 @@ log_insert_exception(bool failed, char *errmsg, SpockRelation *rel,
 	HeapTuple		localtup;
 
 	if (!should_log_exception(failed))
+	{
+		/*
+		 * Nothing consumes the tuple stored by this operation, so don't leave
+		 * it for the next one.
+		 */
+		exception_log_ptr[my_exception_log_index].local_tuple = NULL;
 		return;
+	}
 
 	/*
 	 * A NULL message means this entry is collateral damage -- some other
@@ -1735,7 +1769,17 @@ log_insert_exception(bool failed, char *errmsg, SpockRelation *rel,
 	 */
 	oldctx = MemoryContextSwitchTo(ApplyOperationContext);
 
+	SPOCK_INJECTION_POINT("spock-apply-exception-log-before-local-tuple");
+
 	localtup = exception_log_ptr[my_exception_log_index].local_tuple;
+
+	/*
+	 * The copy lives in MessageContext, which is reset before the next
+	 * message.  An operation that fails before it stores or clears its own
+	 * local tuple must not find this one.
+	 */
+	exception_log_ptr[my_exception_log_index].local_tuple = NULL;
+
 	if (localtup != NULL)
 	{
 		local_origin_found = get_tuple_origin(rel, localtup,

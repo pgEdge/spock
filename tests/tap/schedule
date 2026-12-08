@@ -64,3 +64,4 @@ test: 124_sync_standby_feedback_hold
 test: 125_add_node_progress_snapshot
 test: 126_add_node_progress_pause_expired
 test: 130_sync_standby_subscriber
+test: 132_exception_log_shared_entry
