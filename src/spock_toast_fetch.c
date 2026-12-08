@@ -225,21 +225,22 @@ classify_entries(RepairEntry **entries, int n, WinnerRow *rows,
 
 		if (!e->table_exists || e->ncols == 0)
 			w->status = WINNER_DROP;
-		else if (!entry_usable(e))
-		{
-			w->status = WINNER_FAIL;
-			w->err = "key columns not found in the local table";
-		}
 
 		/*
 		 * The winner subscription was dropped, typically because its node
 		 * left the cluster: there is nothing left to repair from, and the
 		 * entry would otherwise wait forever and count toward the cap.
 		 * Entries that never had one (forwarded changes) are kept for the
-		 * user.  verify() reports both as failed (verify_conn_cb()).
+		 * user.  verify() reports both as failed (verify_conn_cb()).  Checked
+		 * before the key, which deleting the entry does not need.
 		 */
 		else if (for_repair && OidIsValid(e->subid) && !e->sub_exists)
 			w->status = WINNER_ORPHAN;
+		else if (!entry_usable(e))
+		{
+			w->status = WINNER_FAIL;
+			w->err = "key columns not found in the local table";
+		}
 		else if (for_repair && !e->sub_enabled)
 			w->status = WINNER_WAIT;
 

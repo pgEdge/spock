@@ -22,7 +22,6 @@
 #include "catalog/pg_operator.h"
 #include "executor/spi.h"
 #include "miscadmin.h"
-#include "storage/lmgr.h"
 #include "utils/guc.h"
 #include "utils/builtins.h"
 #include "utils/json.h"
@@ -227,25 +226,8 @@ group_hash_cb(void *arg)
 	int			ret;
 	uint64		r;
 
-	/*
-	 * The query names the table, and the owner comes from relid.  Lock relid
-	 * and check that the name still resolves to it, so a table renamed and
-	 * replaced by another of the same name since the batch read is not read
-	 * as the first table's owner, nor its rows taken for the first table's.
-	 */
-	LockRelationOid(a->relid, AccessShareLock);
-	{
-		char	   *relname = get_rel_name(a->relid);
-		char	   *nspname = get_namespace_name(get_rel_namespace(a->relid));
-
-		if (relname == NULL || nspname == NULL ||
-			strcmp(quote_qualified_identifier(nspname, relname),
-				   a->qualname) != 0)
-			ereport(ERROR,
-					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
-					 errmsg("table %s was renamed or dropped while it was being checked",
-							a->qualname)));
-	}
+	/* The query names the table, and the owner comes from relid. */
+	lock_table_named(a->relid, a->qualname, AccessShareLock);
 
 	argvals[0] = CStringGetTextDatum(a->json_param);
 	/* owner_enter(): the subtransaction abort restores. */

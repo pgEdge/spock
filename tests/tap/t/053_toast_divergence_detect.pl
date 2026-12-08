@@ -73,7 +73,9 @@ use SpockTest qw(
 #   aw a key matching more than one row on the winner fails its entry
 #   ax a stop request during a repair pass does not wait out the
 #      worker's sleep
-#   z  entries naming a dropped winner subscription are removed
+#   bj a table renamed and replaced during a pass is not written to
+#   z  entries naming a dropped winner subscription are removed, even
+#      with a key the table no longer has
 #   aa a row last written before the subscription existed (initial sync)
 #      is not recorded
 #   at a row whose commit timestamp can no longer be read is not recorded
@@ -2085,10 +2087,63 @@ psql_or_bail(1, "DELETE FROM spock.toast_suspect");
 psql_or_bail(1, "BEGIN; SELECT spock.repair_mode(true); "
               . "DELETE FROM public.td WHERE id = 621; COMMIT");
 
+# (bj) A table renamed, and replaced by another of the same name, between
+#      the batch read and the repair is not written to: the entry fails and
+#      is kept.  The worker's fetch waits on a lock on n2 while the rename
+#      runs here, in the background, since the fetch may hold a lock on the
+#      table here too.
+set_repair(1, 'off');
+psql_or_bail(1, "DELETE FROM spock.toast_suspect");
+td_like('(bj)', 'public.td_bj', 'id int', 1);
+race('(bj)',
+     "UPDATE public.td_bj SET big = $BIG_X WHERE id = 1",
+     "UPDATE public.td_bj SET small = 'bj' WHERE id = 1");
+is(suspects(1, "relid = 'public.td_bj'::regclass"), '1', '(bj) recorded');
+my $bj_relid = scalar_query(1, "SELECT 'public.td_bj'::regclass::oid");
+psql_or_bail(1, "ALTER SYSTEM SET spock.toast_divergence_lock_timeout = 60000");
+my $bj_locker = IPC::Run::start(
+    [ "$cfg->{pg_bin}/psql", '-X', '-p', $cfg->{node_ports}->[1], '-d', $cfg->{db_name}, '-c',
+      "SET application_name = 'td_locker_bj'; BEGIN; LOCK TABLE public.td_bj IN ACCESS EXCLUSIVE MODE; "
+    . "SELECT pg_sleep(120);" ],
+    '>', \my $bj_lout, '2>', \my $bj_lerr);
+ok(poll_query_until(2, "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'td_locker_bj' "
+                     . "AND wait_event = 'PgSleep'", '1', 30),
+   '(bj) public.td_bj locked on n2') or diag("locking session: $bj_lerr");
+set_repair(1, 'on');
+ok(poll_query_until(2, "SELECT count(*) FROM pg_stat_activity WHERE application_name LIKE '%toastdiv%' "
+                     . "AND wait_event_type = 'Lock'", '1', 30),
+   '(bj) the worker\'s fetch waits on the lock on n2');
+my $bj_rename = IPC::Run::start(
+    [ "$cfg->{pg_bin}/psql", '-X', '-p', $cfg->{node_ports}->[0], '-d', $cfg->{db_name}, '-c',
+      "SET application_name = 'td_rename_bj'; SET spock.enable_ddl_replication = off; BEGIN; "
+    . "ALTER TABLE public.td_bj RENAME TO td_bj_old; "
+    . "CREATE TABLE public.td_bj (id int PRIMARY KEY, small text, big text); "
+    . "INSERT INTO public.td_bj VALUES (1, 'new', $BIG_Z); COMMIT;" ],
+    '>', \my $bj_rout, '2>', \my $bj_rerr);
+ok(poll_query_until(1, "SELECT to_regclass('public.td_bj_old') IS NOT NULL OR EXISTS "
+                     . "(SELECT 1 FROM pg_stat_activity WHERE application_name = 'td_rename_bj' "
+                     . "AND wait_event_type = 'Lock')", 't', 30),
+   '(bj) the rename ran or waits for the worker\'s lock');
+psql_or_bail(2, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'td_locker_bj'");
+$bj_locker->finish;
+$bj_rename->finish;
+is(scalar_query(1, "SELECT to_regclass('public.td_bj_old')::oid"), $bj_relid, '(bj) the table was renamed')
+    or diag("rename: $bj_rerr");
+ok(poll_query_until(1, "SELECT count(*) FROM spock.toast_suspect WHERE relid = $bj_relid "
+                     . "AND last_error LIKE '%renamed or dropped%'", '1', 30),
+   '(bj) the entry failed and was kept');
+is(scalar_query(1, "SELECT small || '/' || (md5(big) = md5($BIG_Z)) FROM public.td_bj WHERE id = 1"),
+   'new/true', '(bj) the table now named public.td_bj was not written');
+set_repair(1, 'off');
+psql_or_bail(1, "ALTER SYSTEM RESET spock.toast_divergence_lock_timeout");
+psql_or_bail(1, "SELECT pg_reload_conf()");
+psql_or_bail(1, "DELETE FROM spock.toast_suspect");
+
 # (z) The winner subscription is dropped, as when its node leaves the
 #     cluster.  Entries naming it are deleted with a warning instead of
-#     waiting forever; an entry that never had a winner subscription (the
-#     shape a forwarded change leaves) is kept.  Runs last: it drops n1's
+#     waiting forever, even one whose key no longer matches the table's
+#     columns; an entry that never had a winner subscription (the shape a
+#     forwarded change leaves) is kept.  Runs last: it drops n1's
 #     subscription to n2.
 set_repair(1, 'off');
 set_repair(2, 'off');
@@ -2103,17 +2158,21 @@ is(suspects(1, "pkey = jsonb_build_object('id', '601') AND winner_subid <> 0"), 
 psql_or_bail(1, "INSERT INTO spock.toast_suspect "
               . "(relid, pkey, attnums, winner_subid, winner_origin, winner_ts) "
               . "VALUES ('public.td'::regclass, '{\"id\": \"602\"}', '{3}', 0, 0, now())");
+psql_or_bail(1, "INSERT INTO spock.toast_suspect "
+              . "(relid, pkey, attnums, winner_subid, winner_origin, winner_ts) "
+              . "SELECT 'public.td'::regclass, '{\"gone\": \"603\"}', '{3}', sub_id, sub_origin, now() "
+              . "FROM spock.subscription WHERE sub_name = 'sub_n1_n2'");
 psql_or_bail(1, "SELECT spock.sub_drop('sub_n1_n2')");
 is(scalar_query(1, "SELECT count(*) FROM spock.subscription WHERE sub_name = 'sub_n1_n2'"), '0',
    '(z) sub_n1_n2 dropped');
 my $off_z = log_offset(1);
 set_repair(1, 'on');
 ok(poll_query_until(1, "SELECT count(*) FROM spock.toast_suspect WHERE winner_subid <> 0", '0', 30),
-   '(z) the entry naming the dropped subscription is gone');
-ok(wait_for_log(1, qr/removed 1 TOAST suspect entries whose winner subscription no longer exists/,
+   '(z) the entries naming the dropped subscription are gone');
+ok(wait_for_log(1, qr/removed 2 TOAST suspect entries whose winner subscription no longer exists/,
                 $off_z, 30),
-   '(z) the worker warned about it');
-ok(wait_for_log(1, qr/SPOCK toast repair: .*orphaned 1/, $off_z, 30), '(z) and counted it');
+   '(z) the worker warned about them');
+ok(wait_for_log(1, qr/SPOCK toast repair: .*orphaned 2/, $off_z, 30), '(z) and counted them');
 is(suspects(1, "winner_subid = 0"), '1', '(z) the entry with no winner subscription is kept');
 set_repair(1, 'off');
 

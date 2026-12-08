@@ -174,14 +174,16 @@ wave_size(RepairEntry *entries, int nentries, int start)
 }
 
 /*
- * Bring each connection back to a clean state after a fetch threw part way
+ * Clean up the connections after a fetch threw part way
  * (CHECK_FOR_INTERRUPTS(), or out of memory) with queries still out.  Left
  * alone, the next wave's PQsendQueryParams() on such a connection fails with
  * "another command is already in progress", and since PQstatus() still says
  * CONNECTION_OK the connection is never reset, so every later wave for that
- * winner fails.  A busy query is cancelled first, so this does not wait for
- * it; a connection no longer usable is closed, so later waves skip it.
- * Plain libpq calls, so this cannot throw.
+ * winner fails.  A connection with a query still out is cancelled and
+ * closed, not drained: reading its results would wait inside libpq for a
+ * winner that may no longer answer, where a stop request cannot reach.  A
+ * closed connection is skipped by later waves and leaves the cache when the
+ * pass ends (conn_cache_return()).  Plain libpq calls, so this cannot throw.
  */
 static void
 conns_drain(List *conns)
@@ -197,7 +199,12 @@ conns_drain(List *conns)
 		if (vc->conn == NULL)
 			continue;
 		if (PQtransactionStatus(vc->conn) == PQTRANS_ACTIVE)
+		{
 			conn_cancel(vc->conn);
+			PQfinish(vc->conn);
+			vc->conn = NULL;
+			continue;
+		}
 		while ((r = PQgetResult(vc->conn)) != NULL)
 			PQclear(r);
 		if (PQstatus(vc->conn) != CONNECTION_OK)
@@ -356,6 +363,18 @@ settle_entry(RepairEntry *e, WinnerRow *w, MemoryContext wavecxt)
 	return outcome;
 }
 
+/*
+ * Whether to stop the pass before its next entry: on a stop request, and on
+ * a reload, which the main loop applies before any further write.  A reload
+ * can set spock.readonly to all, and the entries left are read again by the
+ * next pass.
+ */
+static inline bool
+pass_interrupted(void)
+{
+	return got_SIGTERM || ConfigReloadPending;
+}
+
 static void
 count_outcome(ToastRepairCounts *counts, RepairOutcome outcome)
 {
@@ -428,7 +447,7 @@ toast_divergence_process_run(int max_rows, ToastRepairCounts *counts)
 		PopActiveSnapshot();
 		CommitTransactionCommand();
 
-		for (wave_start = 0; wave_start < nentries && !got_SIGTERM;)
+		for (wave_start = 0; wave_start < nentries && !pass_interrupted();)
 		{
 			int			wave_n = wave_size(entries, nentries, wave_start);
 			MemoryContext wavecxt;
@@ -446,7 +465,7 @@ toast_divergence_process_run(int max_rows, ToastRepairCounts *counts)
 				wave[k] = &entries[wave_start + k];
 
 			fetch_wave_or_fail(wave, wave_n, (List **) &conns, rows, wavecxt);
-			for (k = 0; k < wave_n && !got_SIGTERM; k++)
+			for (k = 0; k < wave_n && !pass_interrupted(); k++)
 				count_outcome(counts, settle_entry(wave[k], &rows[k], wavecxt));
 
 			MemoryContextSwitchTo(passcxt);

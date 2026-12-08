@@ -25,6 +25,7 @@
 #include "lib/stringinfo.h"
 #include "nodes/pg_list.h"
 #include "replication/origin.h"
+#include "storage/lockdefs.h"
 #include "utils/timestamp.h"
 
 /* RepOriginId: PG 19 renamed it, spock_compat.h maps the name. */
@@ -186,6 +187,8 @@ extern bool run_in_subxact_catch_cancel(void (*fn) (void *arg), void *arg,
 extern char *toast_pointer_text(Datum value);
 extern uint32 cached_local_nodeid(void);
 extern Oid	table_owner(Oid relid);
+extern void lock_table_named(Oid relid, const char *qualname,
+							 LOCKMODE lockmode);
 struct UserContext;				/* utils/usercontext.h, or spock_common.h on
 								 * 15 */
 extern int	owner_enter(Oid owner, struct UserContext *ucxt);

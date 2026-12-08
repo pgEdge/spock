@@ -303,23 +303,36 @@ toast_stamp_to_text(const SpockToastStamp *stamp)
 					(int64) stamp->ts, stamp->rawsize);
 }
 
-/* The reverse of toast_stamp_to_text(); false for anything malformed. */
+/*
+ * The reverse of toast_stamp_to_text(); false for anything malformed.  The
+ * text comes from the winner, so each field is range checked: strtoul() and
+ * strtoll() report an overflow, where sscanf() would not.
+ */
 bool
 toast_stamp_from_text(const char *txt, SpockToastStamp *stamp)
 {
 	unsigned long nodeid;
 	long long	ts;
-	int			rawsize;
-	char		extra;
+	long		rawsize;
+	char	   *end;
 
-	if (txt == NULL ||
-		sscanf(txt, "%lu/%lld/%d%c", &nodeid, &ts, &rawsize, &extra) != 3)
+	if (txt == NULL || !isdigit((unsigned char) *txt))
 		return false;
-	if (nodeid > PG_UINT16_MAX || ts <= 0 || rawsize < 0)
+	errno = 0;
+	nodeid = strtoul(txt, &end, 10);
+	if (errno != 0 || *end != '/' || !isdigit((unsigned char) end[1]))
+		return false;
+	ts = strtoll(end + 1, &end, 10);
+	if (errno != 0 || *end != '/' || !isdigit((unsigned char) end[1]))
+		return false;
+	rawsize = strtol(end + 1, &end, 10);
+	if (errno != 0 || *end != '\0')
+		return false;
+	if (nodeid > PG_UINT16_MAX || ts <= 0 || rawsize > PG_INT32_MAX)
 		return false;
 	stamp->nodeid = (uint32) nodeid;
 	stamp->ts = (TimestampTz) ts;
-	stamp->rawsize = rawsize;
+	stamp->rawsize = (int32) rawsize;
 	return true;
 }
 

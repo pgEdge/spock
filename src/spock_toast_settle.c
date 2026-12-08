@@ -834,6 +834,13 @@ settle_one(RepairEntry *e, WinnerRow *w)
 		for (i = 0; i < e->ncols; i++)
 			any_diff |= w->diff[i];
 
+	/*
+	 * Every statement below names the table by e->qualname, read with the
+	 * batch; the error fails the entry, and the next pass reads the name
+	 * again.
+	 */
+	lock_table_named(e->relid, e->qualname, RowExclusiveLock);
+
 	nrows = lock_local_row(e, w, any_diff, &lr);
 	if (nrows == 0)
 		return settle_drop(e, REPAIR_DROPPED);

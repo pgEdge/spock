@@ -22,6 +22,7 @@
 #include "access/detoast.h"
 #include "access/xact.h"
 #include "executor/spi.h"
+#include "storage/lmgr.h"
 #include "utils/builtins.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
@@ -233,6 +234,30 @@ table_owner(Oid relid)
 	owner = ((Form_pg_class) GETSTRUCT(tp))->relowner;
 	ReleaseSysCache(tp);
 	return owner;
+}
+
+/*
+ * Lock relid and check that qualname, the name a statement is about to use
+ * for it, still resolves to it.  Statements name the table, while the owner
+ * and the entry come from relid: a table renamed and replaced by another of
+ * the same name since the batch read would otherwise be read or written as
+ * the first table, under its owner and for its entries.
+ */
+void
+lock_table_named(Oid relid, const char *qualname, LOCKMODE lockmode)
+{
+	char	   *relname;
+	char	   *nspname;
+
+	LockRelationOid(relid, lockmode);
+	relname = get_rel_name(relid);
+	nspname = relname ? get_namespace_name(get_rel_namespace(relid)) : NULL;
+	if (relname == NULL || nspname == NULL ||
+		strcmp(quote_qualified_identifier(nspname, relname), qualname) != 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("table %s was renamed or dropped while it was being checked",
+						qualname)));
 }
 
 /*
