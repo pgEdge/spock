@@ -77,7 +77,7 @@ DROP TABLE public.dm_serial;
 
 -- A column that a row filter uses is different: the table stays, so its
 -- drop needs the CASCADE of the statement, and only of that statement.
-CREATE TABLE public.dm_filter (id int PRIMARY KEY, v int);
+CREATE TABLE public.dm_filter (id int PRIMARY KEY, v int, spare int);
 SELECT spock.repset_add_table('drop_membership', 'public.dm_filter',
 	row_filter := 'v > 0');
 CREATE TABLE public.dm_other (id int PRIMARY KEY);
@@ -85,8 +85,12 @@ CREATE TABLE public.dm_other (id int PRIMARY KEY);
 \set VERBOSITY terse
 DROP TABLE public.dm_other CASCADE;
 ALTER TABLE public.dm_filter DROP COLUMN v;
+-- The CASCADE of another command in the statement does not count.
+ALTER TABLE public.dm_filter DROP COLUMN spare CASCADE, DROP COLUMN v;
 \set VERBOSITY default
 SELECT * FROM drop_membership_members();
+SELECT count(*) FROM pg_attribute
+WHERE attrelid = 'public.dm_filter'::regclass AND attname = 'spare';
 \c :provider_dsn
 \set VERBOSITY terse
 ALTER TABLE public.dm_filter DROP COLUMN v CASCADE;

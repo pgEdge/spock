@@ -64,9 +64,11 @@
 
 /*
  * What the statement being run asked for, RESTRICT or CASCADE, for the drop
- * of a column that a row filter depends on.  See stmt_drop_behavior().
+ * of a column that a row filter depends on.  See stmt_drop_behavior().  For
+ * ALTER TABLE its commands are kept too, as each DROP COLUMN has its own.
  */
 static DropBehavior spock_column_drop_behavior = DROP_RESTRICT;
+static List *spock_alter_table_cmds = NIL;
 static bool dropping_spock_obj = false;
 static object_access_hook_type next_object_access_hook = NULL;
 
@@ -192,11 +194,16 @@ stmt_drop_behavior(Node *parsetree)
 			return ((DropOwnedStmt *) parsetree)->behavior;
 
 		case T_AlterTableStmt:
+
+			/*
+			 * For a column that no command names, one that goes because
+			 * something else in the statement was dropped with CASCADE.
+			 */
 			foreach(lc, ((AlterTableStmt *) parsetree)->cmds)
 			{
 				AlterTableCmd *cmd = (AlterTableCmd *) lfirst(lc);
 
-				if (cmd->behavior == DROP_CASCADE)
+				if (IsA(cmd, AlterTableCmd) && cmd->behavior == DROP_CASCADE)
 					return DROP_CASCADE;
 			}
 			break;
@@ -206,6 +213,39 @@ stmt_drop_behavior(Node *parsetree)
 	}
 
 	return DROP_RESTRICT;
+}
+
+/*
+ * The RESTRICT or CASCADE that applies to the drop of one column.
+ *
+ * In ALTER TABLE it is that of the DROP COLUMN command which names the
+ * column, so a CASCADE on another command of the statement does not count.
+ * The column of a child table has the same name and goes with the same
+ * command.
+ */
+static DropBehavior
+column_drop_behavior(Oid relid, AttrNumber attnum)
+{
+	char	   *attname;
+	ListCell   *lc;
+
+	if (spock_alter_table_cmds == NIL)
+		return spock_column_drop_behavior;
+
+	attname = get_attname(relid, attnum, true);
+	if (attname == NULL)
+		return spock_column_drop_behavior;
+
+	foreach(lc, spock_alter_table_cmds)
+	{
+		AlterTableCmd *cmd = (AlterTableCmd *) lfirst(lc);
+
+		if (IsA(cmd, AlterTableCmd) && cmd->subtype == AT_DropColumn &&
+			cmd->name != NULL && strcmp(cmd->name, attname) == 0)
+			return cmd->behavior;
+	}
+
+	return spock_column_drop_behavior;
 }
 
 static void
@@ -220,6 +260,7 @@ spock_ProcessUtility(PlannedStmt *pstmt, const char *queryString,
 	bool		is_extension_drop;
 	bool		save_in_extension_drop = in_spock_extension_drop;
 	DropBehavior save_column_drop_behavior = spock_column_drop_behavior;
+	List	   *save_alter_table_cmds = spock_alter_table_cmds;
 
 	dropping_spock_obj = false;
 
@@ -252,12 +293,14 @@ spock_ProcessUtility(PlannedStmt *pstmt, const char *queryString,
 						 ((DropStmt *) parsetree)->removeType == OBJECT_EXTENSION);
 
 	/*
-	 * Both are set while this statement runs and put back after it, also on
+	 * These are set while this statement runs and put back after it, also on
 	 * an error, so they are never left over for a later statement.
 	 */
 	if (is_extension_drop)
 		in_spock_extension_drop = true;
 	spock_column_drop_behavior = stmt_drop_behavior(parsetree);
+	spock_alter_table_cmds = IsA(parsetree, AlterTableStmt) ?
+		((AlterTableStmt *) parsetree)->cmds : NIL;
 	PG_TRY();
 	{
 		spock_next_process_utility(pstmt, queryString, readOnlyTree,
@@ -267,6 +310,7 @@ spock_ProcessUtility(PlannedStmt *pstmt, const char *queryString,
 	{
 		in_spock_extension_drop = save_in_extension_drop;
 		spock_column_drop_behavior = save_column_drop_behavior;
+		spock_alter_table_cmds = save_alter_table_cmds;
 	}
 	PG_END_TRY();
 
@@ -370,7 +414,7 @@ spock_object_access(ObjectAccessType access,
 			SessionReplicationRole == SESSION_REPLICATION_ROLE_REPLICA)
 			behavior = DROP_CASCADE;
 		else
-			behavior = spock_column_drop_behavior;
+			behavior = column_drop_behavior(objectId, subId);
 
 		spock_checkDependency(&object, behavior);
 
