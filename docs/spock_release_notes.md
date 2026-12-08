@@ -6,7 +6,8 @@
 
 * **TOAST divergence detection.** Rows whose out-of-line TOAST columns may have
   diverged after a conflict on a `REPLICA IDENTITY DEFAULT` table are recorded
-  as they happen, with `spock.toast_divergence_detection` on. Providers send a
+  as they happen, with `spock.toast_divergence_detection` on, and
+  `spock.toast_divergence_verify()` confirms which ones did. Providers send a
   version stamp with each unchanged TOAST column (protocol 6,
   `spock.toast_divergence_stamps`), so only rows whose version actually differs
   are recorded. Detection is forward-only: rows that diverged before upgrading
@@ -23,9 +24,15 @@
 
 ### New functions, tables and views
 
+* `spock.toast_divergence_verify(max_rows integer DEFAULT 1000)`: check
+  recorded suspects against the winning node; returns counts.
 * `spock.toast_divergence_clear(relation regclass, pkey jsonb)`: remove one
   entry after an out-of-band repair.
 * `spock.toast_stamp(value "any")`: the version stamp of a column value.
+* `spock.toast_read_as_owner(rel, query, param, nstamp)`: called by other
+  nodes' `spock.toast_divergence_verify()` over the subscription
+  connection, to read a table as its owner. Only members of the table
+  owner's role may call it, and `EXECUTE` is revoked from `PUBLIC`.
 * `spock.toast_suspect` table and `spock.toast_divergence` view. Local to
   each node, never replicated.
 
@@ -41,6 +48,10 @@
   beta 2 or 6.0.0 binaries before it runs 6.1.0: there is no update path
   from the beta 1 catalog, and the manager would label it 6.1.0 at
   startup.
+* During a rolling upgrade, `spock.toast_divergence_verify()` cannot check
+  an entry whose winning node still runs an older release, which has no
+  `spock.toast_read_as_owner()`. Such entries keep their state with
+  `last_error` set; run it again once that node is upgraded.
 
 ## Spock 6.0.0-beta.2
 
