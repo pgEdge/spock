@@ -123,6 +123,24 @@ DROP TABLE public.dm_ref CASCADE;
 SELECT * FROM drop_membership_members();
 DROP TABLE public.dm_reffilter;
 
+-- The sequence of a serial column goes with the column.  When a row filter
+-- of another table uses the sequence, the CASCADE has to be on that column.
+CREATE TABLE public.dm_owner (id serial, k int PRIMARY KEY, spare int);
+CREATE TABLE public.dm_seqfilter (id int PRIMARY KEY);
+SELECT spock.repset_add_table('drop_membership', 'public.dm_seqfilter',
+	row_filter := $$'public.dm_owner_id_seq'::regclass IS NOT NULL$$);
+\c :provider_dsn
+\set VERBOSITY terse
+ALTER TABLE public.dm_owner DROP COLUMN id, DROP COLUMN spare CASCADE;
+\set VERBOSITY default
+SELECT * FROM drop_membership_members();
+\set VERBOSITY terse
+ALTER TABLE public.dm_owner DROP COLUMN id CASCADE, DROP COLUMN spare;
+\set VERBOSITY default
+SELECT * FROM drop_membership_members();
+DROP TABLE public.dm_owner;
+DROP TABLE public.dm_seqfilter;
+
 -- With automatic DDL replication, DROP OWNED stays on this node, and says so.
 SELECT count(*) AS queued_before FROM spock.queue
 \gset

@@ -257,6 +257,29 @@ column_drop_behavior(Oid relid, AttrNumber attnum)
 	return spock_stmt_drop_behavior;
 }
 
+/*
+ * The RESTRICT or CASCADE that applies to the drop of a relation.
+ *
+ * It is that of the statement, except for the sequence of a serial or
+ * identity column, which goes with its column and takes what applies to
+ * that.  The column is dropped after the sequence, so it can still be
+ * looked up.
+ */
+static DropBehavior
+relation_drop_behavior(Oid relid)
+{
+	Oid			tableId;
+	int32		colId;
+
+	if (spock_alter_table_stmt != NULL &&
+		get_rel_relkind(relid) == RELKIND_SEQUENCE &&
+		(sequenceIsOwned(relid, DEPENDENCY_AUTO, &tableId, &colId) ||
+		 sequenceIsOwned(relid, DEPENDENCY_INTERNAL, &tableId, &colId)))
+		return column_drop_behavior(tableId, (AttrNumber) colId);
+
+	return spock_stmt_drop_behavior;
+}
+
 static void
 spock_ProcessUtility(PlannedStmt *pstmt, const char *queryString,
 					 bool readOnlyTree, ProcessUtilityContext context,
@@ -426,7 +449,7 @@ spock_object_access(ObjectAccessType access,
 		if (SessionReplicationRole == SESSION_REPLICATION_ROLE_REPLICA)
 			behavior = DROP_CASCADE;
 		else if (subId == 0)
-			behavior = spock_stmt_drop_behavior;
+			behavior = relation_drop_behavior(objectId);
 		else
 			behavior = column_drop_behavior(objectId, subId);
 

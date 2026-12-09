@@ -76,7 +76,9 @@ information about the execution. Here are the descriptions for each message:
 
   This warning message is generated for `DROP OWNED`, which runs only on the
   node where it is issued, because what a role owns differs from node to
-  node. Run it on every node before `DROP ROLE`, which is replicated.
+  node. Run it on every node, in every database where the role owns
+  objects, before `DROP ROLE`, which is replicated. See
+  [Limitations](../limitations.md#ddl-statements-not-replicated).
 
 - `table 'test' was added to default replication set.`
 

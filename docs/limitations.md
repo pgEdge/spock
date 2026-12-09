@@ -264,11 +264,20 @@ The following types of DDL statements are not replicated:
   statement runs only on the node where it is issued, with a warning. If it
   runs on one node only, the other nodes keep the tables, and this node no
   longer sends changes for them, because the tables and their replication
-  set membership are gone here. To remove a role, run `DROP OWNED` on every
-  node first and `DROP ROLE` after that. `DROP ROLE` is replicated, and its
-  apply fails on a node where the role still owns objects; run `DROP OWNED`
-  on that node and replication goes on. To send `DROP OWNED` to the other
-  nodes on purpose, use `spock.replicate_ddl()`.
+  set membership are gone here. A change to one of those tables that is
+  still on its way from another node can then not be applied here, and is
+  handled as `spock.exception_behaviour` says, so stop writes to the tables
+  and let replication catch up first.
+
+  To remove a role, run `DROP OWNED` on every node first and `DROP ROLE`
+  after that. `DROP OWNED` works on the current database only: run it in
+  every database where the role owns objects. It does not drop databases
+  or tablespaces the role owns; drop them or give them to another owner.
+  `DROP ROLE` is replicated, and its apply fails on a node where the role
+  still owns objects. Run `DROP OWNED` on that node, and if the failure
+  disabled the subscription, enable it again with `spock.sub_enable()`.
+  To send `DROP OWNED` to the other nodes on purpose, use
+  `spock.replicate_ddl()`.
 - `CREATE TABLE...AS...` - This statement is replicated but may be unsafe
   because the table is replicated before being added to the replication
   set.

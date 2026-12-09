@@ -232,6 +232,41 @@ SELECT * FROM drop_membership_members();
 (1 row)
 
 DROP TABLE public.dm_reffilter;
+-- The sequence of a serial column goes with the column.  When a row filter
+-- of another table uses the sequence, the CASCADE has to be on that column.
+CREATE TABLE public.dm_owner (id serial, k int PRIMARY KEY, spare int);
+CREATE TABLE public.dm_seqfilter (id int PRIMARY KEY);
+SELECT spock.repset_add_table('drop_membership', 'public.dm_seqfilter',
+	row_filter := $$'public.dm_owner_id_seq'::regclass IS NOT NULL$$);
+ repset_add_table 
+------------------
+ t
+(1 row)
+
+\c :provider_dsn
+\set VERBOSITY terse
+ALTER TABLE public.dm_owner DROP COLUMN id, DROP COLUMN spare CASCADE;
+ERROR:  cannot drop sequence dm_owner_id_seq because other objects depend on it
+\set VERBOSITY default
+SELECT * FROM drop_membership_members();
+   relname    
+--------------
+ dm_seqfilter
+ dm_t2
+(2 rows)
+
+\set VERBOSITY terse
+ALTER TABLE public.dm_owner DROP COLUMN id CASCADE, DROP COLUMN spare;
+NOTICE:  drop cascades to table dm_seqfilter membership in replication set drop_membership
+\set VERBOSITY default
+SELECT * FROM drop_membership_members();
+ relname 
+---------
+ dm_t2
+(1 row)
+
+DROP TABLE public.dm_owner;
+DROP TABLE public.dm_seqfilter;
 -- With automatic DDL replication, DROP OWNED stays on this node, and says so.
 SELECT count(*) AS queued_before FROM spock.queue
 \gset
