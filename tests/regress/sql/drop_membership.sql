@@ -87,6 +87,10 @@ DROP TABLE public.dm_other CASCADE;
 ALTER TABLE public.dm_filter DROP COLUMN v;
 -- The CASCADE of another command in the statement does not count.
 ALTER TABLE public.dm_filter DROP COLUMN spare CASCADE, DROP COLUMN v;
+-- Automatic DDL replication does not add a CASCADE.
+SET spock.enable_ddl_replication = on;
+ALTER TABLE public.dm_filter DROP COLUMN v;
+RESET spock.enable_ddl_replication;
 \set VERBOSITY default
 SELECT * FROM drop_membership_members();
 SELECT count(*) FROM pg_attribute
@@ -98,7 +102,28 @@ ALTER TABLE public.dm_filter DROP COLUMN v CASCADE;
 SELECT * FROM drop_membership_members();
 DROP TABLE public.dm_filter;
 
--- With automatic DDL replication, DROP OWNED stays on this node.
+-- A row filter can also refer to another table.  Dropping that one takes
+-- the filtered table out of its set while it stays, so it needs CASCADE too.
+CREATE TABLE public.dm_ref (id int PRIMARY KEY);
+CREATE TABLE public.dm_reffilter (id int PRIMARY KEY, v int);
+SELECT spock.repset_add_table('drop_membership', 'public.dm_reffilter',
+	row_filter := $$'public.dm_ref'::regclass IS NOT NULL$$);
+\c :provider_dsn
+\set VERBOSITY terse
+DROP TABLE public.dm_ref;
+SET spock.enable_ddl_replication = on;
+DROP TABLE public.dm_ref;
+RESET spock.enable_ddl_replication;
+\set VERBOSITY default
+SELECT * FROM drop_membership_members();
+SELECT count(*) FROM pg_class WHERE relname = 'dm_ref';
+\set VERBOSITY terse
+DROP TABLE public.dm_ref CASCADE;
+\set VERBOSITY default
+SELECT * FROM drop_membership_members();
+DROP TABLE public.dm_reffilter;
+
+-- With automatic DDL replication, DROP OWNED stays on this node, and says so.
 SELECT count(*) AS queued_before FROM spock.queue
 \gset
 SET spock.enable_ddl_replication = on;

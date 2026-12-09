@@ -63,12 +63,13 @@
 
 
 /*
- * What the statement being run asked for, RESTRICT or CASCADE, for the drop
- * of a column that a row filter depends on.  See stmt_drop_behavior().  For
- * ALTER TABLE its commands are kept too, as each DROP COLUMN has its own.
+ * What the statement being run asked for, RESTRICT or CASCADE, for a drop
+ * that takes a table which stays out of a replication set.  See
+ * stmt_drop_behavior().  ALTER TABLE is kept as a whole, as each of its
+ * DROP COLUMN commands has its own.
  */
-static DropBehavior spock_column_drop_behavior = DROP_RESTRICT;
-static List *spock_alter_table_cmds = NIL;
+static DropBehavior spock_stmt_drop_behavior = DROP_RESTRICT;
+static AlterTableStmt *spock_alter_table_stmt = NULL;
 static bool dropping_spock_obj = false;
 static object_access_hook_type next_object_access_hook = NULL;
 
@@ -173,12 +174,9 @@ spock_next_process_utility(PlannedStmt *pstmt, const char *queryString,
 }
 
 /*
- * The RESTRICT or CASCADE of a statement that can drop a column, for the
- * object access hook, which does not get it from PostgreSQL.  RESTRICT for
- * any other statement.
- *
- * It is used for columns only.  The membership of a dropped table or
- * sequence in a replication set always goes with it.
+ * The RESTRICT or CASCADE of the statement that is running, for the object
+ * access hook, which does not get it from PostgreSQL.  RESTRICT for a
+ * statement that has none.
  */
 static DropBehavior
 stmt_drop_behavior(Node *parsetree)
@@ -196,8 +194,8 @@ stmt_drop_behavior(Node *parsetree)
 		case T_AlterTableStmt:
 
 			/*
-			 * For a column that no command names, one that goes because
-			 * something else in the statement was dropped with CASCADE.
+			 * For what no command names, and goes because something else in
+			 * the statement was dropped with CASCADE.
 			 */
 			foreach(lc, ((AlterTableStmt *) parsetree)->cmds)
 			{
@@ -220,23 +218,34 @@ stmt_drop_behavior(Node *parsetree)
  *
  * In ALTER TABLE it is that of the DROP COLUMN command which names the
  * column, so a CASCADE on another command of the statement does not count.
- * The column of a child table has the same name and goes with the same
- * command.
+ * That holds for the table of the statement and its children, where the
+ * column has the same name and goes with the same command.  A column of any
+ * other table goes by cascade and takes the behavior of the statement.
  */
 static DropBehavior
 column_drop_behavior(Oid relid, AttrNumber attnum)
 {
+	AlterTableStmt *stmt = spock_alter_table_stmt;
+	Oid			target;
 	char	   *attname;
 	ListCell   *lc;
 
-	if (spock_alter_table_cmds == NIL)
-		return spock_column_drop_behavior;
+	if (stmt == NULL || stmt->relation == NULL)
+		return spock_stmt_drop_behavior;
+
+	target = RangeVarGetRelid(stmt->relation, NoLock, true);
+	if (!OidIsValid(target))
+		return spock_stmt_drop_behavior;
+
+	if (relid != target &&
+		!list_member_oid(find_all_inheritors(target, NoLock, NULL), relid))
+		return spock_stmt_drop_behavior;
 
 	attname = get_attname(relid, attnum, true);
 	if (attname == NULL)
-		return spock_column_drop_behavior;
+		return spock_stmt_drop_behavior;
 
-	foreach(lc, spock_alter_table_cmds)
+	foreach(lc, stmt->cmds)
 	{
 		AlterTableCmd *cmd = (AlterTableCmd *) lfirst(lc);
 
@@ -245,7 +254,7 @@ column_drop_behavior(Oid relid, AttrNumber attnum)
 			return cmd->behavior;
 	}
 
-	return spock_column_drop_behavior;
+	return spock_stmt_drop_behavior;
 }
 
 static void
@@ -259,8 +268,8 @@ spock_ProcessUtility(PlannedStmt *pstmt, const char *queryString,
 	bool		is_ddl = (GetCommandLogLevel(parsetree) == LOGSTMT_DDL);
 	bool		is_extension_drop;
 	bool		save_in_extension_drop = in_spock_extension_drop;
-	DropBehavior save_column_drop_behavior = spock_column_drop_behavior;
-	List	   *save_alter_table_cmds = spock_alter_table_cmds;
+	DropBehavior save_stmt_drop_behavior = spock_stmt_drop_behavior;
+	AlterTableStmt *save_alter_table_stmt = spock_alter_table_stmt;
 
 	dropping_spock_obj = false;
 
@@ -298,9 +307,9 @@ spock_ProcessUtility(PlannedStmt *pstmt, const char *queryString,
 	 */
 	if (is_extension_drop)
 		in_spock_extension_drop = true;
-	spock_column_drop_behavior = stmt_drop_behavior(parsetree);
-	spock_alter_table_cmds = IsA(parsetree, AlterTableStmt) ?
-		((AlterTableStmt *) parsetree)->cmds : NIL;
+	spock_stmt_drop_behavior = stmt_drop_behavior(parsetree);
+	spock_alter_table_stmt = IsA(parsetree, AlterTableStmt) ?
+		(AlterTableStmt *) parsetree : NULL;
 	PG_TRY();
 	{
 		spock_next_process_utility(pstmt, queryString, readOnlyTree,
@@ -309,8 +318,8 @@ spock_ProcessUtility(PlannedStmt *pstmt, const char *queryString,
 	PG_FINALLY();
 	{
 		in_spock_extension_drop = save_in_extension_drop;
-		spock_column_drop_behavior = save_column_drop_behavior;
-		spock_alter_table_cmds = save_alter_table_cmds;
+		spock_stmt_drop_behavior = save_stmt_drop_behavior;
+		spock_alter_table_stmt = save_alter_table_stmt;
 	}
 	PG_END_TRY();
 
@@ -403,16 +412,21 @@ spock_object_access(ObjectAccessType access,
 		 * The membership of a table or sequence in a replication set goes
 		 * with the relation, whatever statement drops it and with or without
 		 * CASCADE, as a table's entry in a publication does.  It is Spock's
-		 * own record, not an object of the user.
+		 * own record, not an object of the user.  spock_checkDependency()
+		 * sees to that.
 		 *
-		 * A column is different: its drop takes the table out of a
-		 * replication set whose row filter uses the column, and the table
-		 * stays.  That needs the CASCADE of the statement, except in an apply
-		 * worker, which must not fail on what the origin already did.
+		 * The row filter of another table can also use the relation, or one
+		 * of its columns.  Then the drop takes that other table out of its
+		 * replication set while the table stays, which needs the CASCADE of
+		 * the statement.  The hook sees one object at a time, so that is also
+		 * asked for when the same statement drops the other table later.  An
+		 * apply worker is the exception: it must not fail on what the origin
+		 * already did.
 		 */
-		if (subId == 0 ||
-			SessionReplicationRole == SESSION_REPLICATION_ROLE_REPLICA)
+		if (SessionReplicationRole == SESSION_REPLICATION_ROLE_REPLICA)
 			behavior = DROP_CASCADE;
+		else if (subId == 0)
+			behavior = spock_stmt_drop_behavior;
 		else
 			behavior = column_drop_behavior(objectId, subId);
 

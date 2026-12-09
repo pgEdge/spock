@@ -156,6 +156,11 @@ ERROR:  cannot drop column v of table dm_filter because other objects depend on 
 -- The CASCADE of another command in the statement does not count.
 ALTER TABLE public.dm_filter DROP COLUMN spare CASCADE, DROP COLUMN v;
 ERROR:  cannot drop column v of table dm_filter because other objects depend on it
+-- Automatic DDL replication does not add a CASCADE.
+SET spock.enable_ddl_replication = on;
+ALTER TABLE public.dm_filter DROP COLUMN v;
+ERROR:  cannot drop column v of table dm_filter because other objects depend on it
+RESET spock.enable_ddl_replication;
 \set VERBOSITY default
 SELECT * FROM drop_membership_members();
   relname  
@@ -183,13 +188,59 @@ SELECT * FROM drop_membership_members();
 (1 row)
 
 DROP TABLE public.dm_filter;
--- With automatic DDL replication, DROP OWNED stays on this node.
+-- A row filter can also refer to another table.  Dropping that one takes
+-- the filtered table out of its set while it stays, so it needs CASCADE too.
+CREATE TABLE public.dm_ref (id int PRIMARY KEY);
+CREATE TABLE public.dm_reffilter (id int PRIMARY KEY, v int);
+SELECT spock.repset_add_table('drop_membership', 'public.dm_reffilter',
+	row_filter := $$'public.dm_ref'::regclass IS NOT NULL$$);
+ repset_add_table 
+------------------
+ t
+(1 row)
+
+\c :provider_dsn
+\set VERBOSITY terse
+DROP TABLE public.dm_ref;
+ERROR:  cannot drop table dm_ref because other objects depend on it
+SET spock.enable_ddl_replication = on;
+DROP TABLE public.dm_ref;
+ERROR:  cannot drop table dm_ref because other objects depend on it
+RESET spock.enable_ddl_replication;
+\set VERBOSITY default
+SELECT * FROM drop_membership_members();
+   relname    
+--------------
+ dm_reffilter
+ dm_t2
+(2 rows)
+
+SELECT count(*) FROM pg_class WHERE relname = 'dm_ref';
+ count 
+-------
+     1
+(1 row)
+
+\set VERBOSITY terse
+DROP TABLE public.dm_ref CASCADE;
+NOTICE:  drop cascades to table dm_reffilter membership in replication set drop_membership
+\set VERBOSITY default
+SELECT * FROM drop_membership_members();
+ relname 
+---------
+ dm_t2
+(1 row)
+
+DROP TABLE public.dm_reffilter;
+-- With automatic DDL replication, DROP OWNED stays on this node, and says so.
 SELECT count(*) AS queued_before FROM spock.queue
 \gset
 SET spock.enable_ddl_replication = on;
 SET client_min_messages = warning;
 DROP OWNED BY drop_membership_owner CASCADE;
-WARNING:  This DDL statement will not be replicated.
+WARNING:  DROP OWNED is not replicated
+DETAIL:  It ran on this node only.
+HINT:  Run it on every node before DROP ROLE.
 RESET client_min_messages;
 RESET spock.enable_ddl_replication;
 SELECT count(*) - :queued_before AS queued FROM spock.queue;

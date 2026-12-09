@@ -3547,10 +3547,17 @@ spock_auto_replicate_ddl(const char *query, List *replication_sets,
 			 * would drop them, and all that depends on them, where nobody
 			 * looked at the list.  spock.replicate_ddl() still sends it on
 			 * request.
+			 *
+			 * DROP ROLE is replicated, and fails in the apply worker of a
+			 * node where the role still owns something, so say now what has
+			 * to be done first.
 			 */
 		case T_DropOwnedStmt:
-			goto skip_ddl;
-			break;
+			ereport(spock_enable_quiet_mode ? LOG : WARNING,
+					(errmsg("DROP OWNED is not replicated"),
+					 errdetail("It ran on this node only."),
+					 errhint("Run it on every node before DROP ROLE.")));
+			return false;
 
 		case T_AlterOwnerStmt:
 			if (castNode(AlterOwnerStmt, stmt)->objectType == OBJECT_DATABASE ||
