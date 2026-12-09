@@ -1,0 +1,307 @@
+-- Dropping a table or sequence takes it out of its replication sets, whatever
+-- statement drops it and with or without CASCADE.
+SELECT * FROM spock_regress_variables()
+\gset
+\c :provider_dsn
+-- A set that no subscription uses, so nothing here reaches the subscriber.
+SELECT count(*) FROM spock.repset_create('drop_membership');
+ count 
+-------
+     1
+(1 row)
+
+CREATE ROLE drop_membership_owner;
+GRANT CREATE ON SCHEMA public TO drop_membership_owner;
+CREATE FUNCTION drop_membership_members(OUT relname text) RETURNS SETOF text
+LANGUAGE sql AS $$
+	SELECT t.relname::text FROM spock.tables t
+	WHERE t.set_name = 'drop_membership'
+	UNION ALL
+	SELECT c.relname::text
+	FROM spock.replication_set_seq s
+	JOIN spock.replication_set r USING (set_id)
+	JOIN pg_class c ON c.oid = s.set_seqoid
+	WHERE r.set_name = 'drop_membership'
+	ORDER BY 1;
+$$;
+CREATE FUNCTION drop_membership_setup() RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+	CREATE TABLE public.dm_t1 (id int PRIMARY KEY, v text);
+	CREATE TABLE public.dm_t2 (id int PRIMARY KEY, v text);
+	ALTER TABLE public.dm_t1 OWNER TO drop_membership_owner;
+	ALTER TABLE public.dm_t2 OWNER TO drop_membership_owner;
+	PERFORM spock.repset_add_table('drop_membership', 'public.dm_t1');
+	PERFORM spock.repset_add_table('drop_membership', 'public.dm_t2');
+END;
+$$;
+-- DROP OWNED ... CASCADE in a new session, where no DROP ran before.  The
+-- order of the notices of DROP OWNED is not fixed, so they are hidden.
+SELECT drop_membership_setup();
+ drop_membership_setup 
+-----------------------
+ 
+(1 row)
+
+SELECT * FROM drop_membership_members();
+ relname 
+---------
+ dm_t1
+ dm_t2
+(2 rows)
+
+\c :provider_dsn
+SET client_min_messages = warning;
+DROP OWNED BY drop_membership_owner CASCADE;
+RESET client_min_messages;
+SELECT * FROM drop_membership_members();
+ relname 
+---------
+(0 rows)
+
+SELECT count(*) FROM pg_class WHERE relname IN ('dm_t1', 'dm_t2');
+ count 
+-------
+     0
+(1 row)
+
+-- DROP OWNED ... RESTRICT, also after a DROP ... CASCADE in the session.
+GRANT CREATE ON SCHEMA public TO drop_membership_owner;
+SELECT drop_membership_setup();
+ drop_membership_setup 
+-----------------------
+ 
+(1 row)
+
+CREATE TABLE public.dm_other (id int PRIMARY KEY);
+\c :provider_dsn
+DROP TABLE public.dm_other CASCADE;
+SET client_min_messages = warning;
+DROP OWNED BY drop_membership_owner RESTRICT;
+RESET client_min_messages;
+SELECT * FROM drop_membership_members();
+ relname 
+---------
+(0 rows)
+
+SELECT count(*) FROM pg_class WHERE relname IN ('dm_t1', 'dm_t2');
+ count 
+-------
+     0
+(1 row)
+
+-- DROP TABLE without CASCADE.
+GRANT CREATE ON SCHEMA public TO drop_membership_owner;
+SELECT drop_membership_setup();
+ drop_membership_setup 
+-----------------------
+ 
+(1 row)
+
+\c :provider_dsn
+SHOW spock.enable_ddl_replication;
+ spock.enable_ddl_replication 
+------------------------------
+ off
+(1 row)
+
+DROP TABLE public.dm_t1;
+NOTICE:  drop cascades to table dm_t1 membership in replication set drop_membership
+SELECT * FROM drop_membership_members();
+ relname 
+---------
+ dm_t2
+(1 row)
+
+-- A serial column: its drop also drops the sequence.
+CREATE TABLE public.dm_serial (id serial, k int PRIMARY KEY);
+SELECT spock.repset_add_seq('drop_membership', 'public.dm_serial_id_seq');
+ repset_add_seq 
+----------------
+ t
+(1 row)
+
+SELECT * FROM drop_membership_members();
+     relname      
+------------------
+ dm_serial_id_seq
+ dm_t2
+(2 rows)
+
+\c :provider_dsn
+ALTER TABLE public.dm_serial DROP COLUMN id;
+NOTICE:  drop cascades to sequence dm_serial_id_seq membership in replication set drop_membership
+SELECT * FROM drop_membership_members();
+ relname 
+---------
+ dm_t2
+(1 row)
+
+DROP TABLE public.dm_serial;
+-- A column that a row filter uses is different: the table stays, so its
+-- drop needs the CASCADE of the statement, and only of that statement.
+CREATE TABLE public.dm_filter (id int PRIMARY KEY, v int, spare int);
+SELECT spock.repset_add_table('drop_membership', 'public.dm_filter',
+	row_filter := 'v > 0');
+ repset_add_table 
+------------------
+ t
+(1 row)
+
+CREATE TABLE public.dm_other (id int PRIMARY KEY);
+\c :provider_dsn
+\set VERBOSITY terse
+DROP TABLE public.dm_other CASCADE;
+ALTER TABLE public.dm_filter DROP COLUMN v;
+ERROR:  cannot drop column v of table dm_filter because other objects depend on it
+-- The CASCADE of another command in the statement does not count.
+ALTER TABLE public.dm_filter DROP COLUMN spare CASCADE, DROP COLUMN v;
+ERROR:  cannot drop column v of table dm_filter because other objects depend on it
+-- Automatic DDL replication does not add a CASCADE.
+SET spock.enable_ddl_replication = on;
+ALTER TABLE public.dm_filter DROP COLUMN v;
+ERROR:  cannot drop column v of table dm_filter because other objects depend on it
+RESET spock.enable_ddl_replication;
+\set VERBOSITY default
+SELECT * FROM drop_membership_members();
+  relname  
+-----------
+ dm_filter
+ dm_t2
+(2 rows)
+
+SELECT count(*) FROM pg_attribute
+WHERE attrelid = 'public.dm_filter'::regclass AND attname = 'spare';
+ count 
+-------
+     1
+(1 row)
+
+\c :provider_dsn
+\set VERBOSITY terse
+ALTER TABLE public.dm_filter DROP COLUMN v CASCADE;
+NOTICE:  drop cascades to table dm_filter membership in replication set drop_membership
+\set VERBOSITY default
+SELECT * FROM drop_membership_members();
+ relname 
+---------
+ dm_t2
+(1 row)
+
+DROP TABLE public.dm_filter;
+-- A row filter can also refer to another table.  Dropping that one takes
+-- the filtered table out of its set while it stays, so it needs CASCADE too.
+CREATE TABLE public.dm_ref (id int PRIMARY KEY);
+CREATE TABLE public.dm_reffilter (id int PRIMARY KEY, v int);
+SELECT spock.repset_add_table('drop_membership', 'public.dm_reffilter',
+	row_filter := $$'public.dm_ref'::regclass IS NOT NULL$$);
+ repset_add_table 
+------------------
+ t
+(1 row)
+
+\c :provider_dsn
+\set VERBOSITY terse
+DROP TABLE public.dm_ref;
+ERROR:  cannot drop table dm_ref because other objects depend on it
+SET spock.enable_ddl_replication = on;
+DROP TABLE public.dm_ref;
+ERROR:  cannot drop table dm_ref because other objects depend on it
+RESET spock.enable_ddl_replication;
+\set VERBOSITY default
+SELECT * FROM drop_membership_members();
+   relname    
+--------------
+ dm_reffilter
+ dm_t2
+(2 rows)
+
+SELECT count(*) FROM pg_class WHERE relname = 'dm_ref';
+ count 
+-------
+     1
+(1 row)
+
+\set VERBOSITY terse
+DROP TABLE public.dm_ref CASCADE;
+NOTICE:  drop cascades to table dm_reffilter membership in replication set drop_membership
+\set VERBOSITY default
+SELECT * FROM drop_membership_members();
+ relname 
+---------
+ dm_t2
+(1 row)
+
+DROP TABLE public.dm_reffilter;
+-- The sequence of a serial column goes with the column.  When a row filter
+-- of another table uses the sequence, the CASCADE has to be on that column.
+CREATE TABLE public.dm_owner (id serial, k int PRIMARY KEY, spare int);
+CREATE TABLE public.dm_seqfilter (id int PRIMARY KEY);
+SELECT spock.repset_add_table('drop_membership', 'public.dm_seqfilter',
+	row_filter := $$'public.dm_owner_id_seq'::regclass IS NOT NULL$$);
+ repset_add_table 
+------------------
+ t
+(1 row)
+
+\c :provider_dsn
+\set VERBOSITY terse
+ALTER TABLE public.dm_owner DROP COLUMN id, DROP COLUMN spare CASCADE;
+ERROR:  cannot drop sequence dm_owner_id_seq because other objects depend on it
+\set VERBOSITY default
+SELECT * FROM drop_membership_members();
+   relname    
+--------------
+ dm_seqfilter
+ dm_t2
+(2 rows)
+
+\set VERBOSITY terse
+ALTER TABLE public.dm_owner DROP COLUMN id CASCADE, DROP COLUMN spare;
+NOTICE:  drop cascades to table dm_seqfilter membership in replication set drop_membership
+\set VERBOSITY default
+SELECT * FROM drop_membership_members();
+ relname 
+---------
+ dm_t2
+(1 row)
+
+DROP TABLE public.dm_owner;
+DROP TABLE public.dm_seqfilter;
+-- With automatic DDL replication, DROP OWNED stays on this node, and says so.
+SELECT count(*) AS queued_before FROM spock.queue
+\gset
+SET spock.enable_ddl_replication = on;
+SET client_min_messages = warning;
+DROP OWNED BY drop_membership_owner CASCADE;
+WARNING:  DROP OWNED is not replicated
+DETAIL:  It ran on this node only.
+HINT:  Run it on every node before DROP ROLE.
+RESET client_min_messages;
+RESET spock.enable_ddl_replication;
+SELECT count(*) - :queued_before AS queued FROM spock.queue;
+ queued 
+--------
+      0
+(1 row)
+
+SELECT * FROM drop_membership_members();
+ relname 
+---------
+(0 rows)
+
+SELECT count(*) FROM pg_class WHERE relname IN ('dm_t1', 'dm_t2');
+ count 
+-------
+     0
+(1 row)
+
+-- Clean up
+DROP FUNCTION drop_membership_setup();
+DROP FUNCTION drop_membership_members();
+DROP ROLE drop_membership_owner;
+SELECT spock.repset_drop('drop_membership');
+ repset_drop 
+-------------
+ t
+(1 row)
+

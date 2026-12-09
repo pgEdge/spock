@@ -88,3 +88,4 @@ test: 126_add_node_progress_pause_expired
 test: 124_sync_standby_feedback_hold
 test: 133_exception_log_shared_entry
 test: 134_exception_log_stale_local_tuple
+test: 135_drop_owned_drop_role

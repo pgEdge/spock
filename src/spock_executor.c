@@ -62,7 +62,14 @@
 #include "spock.h"
 
 
-static DropBehavior spock_lastDropBehavior = DROP_RESTRICT;
+/*
+ * What the statement being run asked for, RESTRICT or CASCADE, for a drop
+ * that takes a table which stays out of a replication set.  See
+ * stmt_drop_behavior().  ALTER TABLE is kept as a whole, as each of its
+ * DROP COLUMN commands has its own.
+ */
+static DropBehavior spock_stmt_drop_behavior = DROP_RESTRICT;
+static AlterTableStmt *spock_alter_table_stmt = NULL;
 static bool dropping_spock_obj = false;
 static object_access_hook_type next_object_access_hook = NULL;
 
@@ -166,6 +173,113 @@ spock_next_process_utility(PlannedStmt *pstmt, const char *queryString,
 								params, queryEnv, dest, qc);
 }
 
+/*
+ * The RESTRICT or CASCADE of the statement that is running, for the object
+ * access hook, which does not get it from PostgreSQL.  RESTRICT for a
+ * statement that has none.
+ */
+static DropBehavior
+stmt_drop_behavior(Node *parsetree)
+{
+	ListCell   *lc;
+
+	switch (nodeTag(parsetree))
+	{
+		case T_DropStmt:
+			return ((DropStmt *) parsetree)->behavior;
+
+		case T_DropOwnedStmt:
+			return ((DropOwnedStmt *) parsetree)->behavior;
+
+		case T_AlterTableStmt:
+
+			/*
+			 * For what no command names, and goes because something else in
+			 * the statement was dropped with CASCADE.
+			 */
+			foreach(lc, ((AlterTableStmt *) parsetree)->cmds)
+			{
+				AlterTableCmd *cmd = (AlterTableCmd *) lfirst(lc);
+
+				if (IsA(cmd, AlterTableCmd) && cmd->behavior == DROP_CASCADE)
+					return DROP_CASCADE;
+			}
+			break;
+
+		default:
+			break;
+	}
+
+	return DROP_RESTRICT;
+}
+
+/*
+ * The RESTRICT or CASCADE that applies to the drop of one column.
+ *
+ * In ALTER TABLE it is that of the DROP COLUMN command which names the
+ * column, so a CASCADE on another command of the statement does not count.
+ * That holds for the table of the statement and its children, where the
+ * column has the same name and goes with the same command.  A column of any
+ * other table goes by cascade and takes the behavior of the statement.
+ */
+static DropBehavior
+column_drop_behavior(Oid relid, AttrNumber attnum)
+{
+	AlterTableStmt *stmt = spock_alter_table_stmt;
+	Oid			target;
+	char	   *attname;
+	ListCell   *lc;
+
+	if (stmt == NULL || stmt->relation == NULL)
+		return spock_stmt_drop_behavior;
+
+	target = RangeVarGetRelid(stmt->relation, NoLock, true);
+	if (!OidIsValid(target))
+		return spock_stmt_drop_behavior;
+
+	if (relid != target &&
+		!list_member_oid(find_all_inheritors(target, NoLock, NULL), relid))
+		return spock_stmt_drop_behavior;
+
+	attname = get_attname(relid, attnum, true);
+	if (attname == NULL)
+		return spock_stmt_drop_behavior;
+
+	foreach(lc, stmt->cmds)
+	{
+		AlterTableCmd *cmd = (AlterTableCmd *) lfirst(lc);
+
+		if (IsA(cmd, AlterTableCmd) && cmd->subtype == AT_DropColumn &&
+			cmd->name != NULL && strcmp(cmd->name, attname) == 0)
+			return cmd->behavior;
+	}
+
+	return spock_stmt_drop_behavior;
+}
+
+/*
+ * The RESTRICT or CASCADE that applies to the drop of a relation.
+ *
+ * It is that of the statement, except for the sequence of a serial or
+ * identity column, which goes with its column and takes what applies to
+ * that.  The column is dropped after the sequence, so it can still be
+ * looked up.
+ */
+static DropBehavior
+relation_drop_behavior(Oid relid)
+{
+	Oid			tableId;
+	int32		colId;
+
+	if (spock_alter_table_stmt != NULL &&
+		get_rel_relkind(relid) == RELKIND_SEQUENCE &&
+		(sequenceIsOwned(relid, DEPENDENCY_AUTO, &tableId, &colId) ||
+		 sequenceIsOwned(relid, DEPENDENCY_INTERNAL, &tableId, &colId)))
+		return column_drop_behavior(tableId, (AttrNumber) colId);
+
+	return spock_stmt_drop_behavior;
+}
+
 static void
 spock_ProcessUtility(PlannedStmt *pstmt, const char *queryString,
 					 bool readOnlyTree, ProcessUtilityContext context,
@@ -176,6 +290,9 @@ spock_ProcessUtility(PlannedStmt *pstmt, const char *queryString,
 	NodeTag		toplevel_stmt = nodeTag(parsetree);
 	bool		is_ddl = (GetCommandLogLevel(parsetree) == LOGSTMT_DDL);
 	bool		is_extension_drop;
+	bool		save_in_extension_drop = in_spock_extension_drop;
+	DropBehavior save_stmt_drop_behavior = spock_stmt_drop_behavior;
+	AlterTableStmt *save_alter_table_stmt = spock_alter_table_stmt;
 
 	dropping_spock_obj = false;
 
@@ -185,18 +302,6 @@ spock_ProcessUtility(PlannedStmt *pstmt, const char *queryString,
 				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
 				 errmsg("cannot execute %s within spock cluster",
 						CreateCommandName(parsetree))));
-	}
-
-	if (nodeTag(parsetree) == T_DropStmt)
-	{
-		/*
-		 * Allow one to drop replication tables without specifying the CASCADE
-		 * option when in auto ddl replication mode.
-		 */
-		if (spock_enable_ddl_replication || in_spock_queue_ddl_command)
-			spock_lastDropBehavior = DROP_CASCADE;
-		else
-			spock_lastDropBehavior = ((DropStmt *) parsetree)->behavior;
 	}
 
 	/* There's no reason we should be in a long lived context here */
@@ -219,25 +324,27 @@ spock_ProcessUtility(PlannedStmt *pstmt, const char *queryString,
 	is_extension_drop = (nodeTag(parsetree) == T_DropStmt &&
 						 ((DropStmt *) parsetree)->removeType == OBJECT_EXTENSION);
 
+	/*
+	 * These are set while this statement runs and put back after it, also on
+	 * an error, so they are never left over for a later statement.
+	 */
 	if (is_extension_drop)
-	{
-		bool		save_in_extension_drop = in_spock_extension_drop;
-
 		in_spock_extension_drop = true;
-		PG_TRY();
-		{
-			spock_next_process_utility(pstmt, queryString, readOnlyTree,
-									   context, params, queryEnv, dest, qc);
-		}
-		PG_FINALLY();
-		{
-			in_spock_extension_drop = save_in_extension_drop;
-		}
-		PG_END_TRY();
-	}
-	else
+	spock_stmt_drop_behavior = stmt_drop_behavior(parsetree);
+	spock_alter_table_stmt = IsA(parsetree, AlterTableStmt) ?
+		(AlterTableStmt *) parsetree : NULL;
+	PG_TRY();
+	{
 		spock_next_process_utility(pstmt, queryString, readOnlyTree,
 								   context, params, queryEnv, dest, qc);
+	}
+	PG_FINALLY();
+	{
+		in_spock_extension_drop = save_in_extension_drop;
+		spock_stmt_drop_behavior = save_stmt_drop_behavior;
+		spock_alter_table_stmt = save_alter_table_stmt;
+	}
+	PG_END_TRY();
 
 	/*
 	 * Check for AutoDDL.
@@ -324,10 +431,27 @@ spock_object_access(ObjectAccessType access,
 
 		ObjectAddressSubSet(object, classId, objectId, subId);
 
+		/*
+		 * The membership of a table or sequence in a replication set goes
+		 * with the relation, whatever statement drops it and with or without
+		 * CASCADE, as a table's entry in a publication does.  It is Spock's
+		 * own record, not an object of the user.  spock_checkDependency()
+		 * sees to that.
+		 *
+		 * The row filter of another table can also use the relation, or one
+		 * of its columns.  Then the drop takes that other table out of its
+		 * replication set while the table stays, which needs the CASCADE of
+		 * the statement.  The hook sees one object at a time, so that is also
+		 * asked for when the same statement drops the other table later.  An
+		 * apply worker is the exception: it must not fail on what the origin
+		 * already did.
+		 */
 		if (SessionReplicationRole == SESSION_REPLICATION_ROLE_REPLICA)
 			behavior = DROP_CASCADE;
+		else if (subId == 0)
+			behavior = relation_drop_behavior(objectId);
 		else
-			behavior = spock_lastDropBehavior;
+			behavior = column_drop_behavior(objectId, subId);
 
 		spock_checkDependency(&object, behavior);
 

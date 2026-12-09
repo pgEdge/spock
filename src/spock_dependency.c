@@ -667,6 +667,25 @@ findDependentObjects(const ObjectAddress *object,
 }
 
 /*
+ * Is the object the membership of the dropped relation itself in a
+ * replication set?  That goes with the relation, also in RESTRICT mode.
+ * Not so for the drop of a column, where the relation stays.
+ */
+static bool
+is_own_membership(const ObjectAddress *object, const ObjectAddress *dropped)
+{
+	if (dropped == NULL || dropped->classId != RelationRelationId ||
+		dropped->objectSubId != 0)
+		return false;
+
+	if (object->classId != get_replication_set_table_rel_oid() &&
+		object->classId != get_replication_set_seq_rel_oid())
+		return false;
+
+	return (Oid) object->objectSubId == dropped->objectId;
+}
+
+/*
  * reportDependentObjects - report about dependencies, and fail if RESTRICT
  *
  * Tell the user about dependent objects that we are going to delete
@@ -769,7 +788,8 @@ reportDependentObjects(const ObjectAddresses *targetObjects,
 					(errmsg("drop auto-cascades to %s",
 							objDesc)));
 		}
-		else if (behavior == DROP_RESTRICT)
+		else if (behavior == DROP_RESTRICT &&
+				 !is_own_membership(obj, origObject))
 		{
 			char	   *otherDesc = spock_getObjectDescription(&extra->dependee);
 

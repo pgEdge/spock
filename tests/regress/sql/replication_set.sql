@@ -74,17 +74,19 @@ SELECT nspname, relname, set_name FROM spock.tables
 --too short
 SELECT spock.repset_create('');
 
--- Can't drop table while it's in a repset
+-- Dropping a table takes it out of its repsets, also without CASCADE
+BEGIN;
 DROP TABLE public.test_publicschema;
+ROLLBACK;
 
--- Can't drop table while it's in a repset
+-- The same through replicate_ddl
 BEGIN;
 SELECT spock.replicate_ddl($$
 DROP TABLE public.test_publicschema;
 $$);
 ROLLBACK;
 
--- Can CASCADE though, even outside ddlrep
+-- And with CASCADE
 BEGIN;
 DROP TABLE public.test_publicschema CASCADE;
 ROLLBACK;
