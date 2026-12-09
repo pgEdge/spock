@@ -17,6 +17,8 @@ use SpockTest qw(
 #    through, and replication goes on.
 # 3. The documented order, DROP OWNED on each node and then DROP ROLE, works
 #    without an error.
+# 4. With transdiscard on n2, the failed DROP ROLE is skipped and the role
+#    stays there, until it is dropped on n2 alone.
 
 create_cluster(2, 'Create 2-node cluster');
 
@@ -137,6 +139,42 @@ is(scalar_query(2,
         "SELECT status FROM spock.sub_show_status() " .
         "WHERE subscription_name = 'sub_n1_n2'"),
     'replicating', 'the subscription stayed up');
+
+# 4. transdiscard: the DROP ROLE is skipped on n2, and replication goes on.
+psql_or_bail(2, "ALTER SYSTEM SET spock.exception_behaviour = 'transdiscard'");
+psql_or_bail(2, "SELECT pg_reload_conf()");
+ok(poll_query_until(2,
+        "SELECT current_setting('spock.exception_behaviour')",
+        'transdiscard', 30),
+    'n2 runs with transdiscard');
+
+psql_or_bail(1, "CREATE ROLE owned_r3");
+psql_or_bail(1, "CREATE TABLE owned_t3 (id int PRIMARY KEY)");
+psql_or_bail(1, "ALTER TABLE owned_t3 OWNER TO owned_r3");
+ok(sync_nodes(1, 2), 'n2 has the third role and its table');
+
+psql_or_bail(1, "DROP OWNED BY owned_r3");
+psql_or_bail(1, "DROP ROLE owned_r3");
+ok(wait_for_exception_log(2,
+        "error_message LIKE '%owned_r3%cannot be dropped%'", 30),
+    'the exception log has the skipped DROP ROLE');
+psql_or_bail(1, "INSERT INTO marker VALUES (2)");
+ok(sync_nodes(1, 2), 'n2 went on past the DROP ROLE');
+is(scalar_query(2, "SELECT count(*) FROM marker"), '2',
+    'a later change reaches n2');
+is(scalar_query(2,
+        "SELECT status FROM spock.sub_show_status() " .
+        "WHERE subscription_name = 'sub_n1_n2'"),
+    'replicating', 'the subscription is not disabled');
+is(role_count(2, 'owned_r3'), '1', 'the role is still on n2');
+is(table_count(2, 'owned_t3'), '1', 'and so is its table');
+
+# Dropped on n2 alone, with automatic DDL replication off in the session.
+psql_or_bail(2,
+    "SET spock.enable_ddl_replication = off; " .
+    "DROP OWNED BY owned_r3; DROP ROLE owned_r3");
+is(role_count(2, 'owned_r3'), '0', 'the role is gone on n2');
+is(table_count(2, 'owned_t3'), '0', 'the table is gone on n2');
 
 psql_or_bail(2, "SELECT spock.sub_drop('sub_n1_n2')");
 
