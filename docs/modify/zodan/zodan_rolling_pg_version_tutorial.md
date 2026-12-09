@@ -89,7 +89,9 @@ Zodan's `check_spock_version_compatibility` procedure (invoked
 automatically by `add_node`) checks only the Spock extension version;
 it does not check the PostgreSQL server version. Before adding
 a replacement node, you can confirm its PostgreSQL patch version
-number yourself against the source node:
+number yourself against the source node. Run these queries after you prepare
+the replacement node (see the next section), since they need `dblink` and a
+running replacement:
 
 ```sql
 SELECT * FROM dblink(
@@ -139,10 +141,13 @@ sudo apt install -y pgedge-postgresql-18 pgedge-postgresql-18-spock60
 
 In our example, the replacement node runs on its own port on the same
 host as the node it replaces; `n1b` runs on port `5442`. Initialize
-its data directory on the target PostgreSQL version:
+its data directory on the target PostgreSQL version. Run the commands in this
+section as the `postgres` operating system user; the PostgreSQL 18 binaries are
+in `/usr/pgsql-18/bin` on Enterprise Linux (`/usr/lib/postgresql/18/bin` on
+Debian and Ubuntu), which isn't on the `PATH` by default:
 
 ```bash
-initdb -D /path/to/data/n1b --username=postgres
+/usr/pgsql-18/bin/initdb -D /path/to/data/n1b --username=postgres
 ```
 
 Before starting the replacement node for the first time, edit the
@@ -164,6 +169,7 @@ PostgreSQL 15 through 17 track replication origins with the
 number of subscriptions required:
 
 ```ini
+port = 5442
 wal_level = logical
 max_worker_processes = 20
 max_replication_slots = 10
@@ -186,7 +192,7 @@ Start Postgres on the replacement node's port, then connect with
 `psql` to confirm the settings took effect:
 
 ```bash
-pg_ctl -D /path/to/data/n1b -o "-p 5442" start
+/usr/pgsql-18/bin/pg_ctl -D /path/to/data/n1b -l /path/to/data/n1b/logfile start
 ```
 
 ```bash
@@ -198,9 +204,13 @@ Create the database and user, matching the source node exactly:
 
 ```bash
 psql -p 5442 -c "CREATE DATABASE inventory;"
-psql -p 5442 -c "CREATE USER pgedge WITH PASSWORD '<pgedge-password>';"
+psql -p 5442 -c "CREATE USER pgedge WITH SUPERUSER PASSWORD '<pgedge-password>';"
 psql -p 5442 -c "GRANT ALL ON DATABASE inventory TO pgedge;"
 ```
+
+`add_node` connects as `pgedge` to create slots and origins and to restore
+object ownership, so `pgedge` must be a superuser on the replacement node, as it
+is on the source node.
 
 Install the Spock extension built against the target PostgreSQL
 version:
@@ -359,10 +369,11 @@ next.
     Patroni on both hosts:
 
     ```bash
-    pip install patroni[etcd]
+    pip install "patroni[etcd3,psycopg3]"
     ```
 
-    This installs Patroni's etcd client library, not the etcd server
+    This installs Patroni's etcd v3 client library and a PostgreSQL driver,
+    which Patroni needs, not the etcd server
     itself. If no etcd cluster already serves the rest of your Spock
     cluster's Patroni pairs, install and start one. Package name and
     installation method vary by platform; see the [etcd releases
@@ -432,7 +443,41 @@ next.
         superuser:
           username: postgres
           password: <postgres-password>
+
+    bootstrap:
+      dcs:
+        ignore_slots:
+          - type: logical
+            plugin: spock_output
+        postgresql:
+          parameters:
+            wal_level: logical
+            track_commit_timestamp: on
+            max_worker_processes: 20
+            max_replication_slots: 10
+            max_wal_senders: 10
     ```
+
+    The `bootstrap.dcs` block matters for Spock. Patroni sets `wal_level`,
+    `track_commit_timestamp`, `max_worker_processes`, `max_wal_senders`, and
+    `max_replication_slots` from the cluster-wide configuration in the DCS and
+    ignores the values in `postgresql.conf`; without this block it writes
+    `wal_level = replica` and `track_commit_timestamp = off`, which take effect
+    on the next restart and stop Spock. Patroni also drops any inactive
+    replication slot it doesn't manage, including the slots `add_node` creates
+    for the next replacement node; `ignore_slots` protects Spock's slots. If
+    Patroni is already running, apply the same settings with:
+
+    ```bash
+    patronictl -c /path/to/n1b_patroni.yml edit-config n1b-cluster --force \
+      -p wal_level=logical -p track_commit_timestamp=on \
+      -p max_worker_processes=20 \
+      -s 'ignore_slots=[{type: logical, plugin: spock_output}]'
+    ```
+
+    After Patroni adopts `n1b`, `patronictl list` shows it as pending a
+    restart (for settings such as `wal_log_hints`, which `pg_rewind` needs).
+    Restart it with `patronictl restart` when convenient.
 
     `sync_replication_slots` and `hot_standby_feedback` are the two
     settings the native slot sync path needs on a standby; set them on
@@ -491,6 +536,19 @@ next.
         superuser:
           username: postgres
           password: <postgres-password>
+
+    bootstrap:
+      dcs:
+        ignore_slots:
+          - type: logical
+            plugin: spock_output
+        postgresql:
+          parameters:
+            wal_level: logical
+            track_commit_timestamp: on
+            max_worker_processes: 20
+            max_replication_slots: 10
+            max_wal_senders: 10
     ```
 
     ```bash
@@ -503,8 +561,10 @@ next.
     patronictl -c /path/to/n1b_patroni.yml list n1b-cluster
     ```
 
-    Also confirm, on `n1b`, that the slot backing the standby has
-    synced before relying on it for failover:
+    Also confirm, on `n1b_standby` (`psql -p 5452`), that Spock's logical
+    slots have synced before relying on the standby for failover; each `spk_`
+    slot should show `synced = t` and `failover = t`. On `n1b` itself,
+    `synced` is always `f`:
 
     ```sql
     SELECT slot_name, synced, failover, invalidation_reason
@@ -523,14 +583,16 @@ next.
     afterwards:
 
     ```bash
-    patronictl -c /path/to/n1b_patroni.yml reload n1b-cluster
+    patronictl -c /path/to/n1b_patroni.yml reload n1b-cluster --force
     ```
 
     The following script, deployed on `n1b` with `SIBLING_MEMBER` set
     to `n1b_standby` and `LOCAL_PORT` set to `5442` (and on
     `n1b_standby` with them set to `n1b` and `5452`), sets
     `synchronized_standby_slots` to the other member's name whenever
-    this node becomes the primary:
+    this node becomes the primary. When both members share a host, save two
+    copies under different names and point each member's `on_role_change`
+    at its own copy:
 
     ```bash
     #!/bin/bash
@@ -603,6 +665,17 @@ next.
     `SELECT sub_name FROM spock.subscription;` on each node before
     repointing them.
 
+    When the former primary rejoins as a standby, it keeps its old Spock
+    slots, and slot synchronization then stops with
+    `same name slot ... already exists on the standby`. Drop those slots on
+    the rejoined node so they're synchronized again:
+
+    ```sql
+    SELECT pg_drop_replication_slot(slot_name)
+    FROM pg_replication_slots
+    WHERE slot_type = 'logical' AND NOT synced;
+    ```
+
 4. Move application traffic from `n1` to `n1b`, and confirm no new
    connections are arriving at `n1`. `remove_node` drops every
    subscription to and from `n1` at once and does not wait for
@@ -654,6 +727,14 @@ on every node, as in [Upgrading Spock](../../upgrading_spock.md):
 ```sql
 ALTER SYSTEM SET spock.enable_ddl_replication = on;
 SELECT pg_reload_conf();
+```
+
+`ALTER SYSTEM` isn't copied to physical standbys. Run it on each standby too,
+or, for a Patroni pair, set it in the cluster configuration:
+
+```bash
+patronictl -c /path/to/n1b_patroni.yml edit-config n1b-cluster --force \
+  -p spock.enable_ddl_replication=on
 ```
 
 ## Verifying the Rollout
@@ -725,7 +806,11 @@ considering the rollout complete:
 - **A step fails partway through `add_node`.** Do not retry
   immediately. Source `zodremove.sql` and call `spock.remove_node()`
   on the partially added node first, to clear any subscriptions and
-  slots it created, then retry the add.
+  slots it created. Then drop and recreate the database on the replacement
+  node (`DROP DATABASE inventory WITH (FORCE);`, `CREATE DATABASE
+  inventory;`, `CREATE EXTENSION spock;`, and `CREATE EXTENSION dblink;`),
+  because `add_node` refuses a database that already holds the tables an
+  earlier attempt restored. Then retry the add.
 
 For more information, review the following resources:
 
