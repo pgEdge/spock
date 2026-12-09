@@ -60,6 +60,11 @@ the next node.
       upgrade and restores them afterwards (steps 2 and 19), and drops
       and recreates the other nodes' subscriptions to the node without
       copying data (steps 3 and 20).
+    - On every node that already runs under Patroni older than 4.1.4,
+      protect Spock's slots before you start. Patroni drops any inactive
+      replication slot it doesn't manage, so while a node is down for its
+      upgrade, the other nodes' Patroni would drop their slots for it:
+      `patronictl -c <config> edit-config <scope> --force -s 'ignore_slots=[{type: logical, plugin: spock_output}]'`.
     - While a node is down, the other nodes keep WAL for their
       subscriptions to it. If `max_slot_wal_keep_size` is set, make
       sure it allows for the whole upgrade window, or those slots can
@@ -143,8 +148,10 @@ our example. Finish all steps for one node before starting the next.
 
     ```sql
     -- On n2 (sub_n1_n2), then on n3 (sub_n1_n3)
-    SELECT sub_name, sub_replication_sets, sub_forward_origins,
-           sub_apply_delay, sub_force_text_transfer, sub_skip_schema
+    SELECT sub_name, sub_replication_sets,
+           coalesce(sub_forward_origins, '{}') AS sub_forward_origins,
+           sub_apply_delay, sub_force_text_transfer,
+           coalesce(sub_skip_schema, '{}') AS sub_skip_schema
     FROM spock.subscription
     WHERE sub_name = '<subscription-to-n1-on-this-node>';
     ```
@@ -189,13 +196,14 @@ our example. Finish all steps for one node before starting the next.
     server cannot answer once it is down:
 
     ```sql
+    -- On n1, in the inventory database
     SELECT extversion FROM pg_extension WHERE extname = 'spock';
     ```
 
     Then stop PostgreSQL on the node:
 
     ```bash
-    pg_ctl -D /path/to/data/n1 stop
+    /path/to/pg16/bin/pg_ctl -D /path/to/data/n1 stop
     ```
 
 4. Install the target PostgreSQL version and Spock on the host,
@@ -342,7 +350,8 @@ our example. Finish all steps for one node before starting the next.
 8. Start PostgreSQL on the new version:
 
     ```bash
-    pg_ctl -D /path/to/data/n1_new -o "-p 5432" start
+    /path/to/pg18/bin/pg_ctl -D /path/to/data/n1_new -o "-p 5432" \
+      -l /path/to/n1_new.log start
     ```
 
 9. If this node runs behind a physical standby for high availability,
@@ -351,7 +360,7 @@ our example. Finish all steps for one node before starting the next.
    node does not use a physical standby.
 
     ```bash
-    pg_ctl -D /path/to/data/n1_standby stop
+    /path/to/pg16/bin/pg_ctl -D /path/to/data/n1_standby stop
     ```
 
 10. Install the target PostgreSQL version on the standby's host,
@@ -447,6 +456,7 @@ our example. Finish all steps for one node before starting the next.
       connect_address: 127.0.0.1:5432
       data_dir: /path/to/data/n1_new
       bin_dir: /usr/pgsql-18/bin   # /usr/lib/postgresql/18/bin on Ubuntu or Debian
+      pgpass: /path/to/n1.pgpass
       parameters:
         sync_replication_slots: on
         hot_standby_feedback: on
@@ -459,7 +469,32 @@ our example. Finish all steps for one node before starting the next.
         superuser:
           username: postgres
           password: <postgres-password>
+
+    bootstrap:
+      dcs:
+        ignore_slots:
+          - type: logical
+            plugin: spock_output
+        postgresql:
+          parameters:
+            wal_level: logical
+            track_commit_timestamp: on
+            max_worker_processes: 20
+            max_replication_slots: 10
+            max_wal_senders: 10
     ```
+
+    The `bootstrap.dcs` block matters for Spock. Patroni sets `wal_level`,
+    `track_commit_timestamp`, `max_worker_processes`, `max_wal_senders`, and
+    `max_replication_slots` from the cluster-wide configuration in the DCS and
+    ignores the values in `postgresql.conf`; without this block it writes
+    `wal_level = replica` and `track_commit_timestamp = off`, which take effect
+    on the next restart and stop Spock, and the new standby fails to start.
+    `ignore_slots` stops Patroni from dropping Spock's slots. If Patroni is
+    already running, apply the same settings with
+    `patronictl edit-config <scope> --force -p wal_level=logical -p track_commit_timestamp=on -p max_worker_processes=20 -s 'ignore_slots=[{type: logical, plugin: spock_output}]'`.
+    When both members run on one host, give each its own `pgpass` file, as
+    above; otherwise they overwrite the shared default file.
 
 13. If the node was already under Patroni, its DCS still records the
     old cluster's system identifier, and `pg_upgrade` gave the
@@ -468,7 +503,9 @@ our example. Finish all steps for one node before starting the next.
     cluster state has to go before Patroni can adopt the upgraded
     instance. Stop the Patroni process on both `n1` and `n1_standby`,
     then remove the scope's state from the DCS. `patronictl remove`
-    asks you to type the cluster name and confirm:
+    asks for the cluster name, then `Yes I am aware`, and, if the leader key
+    hasn't expired yet (within `ttl`, 30 seconds by default, of stopping
+    Patroni), the leader's name (`n1`):
 
     ```bash
     patronictl -c /path/to/n1_patroni.yml remove n1-cluster
@@ -518,6 +555,7 @@ our example. Finish all steps for one node before starting the next.
       connect_address: 127.0.0.1:5442
       data_dir: /path/to/data/n1_standby_new
       bin_dir: /usr/pgsql-18/bin   # /usr/lib/postgresql/18/bin on Ubuntu or Debian
+      pgpass: /path/to/n1_standby.pgpass
       parameters:
         sync_replication_slots: on
         hot_standby_feedback: on
@@ -530,6 +568,19 @@ our example. Finish all steps for one node before starting the next.
         superuser:
           username: postgres
           password: <postgres-password>
+
+    bootstrap:
+      dcs:
+        ignore_slots:
+          - type: logical
+            plugin: spock_output
+        postgresql:
+          parameters:
+            wal_level: logical
+            track_commit_timestamp: on
+            max_worker_processes: 20
+            max_replication_slots: 10
+            max_wal_senders: 10
     ```
 
     ```bash
@@ -542,8 +593,10 @@ our example. Finish all steps for one node before starting the next.
     patronictl -c /path/to/n1_patroni.yml list n1-cluster
     ```
 
-15. Also confirm, on `n1`, that the slot backing the standby has
-    synced:
+15. After step 20 recreates the subscriptions, confirm on `n1_standby`
+    (`psql -p 5442 -d inventory`) that Spock's slots have synced; expect the
+    `spk_` rows with `synced = t` and `failover = t`. A primary's slots never
+    show `synced = t`, and `n1` has no Spock slots until step 20:
 
     ```sql
     SELECT slot_name, synced, failover, invalidation_reason
@@ -602,8 +655,13 @@ our example. Finish all steps for one node before starting the next.
     psql -p 5432 -U postgres -c "SELECT pg_reload_conf();"
     ```
 
-18. A later promotion of `n1_standby` is a separate event from this
-    setup, and needs its own plan: Spock's subscriptions on `n2` and
+18. Plan for a later promotion of `n1_standby`, but don't run the commands
+    in this step now. Before step 20, `node_add_interface` fails with
+    `node n1 not found`, because dropping the last subscription to `n1`
+    removed its node record on the other nodes; after step 20, an extra
+    interface makes `spock.show_all_subscription_status()` report its
+    subscriptions as `down`. Run them only when you promote. A later
+    promotion is a separate event from this setup, and needs its own plan: Spock's subscriptions on `n2` and
     `n3` connect to `n1` using whichever address was configured when
     those subscriptions were created, and Patroni does not repoint
     that address for them. If `n1` is reachable only through a VIP or
@@ -676,6 +734,10 @@ our example. Finish all steps for one node before starting the next.
       synchronize_data      := false
     );
     ```
+
+    Write the recorded `t` and `f` values as `true` and `false`, and never
+    pass NULL: `sub_create` is a strict function, so a NULL argument makes it
+    return NULL and create nothing, without an error.
 
     Do not set `synchronize_data := true` here. The data sync copies
     each table into the existing one without emptying it first, so it
