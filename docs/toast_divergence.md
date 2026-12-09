@@ -516,6 +516,27 @@ node keeps its large columns as they are. Detection records the row only
 when the lost write changed a column's size. The thrown-away changes are
 listed in `spock.exception_log`; compare those rows with ACE.
 
+Some stamps that repair wrote can be lost after a failover to a streaming
+standby, or after this node's crash recovery. Repair sets each value's stamp,
+and in two cases the row's own stamp, through the per-subtransaction commit
+timestamp patch. When PostgreSQL replays the WAL, it keeps such a stamp only
+if no other transaction committed between the write and its commit. A later
+pgEdge PostgreSQL minor release will fix this. Until then, after the standby
+takes over or the node recovers:
+
+- a repaired value can carry its row's stamp instead of its own. The next
+  update from another node then records the row, and repair finds the
+  values equal and heals it.
+- a row repaired while it kept a newer local version, or a healed row, can
+  carry this node and the time of the repair instead of its own origin and
+  commit timestamp. A change committed on another node between the row's
+  own timestamp and the repair can then lose on this node and win on the
+  others, if it arrives after the failover. This needs a node that lags
+  behind at the failover; compare recently repaired tables with ACE
+  afterwards if that matters.
+
+Rows written by delta apply have the same limit.
+
 Delete divergence, where one node deleted a row another node updated, is
 not detected here beyond marking a `remote_missing` entry.
 
