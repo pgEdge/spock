@@ -34,11 +34,22 @@ SELECT * FROM spock.sub_alter_interface('test_subscription', 'super2');
  * But for now the current change should be enough.
  */
 DO $$
+DECLARE
+    stable int := 0;
 BEGIN
-    WHILE EXISTS (SELECT 1 FROM spock.sub_show_status()
-				  WHERE status != 'replicating')
-	LOOP
+    FOR i IN 1..600 LOOP
+        IF EXISTS (SELECT 1 FROM spock.sub_show_status()
+                    WHERE status = 'replicating') THEN
+            stable := stable + 1;
+            IF stable >= 10 THEN
+                RETURN;
+            END IF;
+        ELSE
+            stable := 0;
+        END IF;
+        PERFORM pg_sleep(0.1);
     END LOOP;
+    RAISE EXCEPTION 'timed out waiting for the subscription to replicate';
 END;$$;
 
 SELECT
@@ -50,8 +61,11 @@ SELECT spock.wait_slot_confirm_lsn(NULL, NULL);
 
 DO $$
 BEGIN
-    WHILE EXISTS (SELECT 1 FROM pg_replication_slots WHERE active = 'false')
-	LOOP
+    FOR i IN 1..600 LOOP
+        IF NOT EXISTS (SELECT 1 FROM pg_replication_slots WHERE active = 'false') THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.1);
     END LOOP;
 END;$$;
 SELECT plugin, slot_type, active FROM pg_replication_slots;
@@ -61,13 +75,22 @@ SELECT usename FROM pg_stat_replication WHERE application_name = 'test_subscript
 SELECT * FROM spock.sub_alter_interface('test_subscription', 'test_provider');
 
 DO $$
+DECLARE
+    stable int := 0;
 BEGIN
-    WHILE EXISTS (SELECT 1 FROM spock.sub_show_status() WHERE status != 'replicating')
-	LOOP
-	-- TODO: The multimaster testing buildfarm should have a general parameter
-	-- like 'wait_change_timeout' that may be used to take control over infinite
-	-- waiting cycles.
+    FOR i IN 1..600 LOOP
+        IF EXISTS (SELECT 1 FROM spock.sub_show_status()
+                    WHERE status = 'replicating') THEN
+            stable := stable + 1;
+            IF stable >= 10 THEN
+                RETURN;
+            END IF;
+        ELSE
+            stable := 0;
+        END IF;
+        PERFORM pg_sleep(0.1);
     END LOOP;
+    RAISE EXCEPTION 'timed out waiting for the subscription to replicate';
 END;$$;
 
 SELECT
@@ -79,8 +102,11 @@ DROP USER super2;
 -- Creation of a slot needs some time. Just wait.
 DO $$
 BEGIN
-    WHILE EXISTS (SELECT 1 FROM pg_replication_slots WHERE active = 'false')
-	LOOP
+    FOR i IN 1..600 LOOP
+        IF NOT EXISTS (SELECT 1 FROM pg_replication_slots WHERE active = 'false') THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.1);
     END LOOP;
 END;$$;
 SELECT plugin, slot_type, active FROM pg_replication_slots;

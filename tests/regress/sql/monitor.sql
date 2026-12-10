@@ -594,6 +594,19 @@ SELECT spock.reset_events();
 SELECT spock.sub_resync_table('test_subscription', 'monitor_dml', true);
 SELECT spock.table_wait_for_sync('test_subscription', 'monitor_dml');
 SELECT id, data FROM monitor_dml ORDER BY id;
+-- The finish is recorded by the sync worker after the table is marked
+-- synced, so wait for it
+DO $$
+BEGIN
+    FOR i IN 1..600 LOOP
+        IF EXISTS (SELECT 1 FROM spock.events
+                    WHERE event_type = 'sync_finished') THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.1);
+    END LOOP;
+END;
+$$;
 SELECT tables_synced, sync_worker_failures, apply_errors
   FROM spock.subscription_stats;
 
