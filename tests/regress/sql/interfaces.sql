@@ -11,16 +11,23 @@ SELECT * FROM spock.node_add_interface('test_provider', 'super2', (SELECT provid
 SELECT * FROM spock.sub_alter_interface('test_subscription', 'super2');
 
 DO $$
+DECLARE
+    stable int := 0;
 BEGIN
-    FOR i IN 1..100 LOOP
-        IF EXISTS (SELECT 1 FROM spock.sub_show_status() WHERE status != 'down') THEN
-            EXIT;
+    FOR i IN 1..600 LOOP
+        IF EXISTS (SELECT 1 FROM spock.sub_show_status()
+                    WHERE status = 'replicating') THEN
+            stable := stable + 1;
+            IF stable >= 10 THEN
+                RETURN;
+            END IF;
+        ELSE
+            stable := 0;
         END IF;
         PERFORM pg_sleep(0.1);
     END LOOP;
+    RAISE EXCEPTION 'timed out waiting for the subscription to replicate';
 END;$$;
-
-SELECT pg_sleep(0.1);
 SELECT subscription_name, status, provider_node, replication_sets, forward_origins FROM spock.sub_show_status();
 
 \c :provider_dsn
@@ -31,16 +38,23 @@ SELECT usename FROM pg_stat_replication WHERE application_name = 'test_subscript
 SELECT * FROM spock.sub_alter_interface('test_subscription', 'test_provider');
 
 DO $$
+DECLARE
+    stable int := 0;
 BEGIN
-    FOR i IN 1..100 LOOP
-        IF EXISTS (SELECT 1 FROM spock.sub_show_status() WHERE status != 'down') THEN
-            EXIT;
+    FOR i IN 1..600 LOOP
+        IF EXISTS (SELECT 1 FROM spock.sub_show_status()
+                    WHERE status = 'replicating') THEN
+            stable := stable + 1;
+            IF stable >= 10 THEN
+                RETURN;
+            END IF;
+        ELSE
+            stable := 0;
         END IF;
         PERFORM pg_sleep(0.1);
     END LOOP;
+    RAISE EXCEPTION 'timed out waiting for the subscription to replicate';
 END;$$;
-
-SELECT pg_sleep(0.1);
 SELECT subscription_name, status, provider_node, replication_sets, forward_origins FROM spock.sub_show_status();
 
 \c :provider_dsn
