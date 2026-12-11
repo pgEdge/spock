@@ -751,6 +751,7 @@ static void
 check_new_node_config(PGconn *source_conn, SubscriberCreateContext *ctx)
 {
 	int			needed = 0;
+	int			extra;
 	int			d;
 	char	   *val;
 	int			port;
@@ -781,15 +782,18 @@ check_new_node_config(PGconn *source_conn, SubscriberCreateContext *ctx)
 	/*
 	 * Background workers of the new node: an apply worker for each
 	 * subscription (one per existing node in every database), a manager for
-	 * each database, Spock's supervisor and the logical replication launcher.
+	 * each database, Spock's supervisor and the logical replication launcher,
+	 * plus the failover slot worker, which PostgreSQL 17 and earlier run.
 	 */
+	extra = (PQserverVersion(source_conn) < 180000) ? 3 : 2;
 	val = new_node_setting(source_conn, ctx, "max_worker_processes");
-	if (atoi(val) < needed + ctx->bidir.num_dbs + 2)
+	if (atoi(val) < needed + ctx->bidir.num_dbs + extra)
 		die(_("the new node would get max_worker_processes = %s but needs %d "
 			  "(an apply worker per subscription, a manager per database, "
-			  "the supervisor and the launcher); raise it on the source or "
+			  "the supervisor, the launcher and, before PostgreSQL 18, the "
+			  "failover slot worker); raise it on the source or "
 			  "set it with --postgresql-conf/--postgresql-auto-conf"),
-			val, needed + ctx->bidir.num_dbs + 2);
+			val, needed + ctx->bidir.num_dbs + extra);
 	pg_free(val);
 
 	val = new_node_setting(source_conn, ctx, "port");

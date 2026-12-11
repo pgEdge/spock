@@ -107,7 +107,7 @@
 
 use strict;
 use warnings;
-use Test::More tests => 143;
+use Test::More tests => 144;
 use File::Path qw(remove_tree);
 use POSIX ();
 use lib '.';
@@ -450,7 +450,8 @@ ok(-f $manifest, 'manifest kept after the refused --cleanup (wrong node)');
     # initial array size; reading the second record after the first used to
     # run past the end of the peer array.
     (my $padded = $mtext) =~
-      s/(        \{\n            "node_name".*?\n        \})(,?\n)/("$1,\n" x 5) . "$1$2"/se;
+      s/(                \{\n                    "node_name".*?\n                \})(,?\n)/("$1,\n" x 5) . "$1$2"/se;
+    isnt($padded, $mtext, 'peer list padded past the parser\'s initial array size');
     (my $ptext = $padded) =~ s/("subscriber_name":\s*)"n3"/$1"other_node"/;
     open my $pf, '>', $pending or die "Cannot write $pending: $!";
     print $pf $ptext;

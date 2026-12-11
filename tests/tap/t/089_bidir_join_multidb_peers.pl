@@ -268,7 +268,7 @@ ok(wait_zero_lag(120), 'replication drained after the restarts');
 
 # The new node's own limit is checked as well: two databases with three peers
 # each need an apply worker per subscription, a manager per database, the
-# supervisor and the launcher.
+# supervisor, the launcher and, before PostgreSQL 18, the failover slot worker.
 {
     # the existing nodes' postgresql.auto.conf now holds the raised limit, so
     # the new node's own value has to come from --postgresql-auto-conf
@@ -279,7 +279,7 @@ ok(wait_zero_lag(120), 'replication drained after the restarts');
     my @cmd = (@join, '--postgresql-auto-conf', $small);
     my $out = `@{[ join(' ', map { "'$_'" } @cmd) ]} 2>&1`;
     isnt($?, 0, 'a new node with too few worker processes is refused');
-    like($out, qr/the new node would get max_worker_processes = 8 but needs 10/,
+    like($out, qr/the new node would get max_worker_processes = 8 but needs 1[01]\b/,
          'the refusal names the setting and the count');
     ok(!-e $n4_datadir, 'the refused join left no data directory');
 }
