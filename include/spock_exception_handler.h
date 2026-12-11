@@ -57,6 +57,7 @@ typedef struct SpockExceptionLog
 {
 	Oid			dboid;			/* database of the owning apply worker */
 	NameData	slot_name;		/* subscription name; unique per database only */
+	bool		is_sync;		/* entry of a table sync worker */
 	XLogRecPtr	commit_lsn;
 	HeapTuple	local_tuple;
 	char		initial_error_message[1024];
@@ -94,6 +95,8 @@ extern void add_entry_to_exception_log(Oid remote_origin,
 									   char *ddl_statement, char *ddl_user,
 									   const char *operation,
 									   char *error_message);
+extern void spock_exception_log_reclaim_dropped_subs(List *subscriptions);
+extern void spock_exception_log_reclaim_dropped_dbs(void);
 extern void spock_disable_subscription(SpockSubscription *sub,
 									   RepOriginId remote_origin,
 									   TransactionId remote_xid,
