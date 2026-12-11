@@ -13,8 +13,14 @@ URL:		https://github.com/pgEdge/%{pname}/
 Source0:	spock-%{version}.tar.gz
 
 BuildRequires:	pgedge-postgresql%{pgmajorversion}-devel
+# From PostgreSQL 19 the server packages ship libpgcommon.a and libpgport.a,
+# which spock_create_subscriber links against, in -static, not -devel.
+%if %{pgmajorversion} >= 19
+BuildRequires:	pgedge-postgresql%{pgmajorversion}-static
+%endif
 BuildRequires:	lz4-devel krb5-devel e2fsprogs-devel openssl-devel jansson-devel
 BuildRequires:	libxml2-devel libxslt-devel pam-devel libzstd-devel >= 1.4.0
+BuildRequires:	readline-devel numactl-devel
 Requires:	pgedge-postgresql%{pgmajorversion}-server jansson
 Provides:       %{pname}%{spockmajorversion}_%{pgmajorversion}
 # Stream-neutral capability shared by all Spock streams; used by the pgEdge Enterprise meta packages.
@@ -70,6 +76,7 @@ install -p -m 0644 %{_builddir}/%{pname}-%{version}/%{pname}%{spockmajorversion}
 %{pginstdir}/lib/%{pname}_output.so
 %{pginstdir}/share/extension/%{pname}.control
 %{pginstdir}/share/extension/%{pname}*sql
+%{pginstdir}/bin/spock_create_subscriber
 #%%{pginstdir}/bin/spockctrl
 #%%{pginstdir}/share/spock/spockctrl.json
 #%%{pginstdir}/share/spock/workflows/add_node.json
