@@ -636,17 +636,22 @@ ok(wait_for_zero_lag(1, 60), 'source outbound replication drained');
 my $foreign = "$n3_datadir/spock_bidirectional_manifest.json";
 my $foreign_json = <<"JSON";
 {
-    "version": 2,
+    "version": 3,
     "status": "in_progress",
     "subscriber_name": "some_other_node",
-    "dbname": "$dbname",
     "source_dsn": "$n1_dsn",
-    "source_slot_name": "spk_some_other_node",
     "source_restore_lsn": "0/1000000",
-    "node_dsn": "",
     "node_sysid": "",
-    "source_reverse_sub_created": false,
-    "peers": []
+    "databases": [
+        {
+            "dbname": "$dbname",
+            "node_dsn": "",
+            "source_slot_name": "spk_some_other_node",
+            "source_reverse_sub_created": false,
+            "stage": "slot_created",
+            "peers": []
+        }
+    ]
 }
 JSON
 {

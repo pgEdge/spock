@@ -19,6 +19,18 @@
 
 #include "spock_create_subscriber.h"
 
+static const char *const bidir_stage_names[] = {
+	"none", "slot_created", "catchup_done", "peers_enabled",
+	"reverse_done", "verified"
+};
+
+/* The name a stage goes by in the manifest and in messages. */
+const char *
+bidir_stage_name(BidirStage stage)
+{
+	return bidir_stage_names[stage];
+}
+
 /*
  * Append str to buf with JSON string escaping applied, without the
  * surrounding quotes (the caller supplies those).  Control characters
@@ -75,7 +87,7 @@ append_json_string(PQExpBuffer buf, const char *str)
 #define MF_STATUS						"status"
 #define MF_STATUS_IN_PROGRESS			"in_progress"
 #define MF_STATUS_COMPLETE				"complete"
-#define MF_VERSION_CURRENT				2
+#define MF_VERSION_CURRENT				3
 #define MF_SUBSCRIBER_NAME				"subscriber_name"
 #define MF_DBNAME						"dbname"
 #define MF_SOURCE_DSN					"source_dsn"
@@ -86,6 +98,8 @@ append_json_string(PQExpBuffer buf, const char *str)
 #define MF_SOURCE_REVERSE_SUB_CREATED	"source_reverse_sub_created"
 #define MF_EXCEPTION_BEHAVIOUR_ORIG		"exception_behaviour_orig"
 #define MF_EXCEPTION_BEHAVIOUR_ORIG_IN_AUTO_CONF "exception_behaviour_orig_in_auto_conf"
+#define MF_DATABASES					"databases"
+#define MF_STAGE						"stage"
 #define MF_PEERS						"peers"
 #define MF_NODE_NAME					"node_name"
 #define MF_PEER_DSN						"peer_dsn"
@@ -129,8 +143,9 @@ append_json_bool_field(PQExpBuffer buf, const char *indent, const char *field_na
  */
 static void
 serialize_manifest(BidirectionalState *state, const char *subscriber_name,
-				   const char *dbname, const char *source_dsn, PQExpBuffer buf)
+				   const char *source_dsn, PQExpBuffer buf)
 {
+	int			d;
 	int			i;
 
 	appendPQExpBufferStr(buf, "{\n");
@@ -140,14 +155,9 @@ serialize_manifest(BidirectionalState *state, const char *subscriber_name,
 						  true);
 
 	append_json_str_field(buf, "    ", MF_SUBSCRIBER_NAME, subscriber_name, true);
-	append_json_str_field(buf, "    ", MF_DBNAME, dbname, true);
 	append_json_str_field(buf, "    ", MF_SOURCE_DSN, source_dsn, true);
-	append_json_str_field(buf, "    ", MF_SOURCE_SLOT_NAME, state->source_slot_name, true);
 	append_json_str_field(buf, "    ", MF_SOURCE_RESTORE_LSN, state->source_restore_lsn, true);
-	append_json_str_field(buf, "    ", MF_NODE_DSN, state->node_dsn, true);
 	append_json_str_field(buf, "    ", MF_NODE_SYSID, state->node_sysid, true);
-	append_json_bool_field(buf, "    ", MF_SOURCE_REVERSE_SUB_CREATED,
-						   state->source_reverse_sub_created, true);
 	if (state->exception_behaviour_orig)
 	{
 		append_json_str_field(buf, "    ", MF_EXCEPTION_BEHAVIOUR_ORIG,
@@ -158,21 +168,37 @@ serialize_manifest(BidirectionalState *state, const char *subscriber_name,
 							   true);
 	}
 
-	appendPQExpBuffer(buf, "    \"%s\": [\n", MF_PEERS);
-	for (i = 0; i < state->num_peers; i++)
+	appendPQExpBuffer(buf, "    \"%s\": [\n", MF_DATABASES);
+	for (d = 0; d < state->num_dbs; d++)
 	{
-		PeerNodeInfo *p = &state->peers[i];
-		bool		last = (i == state->num_peers - 1);
+		BidirDbState *db = &state->dbs[d];
 
 		appendPQExpBufferStr(buf, "        {\n");
-		append_json_str_field(buf, "            ", MF_NODE_NAME, p->node_name, true);
-		append_json_str_field(buf, "            ", MF_PEER_DSN, p->dsn, true);
-		append_json_str_field(buf, "            ", MF_SUB_NAME_ON_N3, p->sub_name, true);
-		append_json_str_field(buf, "            ", MF_PEER_SLOT_NAME, p->slot_name, true);
-		append_json_str_field(buf, "            ", MF_SLOT_CREATION_LSN, p->slot_creation_lsn, true);
-		append_json_bool_field(buf, "            ", MF_REVERSE_SUB_CREATED,
-							   p->reverse_sub_created, false);
-		appendPQExpBufferStr(buf, last ? "        }\n" : "        },\n");
+		append_json_str_field(buf, "            ", MF_DBNAME, db->dbname, true);
+		append_json_str_field(buf, "            ", MF_NODE_DSN, db->node_dsn, true);
+		append_json_str_field(buf, "            ", MF_SOURCE_SLOT_NAME, db->source_slot_name, true);
+		append_json_bool_field(buf, "            ", MF_SOURCE_REVERSE_SUB_CREATED,
+							   db->source_reverse_sub_created, true);
+		append_json_str_field(buf, "            ", MF_STAGE, bidir_stage_names[db->stage], true);
+
+		appendPQExpBuffer(buf, "            \"%s\": [\n", MF_PEERS);
+		for (i = 0; i < db->num_peers; i++)
+		{
+			PeerNodeInfo *p = &db->peers[i];
+			bool		last = (i == db->num_peers - 1);
+
+			appendPQExpBufferStr(buf, "                {\n");
+			append_json_str_field(buf, "                    ", MF_NODE_NAME, p->node_name, true);
+			append_json_str_field(buf, "                    ", MF_PEER_DSN, p->dsn, true);
+			append_json_str_field(buf, "                    ", MF_SUB_NAME_ON_N3, p->sub_name, true);
+			append_json_str_field(buf, "                    ", MF_PEER_SLOT_NAME, p->slot_name, true);
+			append_json_str_field(buf, "                    ", MF_SLOT_CREATION_LSN, p->slot_creation_lsn, true);
+			append_json_bool_field(buf, "                    ", MF_REVERSE_SUB_CREATED,
+								   p->reverse_sub_created, false);
+			appendPQExpBufferStr(buf, last ? "                }\n" : "                },\n");
+		}
+		appendPQExpBufferStr(buf, "            ]\n");
+		appendPQExpBufferStr(buf, d == state->num_dbs - 1 ? "        }\n" : "        },\n");
 	}
 	appendPQExpBufferStr(buf, "    ]\n");
 	appendPQExpBufferStr(buf, "}\n");
@@ -251,21 +277,13 @@ durably_replace_manifest(const char *path, const char *data, size_t len)
  */
 void
 write_manifest(BidirectionalState *state, const char *subscriber_name,
-			   const char *dbname, const char *source_dsn)
+			   const char *source_dsn)
 {
 	PQExpBuffer buf = createPQExpBuffer();
 
-	/*
-	 * Record the source connection string with the database this join uses.
-	 * --provider-dsn may omit dbname (--databases names it instead), and
-	 * cleanup connects with this string as it is.
-	 */
-	char	   *dsn = get_connstr((char *) source_dsn, (char *) dbname);
-
-	serialize_manifest(state, subscriber_name, dbname, dsn, buf);
+	serialize_manifest(state, subscriber_name, source_dsn, buf);
 	durably_replace_manifest(state->manifest_path, buf->data, buf->len);
 
-	pg_free(dsn);
 	destroyPQExpBuffer(buf);
 }
 
@@ -284,25 +302,43 @@ write_manifest(BidirectionalState *state, const char *subscriber_name,
 #endif
 
 /*
+ * Where the parser is in the document.  The manifest has exactly this shape:
+ * the top-level object holds the "databases" array, each database object
+ * holds a "peers" array, and each peer is an object.
+ */
+typedef enum ManifestLevel
+{
+	ML_TOP,						/* in the top-level object */
+	ML_DBS,						/* in the "databases" array */
+	ML_DB,						/* in one database object */
+	ML_PEERS,					/* in that database's "peers" array */
+	ML_PEER						/* in one peer object */
+} ManifestLevel;
+
+/*
  * Semantic-action state for read_manifest().  Passed as void *semstate to all
- * pg_parse_json callbacks; tracks nesting depth and accumulates field values.
+ * pg_parse_json callbacks.
  */
 typedef struct ManifestParseState
 {
 	/* outputs written by scalar callback */
 	char	  **subscriber_name_out;
-	char	  **dbname_out;
 	char	  **source_dsn_out;
 	BidirectionalState *bidir;
 	int			version;		/* "version", 0 if absent */
 	bool		have_status;	/* "status" was present */
 	bool		bad_status;		/* "status" had an unknown value */
+	bool		bad_stage;		/* a "stage" had an unknown value */
+	bool		bad_structure;	/* an object or array where none belongs */
 
 	/* parser context */
-	int			depth;			/* object/array nesting depth */
-	bool		in_peers;		/* inside the top-level "peers" array */
-	bool		in_peer_obj;	/* inside one peer object */
+	ManifestLevel level;
+	bool		root_seen;		/* the top-level object has started */
 	char	   *cur_field;		/* current object field name (owned by us) */
+
+	/* per-database accumulator, flushed on each object_end inside databases */
+	BidirDbState db;
+	int			peer_capacity;
 
 	/* per-peer accumulator, flushed on each object_end inside peers */
 	char	   *peer_node_name;
@@ -311,7 +347,6 @@ typedef struct ManifestParseState
 	char	   *peer_slot_name;
 	char	   *peer_slot_creation_lsn;
 	bool		peer_reverse_sub_created;
-	int			peer_capacity;
 } ManifestParseState;
 
 static JSON_CALLBACK_RESULT
@@ -319,9 +354,14 @@ manifest_object_start(void *st)
 {
 	ManifestParseState *s = (ManifestParseState *) st;
 
-	s->depth++;
-	if (s->in_peers && s->depth == 3)
-		s->in_peer_obj = true;
+	if (s->level == ML_TOP && !s->root_seen)
+		s->root_seen = true;
+	else if (s->level == ML_DBS)
+		s->level = ML_DB;
+	else if (s->level == ML_PEERS)
+		s->level = ML_PEER;
+	else
+		s->bad_structure = true;
 	JSON_CALLBACK_RETURN;
 }
 
@@ -330,29 +370,39 @@ manifest_object_end(void *st)
 {
 	ManifestParseState *s = (ManifestParseState *) st;
 
-	if (s->in_peer_obj && s->depth == 3)
+	if (s->level == ML_PEER)
 	{
-		int			i = s->bidir->num_peers;
+		int			i = s->db.num_peers;
 
 		if (i >= s->peer_capacity)
 		{
 			s->peer_capacity = Max(4, (i + 1) * 2);
-			s->bidir->peers = pg_realloc(s->bidir->peers,
-										 s->peer_capacity * sizeof(PeerNodeInfo));
+			s->db.peers = pg_realloc(s->db.peers,
+									 s->peer_capacity * sizeof(PeerNodeInfo));
 		}
-		s->bidir->peers[i].node_name = s->peer_node_name;
-		s->bidir->peers[i].dsn = s->peer_dsn;
-		s->bidir->peers[i].sub_name = s->peer_sub_name;
-		s->bidir->peers[i].slot_name = s->peer_slot_name;
-		s->bidir->peers[i].slot_creation_lsn = s->peer_slot_creation_lsn;
-		s->bidir->peers[i].reverse_sub_created = s->peer_reverse_sub_created;
-		s->bidir->num_peers++;
+		memset(&s->db.peers[i], 0, sizeof(PeerNodeInfo));
+		s->db.peers[i].node_name = s->peer_node_name;
+		s->db.peers[i].dsn = s->peer_dsn;
+		s->db.peers[i].sub_name = s->peer_sub_name;
+		s->db.peers[i].slot_name = s->peer_slot_name;
+		s->db.peers[i].slot_creation_lsn = s->peer_slot_creation_lsn;
+		s->db.peers[i].reverse_sub_created = s->peer_reverse_sub_created;
+		s->db.num_peers++;
 		s->peer_node_name = s->peer_dsn = s->peer_sub_name = s->peer_slot_name = NULL;
 		s->peer_slot_creation_lsn = NULL;
 		s->peer_reverse_sub_created = false;
-		s->in_peer_obj = false;
+		s->level = ML_PEERS;
 	}
-	s->depth--;
+	else if (s->level == ML_DB)
+	{
+		BidirectionalState *b = s->bidir;
+
+		b->dbs = pg_realloc(b->dbs, (b->num_dbs + 1) * sizeof(BidirDbState));
+		b->dbs[b->num_dbs++] = s->db;
+		memset(&s->db, 0, sizeof(s->db));
+		s->peer_capacity = 0;
+		s->level = ML_DBS;
+	}
 	JSON_CALLBACK_RETURN;
 }
 
@@ -361,10 +411,14 @@ manifest_array_start(void *st)
 {
 	ManifestParseState *s = (ManifestParseState *) st;
 
-	s->depth++;
-	if (s->depth == 2 && s->cur_field != NULL &&
-		strcmp(s->cur_field, MF_PEERS) == 0)
-		s->in_peers = true;
+	if (s->level == ML_TOP && s->cur_field != NULL &&
+		strcmp(s->cur_field, MF_DATABASES) == 0)
+		s->level = ML_DBS;
+	else if (s->level == ML_DB && s->cur_field != NULL &&
+			 strcmp(s->cur_field, MF_PEERS) == 0)
+		s->level = ML_PEERS;
+	else
+		s->bad_structure = true;
 	JSON_CALLBACK_RETURN;
 }
 
@@ -373,9 +427,10 @@ manifest_array_end(void *st)
 {
 	ManifestParseState *s = (ManifestParseState *) st;
 
-	if (s->in_peers && s->depth == 2)
-		s->in_peers = false;
-	s->depth--;
+	if (s->level == ML_PEERS)
+		s->level = ML_DB;
+	else if (s->level == ML_DBS)
+		s->level = ML_TOP;
 	JSON_CALLBACK_RETURN;
 }
 
@@ -396,94 +451,103 @@ manifest_scalar(void *st, char *token, JsonTokenType tokentype)
 {
 	ManifestParseState *s = (ManifestParseState *) st;
 
-	if (s->cur_field == NULL)
+	/* a bare value in an array, or one with no field name, means nothing */
+	if (s->cur_field == NULL || s->level == ML_DBS || s->level == ML_PEERS)
 	{
 		pg_free(token);
 		JSON_CALLBACK_RETURN;
 	}
 
 	/*
-	 * Per-peer creation-state flags are JSON booleans, not strings -- handle
-	 * them before the string-only fields below (which free and ignore
-	 * anything that isn't JSON_TOKEN_STRING).
+	 * Creation-state flags are JSON booleans, not strings -- handle them
+	 * before the string-only fields below (which free and ignore anything
+	 * that isn't JSON_TOKEN_STRING).
 	 */
-	if (s->in_peer_obj && tokentype != JSON_TOKEN_STRING)
+	if (tokentype != JSON_TOKEN_STRING)
 	{
 		bool		value = (tokentype == JSON_TOKEN_TRUE);
 
-		if (strcmp(s->cur_field, MF_REVERSE_SUB_CREATED) == 0)
-			s->peer_reverse_sub_created = value;
-		pg_free(token);
-		JSON_CALLBACK_RETURN;
-	}
-
-	/* Top-level creation-state flags are also JSON booleans. */
-	if (!s->in_peer_obj && tokentype != JSON_TOKEN_STRING)
-	{
-		bool		value = (tokentype == JSON_TOKEN_TRUE);
-
-		if (tokentype == JSON_TOKEN_NUMBER &&
-			strcmp(s->cur_field, MF_VERSION) == 0)
+		if (s->level == ML_PEER)
+		{
+			if (strcmp(s->cur_field, MF_REVERSE_SUB_CREATED) == 0)
+				s->peer_reverse_sub_created = value;
+		}
+		else if (s->level == ML_DB)
+		{
+			if (strcmp(s->cur_field, MF_SOURCE_REVERSE_SUB_CREATED) == 0)
+				s->db.source_reverse_sub_created = value;
+		}
+		else if (tokentype == JSON_TOKEN_NUMBER &&
+				 strcmp(s->cur_field, MF_VERSION) == 0)
 			s->version = atoi(token);
-
-		if (strcmp(s->cur_field, MF_SOURCE_REVERSE_SUB_CREATED) == 0)
-			s->bidir->source_reverse_sub_created = value;
 		else if (strcmp(s->cur_field, MF_EXCEPTION_BEHAVIOUR_ORIG_IN_AUTO_CONF) == 0)
 			s->bidir->exception_behaviour_orig_in_auto_conf = value;
 		pg_free(token);
 		JSON_CALLBACK_RETURN;
 	}
 
-	if (tokentype != JSON_TOKEN_STRING)
+	switch (s->level)
 	{
-		pg_free(token);
-		JSON_CALLBACK_RETURN;
-	}
+		case ML_PEER:
+			if (strcmp(s->cur_field, MF_NODE_NAME) == 0)
+				s->peer_node_name = token;
+			else if (strcmp(s->cur_field, MF_PEER_DSN) == 0)
+				s->peer_dsn = token;
+			else if (strcmp(s->cur_field, MF_SUB_NAME_ON_N3) == 0)
+				s->peer_sub_name = token;
+			else if (strcmp(s->cur_field, MF_PEER_SLOT_NAME) == 0)
+				s->peer_slot_name = token;
+			else if (strcmp(s->cur_field, MF_SLOT_CREATION_LSN) == 0)
+				s->peer_slot_creation_lsn = token;
+			else
+				pg_free(token);
+			break;
 
-	if (!s->in_peer_obj)
-	{
-		/* top-level scalar fields */
-		if (strcmp(s->cur_field, MF_SUBSCRIBER_NAME) == 0)
-			*s->subscriber_name_out = token;
-		else if (strcmp(s->cur_field, MF_DBNAME) == 0)
-			*s->dbname_out = token;
-		else if (strcmp(s->cur_field, MF_SOURCE_DSN) == 0)
-			*s->source_dsn_out = token;
-		else if (strcmp(s->cur_field, MF_SOURCE_SLOT_NAME) == 0)
-			s->bidir->source_slot_name = token;
-		else if (strcmp(s->cur_field, MF_NODE_DSN) == 0)
-			s->bidir->node_dsn = token;
-		else if (strcmp(s->cur_field, MF_NODE_SYSID) == 0)
-			s->bidir->node_sysid = token;
-		else if (strcmp(s->cur_field, MF_EXCEPTION_BEHAVIOUR_ORIG) == 0)
-			s->bidir->exception_behaviour_orig = token;
-		else if (strcmp(s->cur_field, MF_STATUS) == 0)
-		{
-			s->have_status = true;
-			s->bidir->join_complete = (strcmp(token, MF_STATUS_COMPLETE) == 0);
-			if (!s->bidir->join_complete &&
-				strcmp(token, MF_STATUS_IN_PROGRESS) != 0)
-				s->bad_status = true;
-			pg_free(token);
-		}
-		else
-			pg_free(token);
-	}
-	else
-	{
-		/* per-peer scalar fields */
-		if (strcmp(s->cur_field, MF_NODE_NAME) == 0)
-			s->peer_node_name = token;
-		else if (strcmp(s->cur_field, MF_PEER_DSN) == 0)
-			s->peer_dsn = token;
-		else if (strcmp(s->cur_field, MF_SUB_NAME_ON_N3) == 0)
-			s->peer_sub_name = token;
-		else if (strcmp(s->cur_field, MF_PEER_SLOT_NAME) == 0)
-			s->peer_slot_name = token;
-		else if (strcmp(s->cur_field, MF_SLOT_CREATION_LSN) == 0)
-			s->peer_slot_creation_lsn = token;
-		else
-			pg_free(token);
+		case ML_DB:
+			if (strcmp(s->cur_field, MF_DBNAME) == 0)
+				s->db.dbname = token;
+			else if (strcmp(s->cur_field, MF_NODE_DSN) == 0)
+				s->db.node_dsn = token;
+			else if (strcmp(s->cur_field, MF_SOURCE_SLOT_NAME) == 0)
+				s->db.source_slot_name = token;
+			else if (strcmp(s->cur_field, MF_STAGE) == 0)
+			{
+				int			i;
+
+				for (i = 0; i < (int) lengthof(bidir_stage_names); i++)
+					if (strcmp(token, bidir_stage_names[i]) == 0)
+						break;
+				if (i < (int) lengthof(bidir_stage_names))
+					s->db.stage = (BidirStage) i;
+				else
+					s->bad_stage = true;
+				pg_free(token);
+			}
+			else
+				pg_free(token);
+			break;
+
+		default:				/* ML_TOP */
+			if (strcmp(s->cur_field, MF_SUBSCRIBER_NAME) == 0)
+				*s->subscriber_name_out = token;
+			else if (strcmp(s->cur_field, MF_SOURCE_DSN) == 0)
+				*s->source_dsn_out = token;
+			else if (strcmp(s->cur_field, MF_NODE_SYSID) == 0)
+				s->bidir->node_sysid = token;
+			else if (strcmp(s->cur_field, MF_EXCEPTION_BEHAVIOUR_ORIG) == 0)
+				s->bidir->exception_behaviour_orig = token;
+			else if (strcmp(s->cur_field, MF_STATUS) == 0)
+			{
+				s->have_status = true;
+				s->bidir->join_complete = (strcmp(token, MF_STATUS_COMPLETE) == 0);
+				if (!s->bidir->join_complete &&
+					strcmp(token, MF_STATUS_IN_PROGRESS) != 0)
+					s->bad_status = true;
+				pg_free(token);
+			}
+			else
+				pg_free(token);
+			break;
 	}
 	JSON_CALLBACK_RETURN;
 }
@@ -491,16 +555,15 @@ manifest_scalar(void *st, char *token, JsonTokenType tokentype)
 /*
  * Read the bidirectional manifest from manifest_path.  Returns false if
  * the file does not exist (nothing to clean up); dies if it exists but
- * cannot be read or is malformed.  On success, sets *subscriber_name_out,
- * *dbname_out, *source_dsn_out, and populates state->peers[].
+ * cannot be read or is malformed.  On success, sets *subscriber_name_out and
+ * *source_dsn_out, and populates state->dbs[], each with its peers[].
  *
  * Uses pg_parse_json (common/jsonapi.h) for JSON lexing, so string
  * quoting, escape sequences, and nesting are handled correctly.
  */
 bool
 read_manifest(const char *manifest_path, BidirectionalState *state,
-			  char **subscriber_name_out, char **dbname_out,
-			  char **source_dsn_out)
+			  char **subscriber_name_out, char **source_dsn_out)
 {
 	struct stat st;
 	char	   *content;
@@ -509,6 +572,7 @@ read_manifest(const char *manifest_path, BidirectionalState *state,
 	JsonSemAction sem;
 	ManifestParseState pstate;
 	JsonParseErrorType result;
+	int			i;
 
 	if (stat(manifest_path, &st) != 0)
 	{
@@ -535,7 +599,6 @@ read_manifest(const char *manifest_path, BidirectionalState *state,
 
 	memset(&pstate, 0, sizeof(pstate));
 	pstate.subscriber_name_out = subscriber_name_out;
-	pstate.dbname_out = dbname_out;
 	pstate.source_dsn_out = source_dsn_out;
 	pstate.bidir = state;
 
@@ -587,13 +650,17 @@ read_manifest(const char *manifest_path, BidirectionalState *state,
 #endif
 	pg_free(content);
 
-	if (!*subscriber_name_out || !*dbname_out || !*source_dsn_out)
+	if (!*subscriber_name_out || !*source_dsn_out || state->num_dbs < 1)
 		die(_("manifest file \"%s\" is malformed or missing required fields"),
 			manifest_path);
+	for (i = 0; i < state->num_dbs; i++)
+		if (!state->dbs[i].dbname)
+			die(_("manifest file \"%s\" is malformed or missing required fields"),
+				manifest_path);
 
-	if (pstate.version < 1 || pstate.version > MF_VERSION_CURRENT ||
-		pstate.bad_status || (pstate.version >= 2 && !pstate.have_status))
-		die(_("manifest file \"%s\" has an unsupported version or status"),
+	if (pstate.version != MF_VERSION_CURRENT || pstate.bad_status ||
+		pstate.bad_stage || pstate.bad_structure || !pstate.have_status)
+		die(_("manifest file \"%s\" has an unsupported version, status or stage, or an unexpected layout"),
 			manifest_path);
 
 	return true;
@@ -637,14 +704,13 @@ refuse_leftover_join_records(const char *manifest_path, const char *pending_path
 	{
 		BidirectionalState scratch;
 		char	   *name = NULL;
-		char	   *db = NULL;
 		char	   *dsn = NULL;
 
 		if (paths[i] == NULL || access(paths[i], F_OK) != 0)
 			continue;
 
 		memset(&scratch, 0, sizeof(scratch));
-		if (!read_manifest(paths[i], &scratch, &name, &db, &dsn))
+		if (!read_manifest(paths[i], &scratch, &name, &dsn))
 			die(_("\"%s\" is not a readable join record; remove it if you are "
 				  "sure it is not needed, then run the join again.\n"),
 				paths[i]);
