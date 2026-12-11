@@ -524,8 +524,10 @@ if no other transaction committed between the write and its commit. A later
 pgEdge PostgreSQL minor release will fix this. Until then, after the standby
 takes over or the node recovers:
 
-- a repaired value can carry its row's stamp instead of its own. The next
-  update from another node then records the row, and repair finds the
+- a repaired value can carry its row's stamp instead of its own. The value
+  itself is correct. Updates from the winner, while it last wrote the row,
+  compare only sizes and leave that stamp as it is. A later update from
+  another node can record the row needlessly, and repair then finds the
   values equal and heals it.
 - a row repaired while it kept a newer local version, or a healed row, can
   carry this node and the time of the repair instead of its own origin and
