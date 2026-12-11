@@ -13,6 +13,11 @@ URL:		https://github.com/pgEdge/%{pname}/
 Source0:	spock-%{version}.tar.gz
 
 BuildRequires:	pgedge-postgresql%{pgmajorversion}-devel
+# From PostgreSQL 19 the server packages ship libpgcommon.a and libpgport.a,
+# which spock_create_subscriber links against, in -static, not -devel.
+%if %{pgmajorversion} >= 19
+BuildRequires:	pgedge-postgresql%{pgmajorversion}-static
+%endif
 BuildRequires:	lz4-devel krb5-devel e2fsprogs-devel openssl-devel jansson-devel
 BuildRequires:	libxml2-devel libxslt-devel pam-devel libzstd-devel >= 1.4.0
 BuildRequires:	readline-devel numactl-devel
