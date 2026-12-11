@@ -168,11 +168,16 @@ dump_structure(SpockSubscription *sub, const char *destfile,
 	char	   *dsn;
 	char	   *err_msg;
 	char		pg_dump[MAXPGPATH];
-	char	   *cmdargv[20];
+	char	  **cmdargv;
 	int			cmdargc = 0;
 	int			stat;
 	bool		has_snowflake;
+	bool		has_lolor;
 	StringInfoData	s;
+
+	/* Room for the fixed arguments and one per skipped schema. */
+	cmdargv = (char **) palloc(sizeof(char *) *
+							   (12 + list_length(sub->skip_schema)));
 
 	dsn = spk_get_connstr((char *) sub->origin_if->dsn, NULL, NULL, &err_msg);
 	if (dsn == NULL)
@@ -209,15 +214,30 @@ dump_structure(SpockSubscription *sub, const char *destfile,
 	cmdargv[cmdargc++] = pstrdup(s.data);
 	resetStringInfo(&s);
 
-	/* Skip snowflake if it exists locally. */
+	/* Skip snowflake and lolor if they exist locally. */
 	StartTransactionCommand();
 	has_snowflake = OidIsValid(LookupExplicitNamespace("snowflake",
 														true));
+	has_lolor = OidIsValid(LookupExplicitNamespace("lolor", true));
 	CommitTransactionCommand();
 
 	if (has_snowflake)
 	{
 		appendStringInfo(&s, "--exclude-schema=%s", "snowflake");
+		cmdargv[cmdargc++] = pstrdup(s.data);
+		resetStringInfo(&s);
+	}
+
+	/*
+	 * The lolor schema is not a member of the lolor extension, so the dump
+	 * would create it again on a node that already has lolor.  It is not
+	 * put into skip_schema, which would also keep the lolor tables out of
+	 * the data sync.  The dump still creates the extension, with IF NOT
+	 * EXISTS.
+	 */
+	if (has_lolor)
+	{
+		appendStringInfo(&s, "--exclude-schema=%s", "lolor");
 		cmdargv[cmdargc++] = pstrdup(s.data);
 		resetStringInfo(&s);
 	}
