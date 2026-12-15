@@ -295,6 +295,16 @@ Choose one of the following approaches:
         synchronized_standby_slots = 'n1b_standby_slot'
         ```
 
+       Then reload the replacement node and confirm the setting took
+       effect; the second command should print `n1b_standby_slot`. Until
+       the reload, the setting is empty, and subscribers can receive
+       changes the standby hasn't received yet:
+
+        ```bash
+        psql -p 5442 -c "SELECT pg_reload_conf();"
+        psql -p 5442 -c "SHOW synchronized_standby_slots;"
+        ```
+
     4. On the standby itself, give it its own port (the base backup copied
        the replacement node's `port = 5442`), point it at the replacement
        node, and enable native slot sync in its `postgresql.conf`. The
