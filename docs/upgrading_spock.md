@@ -15,18 +15,19 @@ sequentially and perform the following steps:
    binary if a newer binary is available.
 5. Use the psql command line to verify the Spock version in use and the node
    status.
-6. After upgrading all of the nodes in your cluster, enable Auto-DDL and
-   restart the service on each node.
+6. After upgrading all of the nodes in your cluster, enable Auto-DDL on each
+   node.
 
 A detailed description of each step in the upgrade process is provided below.
 
 ## Disabling Auto-DDL
 
 Before stopping a node, disable DDL replication to prevent schema changes
-during the upgrade. Connect to each node and run:
+during the upgrade. `ALTER SYSTEM` can't run inside a function, so you can't
+pass it to `spock.replicate_ddl()`. Connect to each node and run:
 
 ```sql
-SELECT spock.replicate_ddl('ALTER SYSTEM SET spock.enable_ddl_replication = off');
+ALTER SYSTEM SET spock.enable_ddl_replication = off;
 SELECT pg_reload_conf();
 ```
 
@@ -65,7 +66,7 @@ at https://github.com/pgEdge/spock), use git to obtain an updated source set;
 then:
 
 ```bash
-cd /path/to/spock-5.0.1
+cd /path/to/spock
 make clean
 make
 sudo make install
@@ -75,7 +76,7 @@ The installation copies the following files:
 
 - `spock.so` → `$(pg_config --pkglibdir)/`;
 - `spock.control` → `$(pg_config --sharedir)/extension/`;
-- `spock--5.0.1.sql` and `spock--5.0.0--5.0.1.sql` → `$(pg_config --sharedir)/extension/`.
+- `spock--5.0.0.sql` and the upgrade scripts, such as `spock--5.0.14--5.0.15.sql` → `$(pg_config --sharedir)/extension/`.
 
 Next, you should verify that the updated Spock files are installed. You can
 use the following commands to confirm the version update.
@@ -95,7 +96,7 @@ ls -l $(pg_config --sharedir)/extension/spock.control
 Check that an upgraded .sql file exists; for example:
 
 ```bash
-ls -l $(pg_config --sharedir)/extension/spock--5.0.0--5.0.1.sql
+ls -l $(pg_config --sharedir)/extension/spock--5.0.14--5.0.15.sql
 ```
 
 ## Restarting the Postgres Server
@@ -150,13 +151,13 @@ Check the node status:
 SELECT * FROM spock.node;
 ```
 
-## Enabling Auto-DDL and Restarting the Service on Each Node
+## Enabling Auto-DDL on Each Node
 
 After upgrading all of the nodes in your cluster, connect to each node with
 psql and enable DDL replication:
 
 ```sql
-SELECT spock.replicate_ddl('SET spock.enable_ddl_replication = on');
+ALTER SYSTEM SET spock.enable_ddl_replication = on;
 ```
 
 Or you can modify the parameter in the `postgresql.conf` file:
@@ -171,11 +172,7 @@ Reload the configuration:
 SELECT pg_reload_conf();
 ```
 
-Then, on each node, restart the service:
-
-```bash
-pg_ctl -D /path/to/data1 start
-```
+You don't need to restart the server, because a reload applies the change.
 
 ## Final Verification
 
@@ -189,7 +186,7 @@ FROM pg_stat_replication;
 
 You should confirm that:
 
-- all nodes report consistent versions (5.0.1).
+- all nodes report the same Spock version.
 - replication lag is minimal or zero.
 - no errors appear in PostgreSQL or Spock logs.
 

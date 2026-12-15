@@ -23,42 +23,110 @@ The installation process follows these steps.
 ## Install pgEdge Enterprise Postgres (Recommended Path)
 
 This section describes how to install pgEdge Enterprise Postgres with
-Spock on each node using the pgEdge repository.
+Spock on each node from the pgEdge repository. To download from the pgEdge
+repository, you must have a
+[client certificate](https://docs.pgedge.com/enterprise/#obtaining-and-installing-a-repository-certificate);
+each node must register for its own certificate before it can install
+packages.
 
-On each node, add the pgEdge repository to your system.
+### Prepare Each Node
+
+Before you configure the repository, make sure that the node has no
+community Postgres packages installed. If the PostgreSQL Global Development
+Group (PGDG) repository is configured, disable it; PGDG packages share file
+paths with pgEdge packages.
+
+On Enterprise Linux, also enable the EPEL and CodeReady Builder (CRB)
+repositories. The commands differ for each distribution; see
+[Configuring the Repository](https://docs.pgedge.com/enterprise/el/configure-repo/)
+in the pgEdge Enterprise Postgres documentation. For example, on Rocky Linux
+or AlmaLinux:
+
+```bash
+sudo dnf install -y epel-release
+sudo dnf config-manager --set-enabled crb
+```
+
+On Ubuntu or Debian, install the prerequisites:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y curl gnupg2 lsb-release
+```
+
+### Add the pgEdge Repository
+
+On each node, install the pgEdge repository package. The package also
+installs `pgedge-subscription-manager`, and it leaves the repository
+disabled until you install a certificate.
 
 For RHEL/Rocky Linux/AlmaLinux:
 
 ```bash
-sudo yum install -y https://pgedge-download.s3.amazonaws.com/REPO/pgedge-repo-1.0-1.noarch.rpm
+sudo dnf install -y https://downloads.pgedge.com/reporpm/pgedge-release-latest.noarch.rpm
 ```
 
 For Ubuntu/Debian:
 
 ```bash
-curl -fsSL https://pgedge-download.s3.amazonaws.com/REPO/pgedge-repo.gpg | sudo gpg --dearmor -o /usr/share/keyrings/pgedge-archive-keyring.gpg
-echo "deb [signed-by=/usr/share/keyrings/pgedge-archive-keyring.gpg] https://pgedge-download.s3.amazonaws.com/REPO/apt $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/pgedge.list
-sudo apt update
+curl -fsSL -o /tmp/pgedge-release.deb https://downloads.pgedge.com/repodeb/pgedge-release_latest_all.deb
+sudo dpkg -i /tmp/pgedge-release.deb && rm -f /tmp/pgedge-release.deb
 ```
 
-After creating the repository, install your preferred PostgreSQL version.
-The examples use PostgreSQL 18. If you switch to 15, 16, 17, or 19, update every versioned package, path, and service name in the snippets below.
+### Request and Install a Certificate
+
+On each node, the following command creates the node's private key and a
+certificate request in the `client.csr` file:
+
+```bash
+sudo pgedge-subscription-manager register-system
+```
+
+Email only the `client.csr` file to pgEdge support at
+[support@pgedge.com](mailto:support@pgedge.com), never the private key. Include:
+
+- your organization's name and customer ID.
+- whether you need a trial (30 days) or a subscription.
+- how long the node needs access.
+
+Each node needs its own certificate. To request several in one email, rename
+each request to identify its node, such as `n1-client.csr`. pgEdge replies
+with a `client.crt` file for each request.
+
+Copy each node's `client.crt` to that node. Then, the following command
+checks that the certificate matches the node's key, installs the
+certificate, and enables the pgEdge repository:
+
+```bash
+sudo pgedge-subscription-manager install /path/to/client.crt
+```
+
+To confirm that the certificate is installed, use the following command:
+
+```bash
+sudo pgedge-subscription-manager status
+```
+
+### Install Postgres and Spock
+
+After the repository is enabled, install your preferred PostgreSQL version.
+The examples use PostgreSQL 18. If you switch to 15, 16, 17, or 19, update
+every versioned package, path, and service name in the snippets below.
 
 For RHEL/Rocky Linux/AlmaLinux:
 
 ```bash
-sudo yum install -y pgedge-postgres18-server pgedge-postgres18-contrib pgedge-spock50_18
+sudo dnf install -y pgedge-postgresql18-server pgedge-postgresql18-contrib pgedge-spock50_18
 ```
 
 For Ubuntu/Debian:
 
 ```bash
-sudo apt install -y pgedge-postgresql-18 pgedge-postgresql-18-spock50
+sudo apt-get install -y pgedge-postgresql-18 pgedge-postgresql-18-spock50
 ```
 
-On each node, initialize the PostgreSQL database cluster.
-
-For RHEL/Rocky Linux/AlmaLinux:
+On Enterprise Linux, initialize the PostgreSQL database cluster and start
+the service on each node:
 
 ```bash
 sudo /usr/pgsql-18/bin/postgresql-18-setup initdb
@@ -66,12 +134,12 @@ sudo systemctl enable postgresql-18
 sudo systemctl start postgresql-18
 ```
 
-For Ubuntu/Debian:
+On Ubuntu or Debian, the package creates and starts the cluster
+automatically. To confirm that the cluster is running, use the following
+command:
 
 ```bash
-sudo /usr/lib/postgresql/18/bin/initdb -D /var/lib/postgresql/18/data
-sudo systemctl enable postgresql-18
-sudo systemctl start postgresql-18
+sudo pg_lsclusters
 ```
 
 In the following example, the `psql` command connects to PostgreSQL to
@@ -81,7 +149,7 @@ verify the installation:
 sudo -u postgres psql -U postgres -p 5432
 ```
 
-Once connected, confirm that you can see the configuration file locations.
+After you connect, confirm that you can see the configuration file locations.
 
 In the following example, the `SHOW` commands display the PostgreSQL
 configuration file locations:
@@ -129,7 +197,7 @@ Postgres, follow these steps.
 2. Clone the Spock repository with the following command:
 
    ```bash
-   git clone https://github.com/pgEdge/spock.git
+   git clone --branch v5_STABLE https://github.com/pgEdge/spock.git
    ```
 
 3. Apply the version-specific patches with the following command:
@@ -141,10 +209,11 @@ Postgres, follow these steps.
 4. Configure, build, and install PostgreSQL as described in the
    [Postgres documentation](https://www.postgresql.org/docs/current/installation.html).
 
-5. Add the `pg_config` file location to your PATH with this command:
+5. Add the directory that contains the `pg_config` file to your PATH with
+   this command:
 
    ```bash
-   export PATH=path_to_pg_config_file
+   export PATH=/path/to/pg/bin:$PATH
    ```
 
 6. Install the [jansson library](https://jansson.readthedocs.io/en/1.1/gettingstarted.html)
@@ -168,16 +237,17 @@ to initialize a PostgreSQL cluster on each node.
 On each node, edit the `postgresql.conf` file and add the required
 parameters to the end of the file.
 
-In the following example, the configuration parameters enable logical
-replication and load the Spock extension:
+In the following example, the parameters enable logical replication, load
+the Spock extension, and turn on commit timestamps, which Spock requires to
+resolve conflicts:
 
-```sql
- wal_level = logical
+```ini
+wal_level = logical
 max_worker_processes = 10   # one per database on provider, one per node on subscriber
 max_replication_slots = 10  # one per node on provider
 max_wal_senders = 10        # one per node on provider
 shared_preload_libraries = 'spock'
-track_commit_timestamp = on # needed for conflict resolution
+track_commit_timestamp = on
 listen_addresses = '*'
 output_plugin_libraries = 'pgoutput, test_decoding, spock_output'
 ```
@@ -426,6 +496,23 @@ The `status` field should display `replicating`.
 ## Test Replication
 
 Perform a simple replication test using the following steps.
+
+!!! note
+
+    Automatic DDL replication adds the `test` table to a replication set,
+    but it doesn't add the sequence that `SERIAL` creates. If you don't
+    replicate the sequence, the sequence on n2 starts at 1, and the insert
+    in step 3 fails with a duplicate key error. To replicate the sequence,
+    run the following command on n1 after step 1:
+
+    ```sql
+    SELECT spock.repset_add_seq('default', 'test_id_seq', true);
+    ```
+
+    Spock replicates sequence values in batches, so the `id` that n2
+    assigns can be higher than the expected output shows. Instead of a
+    replicated sequence, you can use a
+    [Snowflake sequence](managing/snowflake.md) for the key.
 
 1. On n1, create a test table with the following commands:
 

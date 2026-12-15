@@ -109,21 +109,21 @@ You will need to build the Spock extension on a patched PostgreSQL source tree t
 
 1. Get the [Postgres source](https://www.postgresql.org/docs/current/install-getsource.html).
 
-2. Copy the patch files to the base repository; the patches for each Postgres version are in a version-specific subdirectory of the [spock repo](https://github.com/pgEdge/spock/tree/main/patches).  Then, apply each patch, use the command:
+2. Copy the patch files to the base repository; the patches for each Postgres version are in a version-specific subdirectory of the [spock repo](https://github.com/pgEdge/spock/tree/v5_STABLE/patches).  Then, apply each patch, use the command:
 
   `patch -p1 < path_to_patch/patch_name`
 
-   Note that you must apply the patches in the numerical order designated by their prefixes in the `spock` repository (for example, `pg16-015-patch-name`, then `pg16-020-patch-name`, then `pg16-025-patch-name`).
+   Note that you must apply the patches in the numerical order designated by their prefixes in the `spock` repository (for example, `pg16-015-patch-name`, then `pg16-025-patch-name`, then `pg16-030-patch-name`).
 
 3. `configure`, `make`, and `make install` the Postgres server as described in the [PostgreSQL documentation](https://www.postgresql.org/docs/current/install-make.html).
 
-4. When the build completes, add the location of your `pg_config` file to your `PATH` variable:
+4. When the build completes, add the directory that contains your `pg_config` file to your `PATH` variable:
 
-  `export PATH=path_to_pg_config_file`
+  `export PATH=/path/to/pg/bin:$PATH`
 
-5. Then, clone the `pgedge/spock` repository:
+5. Then, clone the `v5_STABLE` branch of the `pgedge/spock` repository:
 
-   `git clone https://github.com/pgEdge/spock.git`
+   `git clone --branch v5_STABLE https://github.com/pgEdge/spock.git`
 
 6. Next, `make` and then `make install` spock.
 
@@ -285,6 +285,8 @@ The pgEdge Github sites hosts repositories that contain artifacts that you can u
 You cannot roll back an upgrade because of changes to the catalog tables; before starting an upgrade, make sure you have a current backup of your cluster so you can recreate the original cluster if needed.
 
 Then, to upgrade the version of spock that you use to manage your replication cluster, you can remove, build, and upgrade the spock extension like you would any other [PostgreSQL extension](https://www.postgresql.org/docs/17/extend-extensions.html#EXTEND-EXTENSIONS-UPDATES).
+
+You don't need to run `ALTER EXTENSION spock UPDATE` yourself. When the server restarts with the new Spock library, Spock runs it automatically in each database where the extension is installed. For details, see [Upgrading a Spock Installation](docs/upgrading_spock.md).
 
 
 To review the spock license, visit [here](LICENSE.md).

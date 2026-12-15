@@ -15,8 +15,8 @@ Spock is open-source, with code available for review at
     schema directly; use Spock functions and procedures to manage
     replication.
 
-For detailed information about using Spock to create a two-node cluster,
-see [Creating a Two-Node Cluster](two_node_cluster.md).
+For step-by-step instructions for creating a two-node cluster, see
+[Getting Started](getting_started.md).
 
 
 ## Installing Spock with pgEdge Enterprise Postgres
@@ -47,7 +47,7 @@ To patch the Postgres source code, download the source code from the
 the source directory. Then, clone the `spock` directory:
 
 ```bash
-git clone https://github.com/pgEdge/spock.git
+git clone --branch v5_STABLE https://github.com/pgEdge/spock.git
 ```
 
 Then, apply the `.diff` files from the `spock/patches/version` directory
@@ -60,11 +60,11 @@ patch -p1 < path_to_patch/patch_name
 After applying version-specific patches, you can configure, `make`, and
 `make install` the Postgres server as described in the 
 [Postgres documentation](https://www.postgresql.org/docs/current/installation.html).
-When the build completes, add the location of your `pg_config` file to your
-`PATH` variable:
+When the build completes, add the directory that contains your `pg_config`
+file to your `PATH` variable:
 
 ```bash
-export PATH=path_to_pg_config_file
+export PATH=/path/to/pg/bin:$PATH
 ```
 
 Before invoking `make` and `make install`, install the 
@@ -88,7 +88,7 @@ a Postgres cluster. After initializing the cluster, you can connect with
 psql, and query the server for file locations and cluster details:
 
 ```sql
-[sdouglas@lima-pg3 pg18]$ sudo -u postgres psql -U postgres -p 5432
+$ sudo -u postgres psql -U postgres -p 5432
 psql (18.1)
 Type "help" for help.
 
@@ -149,8 +149,8 @@ After modifying the Postgres parameters, use your OS-specific command to
 restart the Postgres server:
 
 ```bash
-[sdouglas@lima-pg3 pg18]$ sudo systemctl restart postgresql-18
-[sdouglas@lima-pg3 pg18]$ sudo systemctl status postgresql-18
+$ sudo systemctl restart postgresql-18
+$ sudo systemctl status postgresql-18
 ● postgresql-18.service - PostgreSQL 18 database server
      Loaded: loaded (/usr/lib/systemd/system/postgresql-18.service; enabled; preset: disabled)
      Active: active (running) since Wed 2026-02-11 11:44:11 EST; 7s ago
