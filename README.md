@@ -132,6 +132,7 @@ You will need to build the Spock extension on a patched PostgreSQL source tree t
    start with Spock loaded when it is off:
 
    ```ini
+   wal_level = logical
    shared_preload_libraries = 'spock'
    track_commit_timestamp = on
    output_plugin_libraries = 'pgoutput, test_decoding, spock_output'
