@@ -4,9 +4,9 @@ The spock extension can automatically replicate DDL statements. To enable
 automatic DDL replication, set the following parameters to `on`:
 
 * `spock.enable_ddl_replication` enables replication of ddl statements
-  through the default replication set. Some DDL statements are intentionally
-  not replicated (like `CREATE DATABASE`). Other DDL statements are
-  replicated, but can cause lead to replication issues (like the
+  through the `default_insert_only` replication set. Some DDL statements are
+  intentionally not replicated (like `CREATE DATABASE`). Other DDL statements
+  are replicated, but can cause lead to replication issues (like the
   `CREATE TABLE... AS...` statement). In the case of `CREATE TABLE... AS...`,
   the DDL statement is replicated before the table is added to the
   replication set, leading to potential data irregularities. Some DDL
@@ -23,11 +23,13 @@ automatic DDL replication, set the following parameters to `on`:
   table from replication.
 
 * `spock.allow_ddl_from_functions` enables spock to automatically replicate
-  DDL statements that are called within functions. Set `spock.allow_ddl_from_functions` to `off` if each function is expected to execute on every node. When set to `off`,
-  statements replicated from functions adhere to the same rule 
-  described for `include_ddl_repset`. If a table possesses a primary key, it
-  will be added into the `default` replication set; alternatively, they will
-  be added to the `default_insert_only` replication set.
+  DDL statements that are called within functions. Leave
+  `spock.allow_ddl_from_functions` set to `off` (the default) if each function
+  is expected to execute on every node. When set to `on`, tables created by
+  statements replicated from functions follow the same rule described for
+  `include_ddl_repset`: if a table has a primary key, Spock adds it to the
+  `default` replication set; otherwise, Spock adds it to the
+  `default_insert_only` replication set.
 
 It's best to set these parameters to `on` only when the database schema
 matches exactly on all nodes - either when all databases have no objects, or
@@ -36,10 +38,9 @@ replication sets.
 
 !!! info
 
-    You can also use the `spock.replicate_ddl()` function to instruct Spock
-    to enable automatic DDL replication. Starting automatic DDL replication
-    with this function instructs Spock to check the statement type of each
-    transaction, and execute and replicate statements identified as DDL.
+    You can also use the `spock.replicate_ddl()` function to replicate a
+    single DDL command. The function executes the command locally and queues
+    it for replication; it doesn't enable automatic DDL replication.
 
 During the auto replication process, spock generates messages that provide
 information about the execution. Here are the descriptions for each message:
