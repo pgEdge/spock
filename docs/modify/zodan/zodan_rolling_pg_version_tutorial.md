@@ -70,12 +70,21 @@ separately, as described in [Upgrading Spock](../../upgrading_spock.md).
       step 3 below, so Patroni doesn't drop them during the restart;
       then set the value with
       `patronictl -c <config> edit-config <scope> --force -p spock.use_native_failover_slots=on`
-      and restart with `patronictl -c <config> restart <scope> --force`.
+      and restart each member with
+      `patronictl -c <config> restart <scope> <member> --force`, naming
+      the member, since without it Patroni restarts every member of the
+      scope at once.
       After each restart, confirm the setting with
       `SHOW spock.use_native_failover_slots;` on the node and on its
       standby. If a node under Patroni still shows `off`, run
       `patronictl -c <config> reload <scope> --force` and restart it
-      again.
+      again. If it still shows `off`, a value set elsewhere overrides
+      the cluster configuration. Remove
+      `spock.use_native_failover_slots` from the member's local Patroni
+      configuration (`postgresql.parameters` in its YAML), or clear an
+      `ALTER SYSTEM` value with
+      `ALTER SYSTEM RESET spock.use_native_failover_slots;`, then
+      restart the member and check again.
       Restart one node at a time; each restart interrupts that node's
       subscriptions for about 10 seconds.
     - If a step fails partway, do not immediately retry. Confirm every
@@ -277,13 +286,27 @@ psql -p 5442 -c "ALTER ROLE postgres WITH PASSWORD '<postgres-password>';"
 ```
 
 Add entries to `/path/to/data/n1b/pg_hba.conf` permitting the standby
-host to open a replication connection and, if you choose the Patroni
-path below, a superuser connection for Patroni's own health checks:
+host to open a replication connection and a connection to `inventory`,
+and, if you choose the Patroni path below, a superuser connection for
+Patroni's own health checks:
 
 ```
 host replication replicator 127.0.0.1/32 md5
+host inventory   replicator 127.0.0.1/32 md5
 host all          postgres   127.0.0.1/32 md5
 ```
+
+Slot synchronization connects as `replicator` to the database named in
+the standby's `primary_conninfo`, so the second entry must name that
+database. The native path below sets `dbname=inventory`. On the Patroni
+path, Patroni writes `primary_conninfo` itself, with the database from
+`postgresql.database` in its configuration (`postgres` by default), so
+use that name in place of `inventory`. With only the `replication`
+entry, streaming works but no slot syncs, and the standby log shows
+`no pg_hba.conf entry for host "127.0.0.1", user "replicator", database "inventory"`.
+The `replicator` role needs no grants beyond `CONNECT` on the database,
+which `PUBLIC` has by default. Reload the replacement node to apply the
+entries:
 
 ```bash
 psql -p 5442 -c "SELECT pg_reload_conf();"
@@ -637,7 +660,13 @@ next.
     Confirm with `SHOW spock.use_native_failover_slots;` on `n1b` that the
     setting is `on`. If it still shows `off`, run
     `patronictl -c /path/to/n1b_patroni.yml reload n1b-cluster --force` and
-    restart `n1b` again.
+    restart `n1b` again. If it still shows `off`, a value set elsewhere
+    overrides the cluster configuration. Set
+    `spock.use_native_failover_slots` to `on`, or remove it, under
+    `postgresql.parameters` in `n1b`'s local Patroni configuration, or
+    clear an `ALTER SYSTEM` value with
+    `ALTER SYSTEM RESET spock.use_native_failover_slots;`, then restart
+    `n1b` and check again.
 
     Then point a second Patroni instance at the same `scope` and DCS
     endpoint, under the member name `n1b_standby`, with an empty
@@ -852,8 +881,10 @@ next.
       `SELECT * FROM spock.sub_show_status();` then fails with
       `node interface ... not found`.
 
-    A VIP or DNS record in `new_node_dsn`, as described above, avoids
-    this limitation, because the address never changes.
+    If every pair switches over, no such node remains, so keep at least
+    one pair unswitched until you verify the rollout. A VIP or DNS
+    record in `new_node_dsn`, as described above, avoids this
+    limitation, because the address never changes.
 
     When the former primary rejoins as a standby, it keeps its old Spock
     slots, and slot synchronization then stops with
@@ -971,6 +1002,9 @@ current leader, as `patronictl list` shows it, in the `dblink` query. Run
 pair has not switched over. A switched-over node's own catalog still holds
 its original address, as described in step 3, so through that node those
 calls show the old address and can report its subscriptions as `down`.
+If every pair has switched over without a VIP or DNS record in front of
+it, no node is left to run these calls through, so keep at least one pair
+unswitched until the rollout is verified.
 `show_all_nodes` lists the nodes; `show_all_subscription_status` reports
 each subscription's status.
 
@@ -1055,7 +1089,13 @@ the query before you treat the slot as missing.
   created on an existing node before it created the matching subscription, so
   check each existing node, and each existing node's standby, for a leftover
   slot named for the replacement node, such as `spk_inventory_n1_sub_n1_n1b`,
-  and drop it with `pg_drop_replication_slot()`. Then, connected to the
+  and drop it with `pg_drop_replication_slot()`. You can drop a slot on a
+  standby only if it shows `synced = f` there. Dropping a slot with
+  `synced = t` fails with `ERROR:  cannot drop replication slot` and
+  `DETAIL:  This replication slot is being synchronized from the primary server.`,
+  so drop it on the primary instead. Slot synchronization removes the
+  standby's copy within about 30 seconds; check that it's gone. Then,
+  connected to the
   `postgres` database on the replacement node (PostgreSQL can't drop the
   database a session is connected to), run `DROP DATABASE inventory WITH
   (FORCE);` and `CREATE DATABASE inventory;`, because `add_node` refuses a

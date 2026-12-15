@@ -79,8 +79,10 @@ the next node.
       failover flag, and they never reach that node's standby. On a node
       under Patroni, set it with
       `patronictl -c <config> edit-config <scope> --force -p spock.use_native_failover_slots=on`
-      and restart with `patronictl -c <config> restart <scope> --force`;
-      on any other node, run
+      and restart each member with
+      `patronictl -c <config> restart <scope> <member> --force`, naming
+      the member, since without it Patroni restarts every member of the
+      scope at once; on any other node, run
       `ALTER SYSTEM SET spock.use_native_failover_slots = on;` and
       restart PostgreSQL. `ALTER SYSTEM` is not replicated, so on a
       standby that isn't under Patroni, run the same command on the
@@ -89,7 +91,13 @@ the next node.
       `SHOW spock.use_native_failover_slots;` on the node and on its
       standby. If a node under Patroni still shows `off`, run
       `patronictl -c <config> reload <scope> --force` and restart it
-      again.
+      again. If it still shows `off`, a value set elsewhere overrides
+      the cluster configuration. Remove
+      `spock.use_native_failover_slots` from the member's local Patroni
+      configuration (`postgresql.parameters` in its YAML), or clear an
+      `ALTER SYSTEM` value with
+      `ALTER SYSTEM RESET spock.use_native_failover_slots;`, then
+      restart the member and check again.
     - While a node is down, the other nodes keep WAL for their
       subscriptions to it. If `max_slot_wal_keep_size` is set, make
       sure it allows for the whole upgrade window, or those slots can
@@ -175,8 +183,8 @@ our example. Finish all steps for one node before starting the next.
     `SELECT sub_name FROM spock.subscription;` on each node.
 
 3. Disable `n1`'s own subscriptions, so it stops applying, and wait
-   until `SELECT * FROM spock.sub_show_status();` on `n1` no longer
-   shows any as `replicating`:
+   until `SELECT * FROM spock.sub_show_status();` on `n1` shows every
+   one as `disabled`:
 
     ```sql
     -- On n1, once per subscription
@@ -184,9 +192,14 @@ our example. Finish all steps for one node before starting the next.
     SELECT spock.sub_disable('sub_n3_n1');
     ```
 
+    A subscription still in its initial sync keeps showing
+    `initializing` after `sub_disable` until the copy in progress
+    finishes, which can take several seconds, and its worker can still
+    advance the origin until then.
+
     `pg_upgrade` does not carry Spock's replication origins over, so
     record where each of `n1`'s subscriptions has applied up to. Record
-    them only now that the subscriptions are disabled; until then they
+    them only once every subscription shows `disabled`; until then they
     keep applying, and restoring an earlier position in step 19 would
     apply some changes twice. Every row must show an LSN; a `NULL` means
     a subscription with no origin, which you must resolve before
@@ -482,10 +495,37 @@ our example. Finish all steps for one node before starting the next.
     (`spock.use_native_failover_slots`, `sync_replication_slots`, and
     `hot_standby_feedback`), the `on_role_change` callback, the
     `pgpass` file, or the Spock `ignore_slots` entry, and steps 15 and 16
-    need them. `pg_upgrade` preserves roles and their passwords, and
-    step 5 above already copied `pg_hba.conf` forward, so a
-    `replicator` role and its `pg_hba.conf` entry from an existing
-    standby still work unchanged.
+    need them. Where the config already has one of these keys, set it to
+    the value shown; an existing `off` stays `off` otherwise, and slot
+    synchronization requires both `sync_replication_slots` and
+    `hot_standby_feedback` to be `on`. Keep the rest of the existing
+    configuration.
+
+    `pg_upgrade` preserves roles and their passwords, and step 5 above
+    already copied `pg_hba.conf` forward, so a `replicator` role and its
+    `replication` entry from an existing standby still work for
+    streaming. Slot synchronization also connects as `replicator` to the
+    database named in the standby's `primary_conninfo`. Patroni writes
+    that setting with the database from `postgresql.database` in its
+    configuration (`postgres` by default). With only the `replication`
+    entry, streaming works but no slot syncs, and the standby log shows a
+    `no pg_hba.conf entry for host` error for the `replicator` user and
+    that database. Add an entry for that database to `n1`'s
+    `pg_hba.conf`, with the same method and address as the existing
+    `replication` entry; for example:
+
+    ```
+    host postgres replicator 127.0.0.1/32 scram-sha-256
+    ```
+
+    Then reload `n1`:
+
+    ```bash
+    psql -p 5432 -U postgres -d postgres -c "SELECT pg_reload_conf();"
+    ```
+
+    The `replicator` role needs no grants beyond `CONNECT` on the
+    database, which `PUBLIC` has by default.
 
     **Optional:** set a password on the superuser that the
     `authentication.superuser` block below names (`postgres` in this
@@ -563,6 +603,8 @@ our example. Finish all steps for one node before starting the next.
     already running, apply the same settings with
     `patronictl -c /path/to/n1_patroni.yml edit-config n1-cluster --force -p wal_level=logical -p track_commit_timestamp=on -p max_worker_processes=20 -p max_connections=<source-node-value> -s 'ignore_slots=[{type: logical, plugin: spock_output}]'`,
     including any `ignore_slots` entries the cluster already has.
+    `max_worker_processes=20` is an example; use the source node's value
+    when it is larger.
     When both members run on one host, give each its own `pgpass` file, as
     above; otherwise they overwrite the shared default file.
 
@@ -613,7 +655,13 @@ our example. Finish all steps for one node before starting the next.
     Confirm with `SHOW spock.use_native_failover_slots;` on `n1` that the
     setting is `on`. If it still shows `off`, run
     `patronictl -c /path/to/n1_patroni.yml reload n1-cluster --force` and
-    restart `n1` again.
+    restart `n1` again. If it still shows `off`, a value set elsewhere
+    overrides the cluster configuration. Set
+    `spock.use_native_failover_slots` to `on`, or remove it, under
+    `postgresql.parameters` in `n1`'s local Patroni configuration, or
+    clear an `ALTER SYSTEM` value with
+    `ALTER SYSTEM RESET spock.use_native_failover_slots;`, then restart
+    `n1` and check again.
 
     Then bring up `n1_standby` as a new member: its old data directory
     holds the old, now-incompatible major version and cannot be
