@@ -2160,6 +2160,7 @@ DECLARE
     _slot_lsn          pg_lsn;
     _catchup_lsn       pg_lsn;
     repsets            text;
+    remote_version     int;
 BEGIN
     RAISE NOTICE 'Phase 3: Creating disabled subscriptions and slots';
 
@@ -2220,7 +2221,18 @@ BEGIN
 							dbname, rec.node_name,
 							spock.gen_sub_name(rec.node_name, new_node_name));
 
-            remotesql := format('SELECT slot_name, lsn FROM pg_create_logical_replication_slot(%L, ''spock_output'');', slot_name);
+            -- On PG17+ create the slot with failover := true, as
+            -- create_replication_slot() does, so the native slotsync worker
+            -- (sync_replication_slots = on) copies it to physical standbys.
+            -- Without the flag the slot never reaches a standby, and a
+            -- failover of this node would break the new node's subscription.
+            SELECT v INTO remote_version
+              FROM dblink(rec.dsn, 'SHOW server_version_num') AS t(v int);
+            IF remote_version >= 170000 THEN
+                remotesql := format('SELECT slot_name, lsn FROM pg_create_logical_replication_slot(%L, ''spock_output'', false, false, true);', slot_name);
+            ELSE
+                remotesql := format('SELECT slot_name, lsn FROM pg_create_logical_replication_slot(%L, ''spock_output'');', slot_name);
+            END IF;
             IF verb THEN
                 RAISE NOTICE '    Remote SQL for slot creation: %', remotesql;
             END IF;
