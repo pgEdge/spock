@@ -456,9 +456,28 @@ If columns are missing after filtering, note the following behaviors:
 
 Spock has no function that changes the column list of a table that is
 already in a replication set. To include new columns, remove the table from
-the replication set and add it again with the new column list:
+the replication set and add it again with the new column list, in a single
+transaction, so that no change to the table is decoded while it's out of the
+set. Removing the table also deletes its row filter, so if the table has
+one, read it first and pass it to `spock.repset_add_table`.
+
+In the following example, the query returns the table's current row filter,
+or `NULL` if it has none:
 
 ```sql
+SELECT pg_get_expr(rst.set_row_filter, rst.set_reloid) AS row_filter
+FROM spock.replication_set_table rst
+JOIN spock.replication_set rs USING (set_id)
+WHERE rs.set_name = 'default'
+  AND rst.set_reloid = 'public.table_name'::regclass;
+```
+
+In the following example, the transaction removes the table and adds it
+again with the new column list and the row filter that the query returned;
+leave out `row_filter` if the query returned `NULL`:
+
+```sql
+BEGIN;
 SELECT spock.repset_remove_table(
     set_name := 'default',
     relation := 'public.table_name'
@@ -466,9 +485,18 @@ SELECT spock.repset_remove_table(
 SELECT spock.repset_add_table(
     set_name := 'default',
     relation := 'public.table_name',
-    columns := ARRAY['col1', 'col2', 'new_col']
+    columns := ARRAY['col1', 'col2', 'new_col'],
+    row_filter := 'col1 > 0'
 );
+COMMIT;
 ```
+
+Adding the table again doesn't copy the existing values of the new column
+to the subscribers; only changes made afterward include them. To copy the
+existing values, resynchronize the table on each subscriber with
+[`spock.sub_resync_table()`](spock_functions/functions/spock_sub_resync_table.md).
+Resynchronizing truncates the subscriber's copy of the table, and every
+table that references it with a foreign key, before copying the data again.
 
 ### Partitioned Table Replication
 
