@@ -11,8 +11,9 @@ sequentially and perform the following steps:
 1. Disable auto-DDL.
 2. Stop the Postgres server.
 3. Build the updated Spock binaries for your Postgres version.
-4. Restart the Postgres server; this will trigger an automatic update of the
-   binary if a newer binary is available.
+4. Restart the Postgres server; when the new Spock library loads, Spock runs
+   `ALTER EXTENSION spock UPDATE` automatically in each database that has the
+   extension.
 5. Use the psql command line to verify the Spock version in use and the node
    status.
 6. After upgrading all of the nodes in your cluster, enable Auto-DDL on each
@@ -23,8 +24,11 @@ A detailed description of each step in the upgrade process is provided below.
 ## Disabling Auto-DDL
 
 Before stopping a node, disable DDL replication to prevent schema changes
-during the upgrade. `ALTER SYSTEM` can't run inside a function, so you can't
-pass it to `spock.replicate_ddl()`. Connect to each node and run:
+during the upgrade. First, check the current value with
+`SHOW spock.enable_ddl_replication;`; the default is `off`. If it is already
+`off`, skip this step, and don't enable it in the final step. `ALTER SYSTEM`
+can't run inside a function, so you can't pass it to
+`spock.replicate_ddl()`. Connect to each node and run:
 
 ```sql
 ALTER SYSTEM SET spock.enable_ddl_replication = off;
@@ -63,13 +67,16 @@ pg_ctl -D /path/to/data1 stop -m fast
 Before building the extension, you'll need to obtain updated Spock source
 code. If you regularly build the Spock extension from source code (available
 at https://github.com/pgEdge/spock), use git to obtain an updated source set;
-then:
+then build it. Make sure the `pg_config` for the Postgres installation that
+you're upgrading is first in your `PATH`
+(`export PATH=/path/to/pg/bin:$PATH`). Because `sudo` resets `PATH`, pass
+`PG_CONFIG` to `make install`:
 
 ```bash
 cd /path/to/spock
 make clean
 make
-sudo make install
+sudo make install PG_CONFIG=$(command -v pg_config)
 ```
 
 The installation copies the following files:
