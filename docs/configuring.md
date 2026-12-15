@@ -101,9 +101,12 @@ has no effect.
 ### `spock.channel_counters`
 
 `spock.channel_counters` is a boolean value (the default is `true`) that
-enables or disables the Spock channel statistic information collection. A
-session reads this setting when it starts and can't change it afterward; a
-change in `postgresql.conf` takes effect for new sessions after a reload.
+enables or disables the Spock channel statistic information collection.
+Each process reads this setting when it starts and can't change it
+afterward. Spock's apply workers and walsenders record the counters, so after
+you change the setting and reload the configuration, the change takes effect
+when those processes restart; for example, when you disable and enable the
+subscription, or restart the server.
 
 ### `spock.check_all_uc_indexes`
 
@@ -142,8 +145,11 @@ data and incoming changes. In Spock 5, the only accepted value, and the
 default, is `last_update_wins`: Spock keeps the version of the row with the
 newest commit timestamp, whether that's the local or the remote version.
 
-`last_update_wins` requires `track_commit_timestamp = on`. Spock rejects the
-setting when `track_commit_timestamp` is off.
+`last_update_wins` requires `track_commit_timestamp = on`. If
+`track_commit_timestamp` is off, a server with Spock in
+`shared_preload_libraries` doesn't start, and the log shows
+`FATAL: failed to initialize spock.conflict_resolution to 3` with
+`DETAIL: track_commit_timestamp is off`.
 
 ### `spock.deny_all_ddl`
 

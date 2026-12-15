@@ -200,9 +200,14 @@ column filters.
 Row filters are normal PostgreSQL expressions with the same limitations as
 CHECK constraints.
 
-Volatile functions (like `random()` or `now()`) can be used in row
-filters, but they may produce different results on evaluation and cause
-errors that stop replication. Use volatile functions with caution.
+On PostgreSQL 17 and earlier, volatile functions (like `random()`) can be
+used in row filters, but they may produce different results on evaluation and
+cause errors that stop replication. Use volatile functions with caution.
+
+On PostgreSQL 18 and later, row filters also follow PostgreSQL's rules for
+publication row filters; `spock.repset_add_table` rejects a filter that uses
+a volatile or stable function, or a user-defined function, operator, type, or
+collation.
 
 ### Row Filter Session Context
 

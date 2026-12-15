@@ -250,7 +250,8 @@ doesn't stop replication. If replication stops because of an error, see
 
 !!! note
 
-    The `last_update_wins` setting requires `track_commit_timestamp = on`.
+    The `last_update_wins` setting requires `track_commit_timestamp = on`;
+    the server doesn't start with Spock loaded when it is off.
 
 ### Exception Handling Behavior
 
@@ -434,14 +435,17 @@ row filters, column filters, and partitioned tables.
 
 ### Row Filter Errors
 
-If row filters are causing replication to stop, check for volatile
-functions in the filter expression.
+On PostgreSQL 17 and earlier, if row filters are causing replication to
+stop, check for volatile functions, such as `random()`, in the filter
+expression. Volatile functions can produce different results on evaluation
+and cause errors. Replace them with immutable alternatives, or remove them
+from the filter.
 
-Volatile functions (like `random()` or `now()`) can produce different
-results on evaluation and cause errors.
-
-Replace volatile functions with stable or immutable alternatives, or
-remove them from the filter.
+On PostgreSQL 18 and later, `spock.repset_add_table` rejects a filter that
+uses a volatile or stable function (such as `now()`), or a user-defined
+function, operator, type, or collation, with the error
+`invalid publication WHERE expression`. Use only immutable built-in
+functions in the filter.
 
 ### Column Filter Issues
 

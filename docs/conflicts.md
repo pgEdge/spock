@@ -61,7 +61,8 @@ that are set in the `postgresql.conf` file or via `ALTER SYSTEM SET`:
   local data and incoming changes by keeping the version of the row with the
   newest commit timestamp. In Spock 5, `last_update_wins` is the only
   accepted value and the default. It requires the PostgreSQL setting
-  `track_commit_timestamp = on`.
+  `track_commit_timestamp = on`; the server doesn't start with Spock loaded
+  when it is off.
 - `spock.conflict_log_level` sets the log level for reporting detected
   conflicts; the default is `LOG`; if the parameter is set to a value lower
   than `log_min_messages`, resolved conflicts are not written to the server
@@ -104,8 +105,10 @@ to `on`, Spock will perform the following actions:
 
     If `spock.check_all_uc_indexes` is `enabled`, Spock will resolve only
     the first conflict identified, using Last-Write-Wins logic. If a second
-    conflict occurs, the apply fails with an error, and Spock records the
-    exception in the `spock.exception_log` table.
+    conflict occurs, Spock can't apply the remote transaction; it records the
+    error in the `spock.exception_log` table and handles the transaction
+    according to `spock.exception_behaviour`. By default, Spock discards the
+    transaction and replication continues.
 
     This feature is experimental; enable this feature at your own risk.
 

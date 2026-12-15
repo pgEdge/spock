@@ -128,7 +128,8 @@ You will need to build the Spock extension on a patched PostgreSQL source tree t
 6. Next, `make` and then `make install` spock.
 
 7. Then, update your Postgres `postgresql.conf` file with the following
-   settings. Spock requires `track_commit_timestamp` to resolve conflicts:
+   settings. Spock requires `track_commit_timestamp = on`; the server doesn't
+   start with Spock loaded when it is off:
 
    ```ini
    shared_preload_libraries = 'spock'
@@ -194,7 +195,8 @@ Before configuring a replication cluster, you will need to perform the following
 **Configuration Settings**
 
 Modify the `postgresql.conf` file, adding the following settings. Spock
-requires `track_commit_timestamp` to resolve conflicts:
+requires `track_commit_timestamp = on`; the server doesn't start with Spock
+loaded when it is off:
 
     wal_level = 'logical'
     max_worker_processes = 10   # one per database needed on provider node
@@ -202,7 +204,7 @@ requires `track_commit_timestamp` to resolve conflicts:
     max_replication_slots = 10  # one per node needed on provider node
     max_wal_senders = 10        # one per node needed on provider node
     shared_preload_libraries = 'spock'
-    track_commit_timestamp = on # needed for conflict resolution
+    track_commit_timestamp = on
     output_plugin_libraries = 'pgoutput, test_decoding, spock_output'
 
 Add `output_plugin_libraries` only on a server that has that parameter (see step
