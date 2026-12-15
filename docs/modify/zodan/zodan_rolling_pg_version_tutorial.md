@@ -56,6 +56,13 @@ separately, as described in [Upgrading Spock](../../upgrading_spock.md).
       and later), it must list `spock_output`, or logical decoding with
       Spock fails. On an older build the parameter does not exist and
       must not be set.
+    - If you use PostgreSQL's native slot sync for physical standbys, set
+      `spock.use_native_failover_slots = on` on every node, including the
+      PostgreSQL 16 nodes, and restart each node before the rollout.
+      Spock 5 reads the setting on the subscribing node that creates a
+      slot, so a PostgreSQL 16 node with it off creates its slots on a
+      replacement node without the failover flag, and they never reach
+      the replacement node's standby.
     - If a step fails partway, do not immediately retry. Confirm every
       artifact the workflow created has been removed first, as
       described in [Troubleshooting](#troubleshooting) below.
@@ -181,10 +188,16 @@ max_wal_senders = 10
 shared_preload_libraries = 'spock'
 track_commit_timestamp = on
 output_plugin_libraries = 'pgoutput, test_decoding, spock_output'
+spock.use_native_failover_slots = on
 
 # PostgreSQL 18 and later only:
 max_active_replication_origins = 10
 ```
+
+Set `spock.use_native_failover_slots` to the value every other node uses,
+`on` for the native slot sync path described below, whether you then manage
+the standby through Patroni or by hand. The server reads it only at start, so
+it must be in place before you call `add_node`.
 
 Copy any `spock.*` settings the existing nodes use, such as the
 conflict resolution settings, so the replacement behaves the same.
@@ -232,9 +245,11 @@ version. On PostgreSQL 17 and later you can use the server's native
 `sync_replication_slots` mechanism instead by setting
 `spock.use_native_failover_slots = on`; the setting takes effect only
 at server start, and it must be the same on every node in the
-cluster, because `add_node` reads it on the node that hosts a slot,
-not on the node being added. The steps below set up the native path;
-see [Logical Slot Failover (HA Standby)](../../logical_slot_failover.md)
+cluster. Spock reads it on the subscribing node that creates a slot,
+while `add_node` reads it on the node that hosts each slot it creates
+itself, so both the old nodes and the node being added need it. The
+steps below set up the native path; see
+[Logical Slot Failover (HA Standby)](../../logical_slot_failover.md)
 for the built-in worker. Both approaches below need a replication
 role, a known superuser password, and a `pg_hba.conf` entry
 permitting both to connect; set these up once, on the replacement
@@ -308,9 +323,8 @@ Choose one of the following approaches:
     4. On the standby itself, give it its own port (the base backup copied
        the replacement node's `port = 5442`), point it at the replacement
        node, and enable native slot sync in its `postgresql.conf`. The
-       `spock.use_native_failover_slots` line must also be in the
-       replacement node's own `postgresql.conf` before its first
-       start, as on every other node:
+       base backup already copied the replacement node's
+       `spock.use_native_failover_slots = on` line; keep it:
 
         ```ini
         spock.use_native_failover_slots = on
@@ -321,8 +335,14 @@ Choose one of the following approaches:
         hot_standby_feedback = on
         ```
 
-    5. After starting the standby, confirm on the replacement node that the
-       standby is streaming through its slot; `active` should show `t`:
+    5. Start the standby with the following command:
+
+        ```bash
+        /usr/pgsql-18/bin/pg_ctl -D /path/to/data/n1b_standby -l /path/to/data/n1b_standby/logfile start
+        ```
+
+       Then confirm on the replacement node that the standby is streaming
+       through its slot; `active` should show `t`:
 
         ```sql
         SELECT slot_name, active
@@ -375,6 +395,27 @@ next.
     );
     ```
 
+    The structure sync creates the tables on `n1b`, but not the source
+    node's replication set memberships, and with DDL replication off
+    nothing adds the tables to a set. Until you add them, `n1b`'s writes
+    never reach the other nodes, and a later replacement node sourced
+    from `n1b` gets empty tables. `spock.add_node()` does not do this
+    step. Do it by hand on `n1b` right after the add, before you source
+    any other node from it, matching what `spock.replication_set`,
+    `spock.replication_set_table` and `spock.replication_set_seq` show on
+    the source node. In this example every table in the `public` schema
+    is in the `default` set:
+
+    ```sql
+    -- On n1b
+    SELECT spock.repset_add_all_tables('default', ARRAY['public']);
+    ```
+
+    For any other set or membership, use `spock.repset_create()`,
+    `spock.repset_add_table()` and `spock.repset_add_seq()` on `n1b`, as
+    described in
+    [Tutorial: Adding a Node to a Cluster with Zero Downtime](zodan_tutorial.md).
+
 2. Confirm the replacement node is fully caught up and replicating in
    both directions before touching the node it replaces:
 
@@ -389,10 +430,45 @@ next.
     including the subscriptions to and from `n2` and `n3` that
     `add_node` created automatically.
 
+    A subscription reports `replicating` even when the replacement node's
+    tables are in no replication set, so also compare the table
+    memberships on the source node and `n1b`. The following query lists
+    every entry that only one of the two nodes has, and must return no
+    rows:
+
+    ```sql
+    (SELECT 'only on n1' AS side, *
+     FROM dblink(
+         'host=127.0.0.1 dbname=inventory port=5432 user=pgedge password=<pgedge-password>',
+         'SELECT set_name, nspname, relname FROM spock.tables WHERE set_name IS NOT NULL'
+     ) AS t(set_name text, nspname text, relname text)
+     EXCEPT
+     SELECT 'only on n1', *
+     FROM dblink(
+         'host=127.0.0.1 dbname=inventory port=5442 user=pgedge password=<pgedge-password>',
+         'SELECT set_name, nspname, relname FROM spock.tables WHERE set_name IS NOT NULL'
+     ) AS t(set_name text, nspname text, relname text))
+    UNION ALL
+    (SELECT 'only on n1b', *
+     FROM dblink(
+         'host=127.0.0.1 dbname=inventory port=5442 user=pgedge password=<pgedge-password>',
+         'SELECT set_name, nspname, relname FROM spock.tables WHERE set_name IS NOT NULL'
+     ) AS t(set_name text, nspname text, relname text)
+     EXCEPT
+     SELECT 'only on n1b', *
+     FROM dblink(
+         'host=127.0.0.1 dbname=inventory port=5432 user=pgedge password=<pgedge-password>',
+         'SELECT set_name, nspname, relname FROM spock.tables WHERE set_name IS NOT NULL'
+     ) AS t(set_name text, nspname text, relname text));
+    -- Expected: no rows
+    ```
+
 3. If the node being retired runs behind a physical standby for high
    availability, build a matching standby for `n1b` and bring the pair
    under Patroni, then cut over to it. Skip this step if the cluster
-   does not use physical standbys.
+   does not use physical standbys, or if you already built `n1b`'s
+   standby by hand with the native path in
+   [Preparing a Replacement Node](#preparing-a-replacement-node).
 
     Patroni and a DCS (Distributed Configuration Store) must be
     installed and reachable from `n1b` and its future standby host
@@ -514,8 +590,14 @@ next.
     ```
 
     After Patroni adopts `n1b`, `patronictl list` shows it as pending a
-    restart (for settings such as `wal_log_hints`, which `pg_rewind` needs).
-    Restart it with `patronictl restart` when convenient.
+    restart (for settings such as `wal_log_hints`, which `pg_rewind` needs,
+    and `spock.use_native_failover_slots` if it wasn't set before the
+    first start). The restart is required, not optional. Restart `n1b`
+    before you source another replacement node from it:
+
+    ```bash
+    patronictl -c /path/to/n1b_patroni.yml restart n1b-cluster n1b --force
+    ```
 
     `spock.use_native_failover_slots` selects the native path and
     must be the same on every node of the cluster;
@@ -617,6 +699,10 @@ next.
     WHERE NOT temporary;
     ```
 
+    A newly synced slot shows `temporary = t`, so the query leaves it out,
+    for up to about a minute. If a name is missing, wait a minute and
+    rerun the query before you treat the slot as missing.
+
     `synchronized_standby_slots` names a Patroni-managed physical
     slot, and Patroni's auto-created slots are named after the member,
     not the role - the slot named `n1b_standby` only exists while
@@ -710,12 +796,31 @@ next.
     `SELECT sub_name FROM spock.subscription;` on each node before
     repointing them.
 
+    Until you repoint a subscription, it can keep reporting `replicating`
+    after a promotion, because it still decodes from the old slots on the
+    demoted former primary. A `replicating` status doesn't show that a
+    subscription has moved to the new primary; repoint every subscription
+    regardless.
+
+    `node_add_interface` leaves the old interface in place, and the next
+    `add_node` and the checks in
+    [Verifying the Rollout](#verifying-the-rollout) still contact the
+    demoted node through it. After `sub_alter_interface`, drop the old
+    interface on each node that ran `node_add_interface`; Spock names it
+    after the node:
+
+    ```sql
+    SELECT spock.node_drop_interface('n1b', 'n1b');
+    ```
+
     When the former primary rejoins as a standby, it keeps its old Spock
     slots, and slot synchronization then stops with
     `same name slot ... already exists on the standby`. Drop those slots on
-    the rejoined node so they're synchronized again. Drop only the `spk_`
-    slots whose names exist on the new primary; a logical slot created on the
-    standby for its own use also shows `synced = false`, and must stay. The
+    the rejoined node so they're synchronized again, but only after you
+    repoint every subscription; until then the subscriptions still use
+    them. Drop only the `spk_` slots whose names exist on the new
+    primary; a logical slot created on the standby for its own use also
+    shows `synced = false`, and must stay. The
     `plugin = 'spock_output'` condition also keeps any other program's slot
     that happens to share a name. In the following example, replace the list
     with the `spk_` slot names from the new primary:
@@ -816,9 +921,11 @@ CALL spock.show_all_subscription_status(
 );
 ```
 
-Run the `dblink` query once per node, changing the port.
-`show_all_nodes` lists the nodes; `show_all_subscription_status`
-reports each subscription's status.
+Run the `dblink` query once per node, changing the port. If a Patroni
+switchover has moved a node's primary role, use the port of that pair's
+current leader, as `patronictl list` shows it, here and in the connection
+strings above. `show_all_nodes` lists the nodes;
+`show_all_subscription_status` reports each subscription's status.
 
 The following table describes what to check in the output before
 considering the rollout complete:
@@ -847,6 +954,10 @@ FROM pg_replication_slots
 WHERE slot_name LIKE 'spk_%'
   AND NOT temporary;
 ```
+
+A newly synced slot shows `temporary = t` for up to about a minute, and the
+query leaves it out until then. If a name is missing, wait a minute and rerun
+the query before you treat the slot as missing.
 
 ## Troubleshooting
 
@@ -892,13 +1003,14 @@ WHERE slot_name LIKE 'spk_%'
   subscription from the replacement node, such as `sub_n1b_n1`, with
   `spock.sub_drop()`. `remove_node` also can't find a slot that `add_node`
   created on an existing node before it created the matching subscription, so
-  check each existing node for a leftover slot named for the replacement node,
-  such as `spk_inventory_n1_sub_n1_n1b`, and drop it with
-  `pg_drop_replication_slot()`. Then, connected to the `postgres` database on
-  the replacement node (PostgreSQL can't drop the database a session is
-  connected to), run `DROP DATABASE inventory WITH (FORCE);` and `CREATE
-  DATABASE inventory;`, because `add_node` refuses a database that already
-  holds the tables an earlier attempt restored. Connect to `inventory`, run
+  check each existing node, and each existing node's standby, for a leftover
+  slot named for the replacement node, such as `spk_inventory_n1_sub_n1_n1b`,
+  and drop it with `pg_drop_replication_slot()`. Then, connected to the
+  `postgres` database on the replacement node (PostgreSQL can't drop the
+  database a session is connected to), run
+  `DROP DATABASE inventory WITH (FORCE);` and `CREATE DATABASE inventory;`,
+  because `add_node` refuses a database that already holds the tables an
+  earlier attempt restored. Connect to `inventory`, run
   `CREATE EXTENSION spock;` and `CREATE EXTENSION dblink;`, load `zodan.sql`
   again, and then retry the add.
 
