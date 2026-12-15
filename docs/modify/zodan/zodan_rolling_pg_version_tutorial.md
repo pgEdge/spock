@@ -971,16 +971,21 @@ SELECT spock.sub_enable('sub_n1b_n2b', true);
 - **`add_node` fails at `Phase 11: Presenting final cluster state` with an
   error such as `Subscription sub_n1b_n2 entered terminal state down while
   waiting for replication to become active`.** Under write load, a new
-  subscription's first sync can fail when an apply worker on the origin
-  doesn't pause within `spock.pause_timeout`. The node's log then shows
-  `apply worker on the origin committed at ..., past the snapshot at ...`
-  with the hint `Increase spock.pause_timeout on the origin and retry.`
-  Spock retries the sync itself a few seconds later. Wait about 10 seconds
-  and rerun the status check in
-  [step 2](#rolling-the-update-across-the-cluster). If every subscription
+  subscription's first sync can fail when an apply worker on the replacement
+  node resumes too early. The log of the existing node that holds the
+  subscription (`n2` for `sub_n1b_n2`) then shows `apply worker on the origin
+  committed at ..., past the snapshot at ...` with the hint `Increase
+  spock.pause_timeout on the origin and retry.`; here the origin is the
+  replacement node. Spock retries the sync itself every few seconds, and a
+  retry can fail the same way once or twice before one succeeds; that is
+  normal and needs no action. Wait about 30 seconds and rerun the status check
+  in [step 2](#rolling-the-update-across-the-cluster). If every subscription
   reports `replicating` and the data matches on every node, the add
-  succeeded, so don't remove the node; continue with step 3. If the
-  failure recurs, raise `spock.pause_timeout` on the origin node.
+  succeeded, so don't remove the node; continue with step 3. Under live load,
+  compare only rows written more than a minute ago, or pause the load briefly
+  while you compare. Raising `spock.pause_timeout` on the replacement node
+  before you call `add_node` may make this failure less frequent, but it does
+  not prevent it.
 
 For more information, review the following resources:
 
