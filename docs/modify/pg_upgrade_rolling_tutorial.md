@@ -60,10 +60,14 @@ the next node.
       upgrade and restores them afterwards (steps 2 and 19), and drops
       and recreates the other nodes' subscriptions to the node without
       copying data (steps 3 and 20).
-    - On every node that already runs under Patroni older than 4.1.4,
-      protect Spock's slots before you start. Patroni drops any inactive
-      replication slot it doesn't manage, so while a node is down for its
-      upgrade, the other nodes' Patroni would drop their slots for it:
+    - On every node that already runs under Patroni, protect Spock's slots
+      before you start, whatever the Patroni version. Patroni drops inactive
+      replication slots it doesn't manage, and it leaves alone only slots
+      created with the failover flag, which PostgreSQL 16 doesn't have; so
+      while a node is down for its upgrade, the other nodes' Patroni would
+      drop their slots for it. Add an `ignore_slots` entry for Spock's slots,
+      keeping any entries the cluster already has, because setting
+      `ignore_slots` replaces the whole list:
       `patronictl -c <config> edit-config <scope> --force -s 'ignore_slots=[{type: logical, plugin: spock_output}]'`.
     - While a node is down, the other nodes keep WAL for their
       subscriptions to it. If `max_slot_wal_keep_size` is set, make
@@ -148,7 +152,8 @@ our example. Finish all steps for one node before starting the next.
 
     ```sql
     -- On n2 (sub_n1_n2), then on n3 (sub_n1_n3)
-    SELECT sub_name, sub_replication_sets,
+    SELECT sub_name,
+           coalesce(sub_replication_sets, '{}') AS sub_replication_sets,
            coalesce(sub_forward_origins, '{}') AS sub_forward_origins,
            sub_apply_delay, sub_force_text_transfer,
            coalesce(sub_skip_schema, '{}') AS sub_skip_schema
@@ -499,7 +504,8 @@ our example. Finish all steps for one node before starting the next.
     on the next restart and stop Spock, and the new standby fails to start.
     `ignore_slots` stops Patroni from dropping Spock's slots. If Patroni is
     already running, apply the same settings with
-    `patronictl edit-config <scope> --force -p wal_level=logical -p track_commit_timestamp=on -p max_worker_processes=20 -s 'ignore_slots=[{type: logical, plugin: spock_output}]'`.
+    `patronictl -c /path/to/n1_patroni.yml edit-config n1-cluster --force -p wal_level=logical -p track_commit_timestamp=on -p max_worker_processes=20 -s 'ignore_slots=[{type: logical, plugin: spock_output}]'`,
+    including any `ignore_slots` entries the cluster already has.
     When both members run on one host, give each its own `pgpass` file, as
     above; otherwise they overwrite the shared default file.
 
@@ -602,9 +608,11 @@ our example. Finish all steps for one node before starting the next.
     ```
 
 15. After step 20 recreates the subscriptions, confirm on `n1_standby`
-    (`psql -p 5442 -d inventory`) that Spock's slots have synced; expect the
-    `spk_` rows with `synced = t` and `failover = t`. A primary's slots never
-    show `synced = t`, and `n1` has no Spock slots until step 20:
+    (`psql -p 5442 -d inventory`) that Spock's slots have synced. Every `spk_`
+    slot that `n1` lists must appear on `n1_standby` with `synced = t` and
+    `failover = t`; a name missing from the standby is a slot that won't
+    survive a failover. A primary's slots never show `synced = t`, and `n1`
+    has no Spock slots until step 20:
 
     ```sql
     SELECT slot_name, synced, failover, invalidation_reason
