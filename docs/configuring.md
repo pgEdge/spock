@@ -596,11 +596,11 @@ operating system settings.
 
 If you're using Spock version 5.x, do not set `spock.use_spi = on`. If you
 set `spock.use_spi = on`, the apply workers crash when they start, and the
-server restarts repeatedly. If a node is in that state, set
-`spock.use_spi = off` in `postgresql.conf` (or remove any mention of the
-parameter from the `postgresql.conf` file). Then stop the server with
+server restarts repeatedly. If a node reaches that state, confirm that
+`spock.use_spi` is set to `off` in `postgresql.conf` and
+`postgresql.auto.conf`, and then stop the server with
 `pg_ctl stop -m immediate`, because a normal restart can hang while the
-workers are crashing, and start it again. Replication resumes, including the
-changes made while the node was down. Spock 6 removes this parameter.
+workers are crashing, and start it again. Replication resumes, including
+the changes made while the node was down. Spock 6 removes this parameter.
 
 
