@@ -236,13 +236,27 @@ psql -p 5442 -c "ALTER ROLE postgres WITH PASSWORD '<postgres-password>';"
 ```
 
 Add entries to `/path/to/data/n1b/pg_hba.conf` permitting the standby
-host to open a replication connection and, if you choose the Patroni
-path below, a superuser connection for Patroni's own health checks:
+host to open a replication connection and a connection to `inventory`,
+and, if you choose the Patroni path below, a superuser connection for
+Patroni's own health checks:
 
 ```
 host replication replicator 127.0.0.1/32 md5
+host inventory   replicator 127.0.0.1/32 md5
 host all          postgres   127.0.0.1/32 md5
 ```
+
+Slot synchronization connects as `replicator` to the database named in
+the standby's `primary_conninfo`, so the second entry must name that
+database. The native path below sets `dbname=inventory`. On the Patroni
+path, Patroni writes `primary_conninfo` itself, with the database from
+`postgresql.database` in its configuration (`postgres` by default), so
+use that name in place of `inventory`. With only the `replication`
+entry, streaming works but no slot syncs, and the standby log shows
+`no pg_hba.conf entry for host "127.0.0.1", user "replicator", database "inventory"`.
+The `replicator` role needs no grants beyond `CONNECT` on the database,
+which `PUBLIC` has by default. Reload the replacement node to apply the
+entries:
 
 ```bash
 psql -p 5442 -c "SELECT pg_reload_conf();"
@@ -507,7 +521,12 @@ next.
 
     After Patroni adopts `n1b`, `patronictl list` shows it as pending a
     restart (for settings such as `wal_log_hints`, which `pg_rewind` needs).
-    Restart it with `patronictl restart` when convenient.
+    Restart it when convenient, naming the member; without a member name,
+    Patroni restarts every member of the scope at once:
+
+    ```bash
+    patronictl -c /path/to/n1b_patroni.yml restart n1b-cluster n1b --force
+    ```
 
     `sync_replication_slots` and `hot_standby_feedback` are the two
     settings the native slot sync path needs on a standby; set them on
@@ -730,8 +749,10 @@ next.
     any later `add_node` from a node whose pair has not switched over, and
     run the cluster-wide checks in
     [Verifying the Rollout](#verifying-the-rollout) through such a node.
-    Pointing `new_node_dsn` at a VIP or DNS record, as described above,
-    avoids the problem.
+    If every pair switches over, no such node remains, so keep at least
+    one pair unswitched until you verify the rollout. Pointing
+    `new_node_dsn` at a VIP or DNS record, as described above, avoids the
+    problem.
 
     When the former primary rejoins as a standby, it keeps its old Spock
     slots, and slot synchronization then stops with
@@ -849,7 +870,10 @@ switchover, use the port of the pair's current leader in that node's
 reports each subscription's status. Run these two calls through a node
 whose pair has not switched over. A switched-over node's own catalog
 still holds its original address, so these calls made through it list
-that address and report the node's subscriptions as `down`.
+that address and report the node's subscriptions as `down`. If every
+pair has switched over without a VIP or DNS record in front of it, no
+node is left to run these calls through, so keep at least one pair
+unswitched until the rollout is verified.
 
 The following table describes what to check in the output before
 considering the rollout complete:
@@ -960,7 +984,12 @@ SELECT spock.sub_enable('sub_n1b_n2b', true);
   for the replacement node, such as `spk_inventory_n1_sub_n1_n1b`, and drop it
   with `pg_drop_replication_slot()`. Check the physical standbys of the
   existing nodes the same way. If an old interface still names a former primary
-  that now runs as a standby, `add_node` can create a slot there. Then,
+  that now runs as a standby, `add_node` can create a slot there. You can drop
+  a slot on a standby only if it shows `synced = f` there. Dropping a slot
+  with `synced = t` fails with `ERROR:  cannot drop replication slot` and
+  `DETAIL:  This replication slot is being synchronized from the primary server.`,
+  so drop it on the primary instead. Slot synchronization removes the
+  standby's copy within about 30 seconds; check that it's gone. Then,
   connected to the `postgres` database on the replacement node (PostgreSQL
   can't drop the database a session is connected to), run `DROP DATABASE
   inventory WITH (FORCE);` and `CREATE DATABASE inventory;`, because `add_node`

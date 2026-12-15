@@ -156,8 +156,8 @@ our example. Finish all steps for one node before starting the next.
     `SELECT sub_name FROM spock.subscription;` on each node.
 
 3. Disable `n1`'s own subscriptions, so it stops applying, and wait
-   until `SELECT * FROM spock.sub_show_status();` on `n1` no longer
-   shows any as `replicating`:
+   until `SELECT * FROM spock.sub_show_status();` on `n1` shows every
+   one as `disabled`:
 
     ```sql
     -- On n1, once per subscription
@@ -165,8 +165,13 @@ our example. Finish all steps for one node before starting the next.
     SELECT spock.sub_disable('sub_n3_n1');
     ```
 
+    A subscription still in its initial sync keeps showing
+    `initializing` after `sub_disable` until the copy in progress
+    finishes, which can take several seconds, and its worker can still
+    advance the origin until then.
+
     `pg_upgrade` does not carry Spock's replication origins over, so
-    once the subscriptions are disabled, record where each of `n1`'s
+    once every subscription shows `disabled`, record where each of `n1`'s
     subscriptions has applied up to. A record taken while they still
     apply falls behind, and restoring it re-applies changes. Every row
     must show an LSN; a `NULL` means a subscription with no origin,
@@ -450,10 +455,37 @@ our example. Finish all steps for one node before starting the next.
     through 17 depend on them. They include `sync_replication_slots`
     and `hot_standby_feedback` under `parameters`, the `on_role_change`
     callback, `pgpass`, and the Spock settings and `ignore_slots` entry
-    under `bootstrap.dcs`. `pg_upgrade` preserves roles and their
-    passwords, and step 5 above already copied `pg_hba.conf` forward, so
-    a `replicator` role and its `pg_hba.conf` entry from an existing
-    standby still work unchanged.
+    under `bootstrap.dcs`. Where the config already has one of these
+    keys, set it to the value shown; an existing `off` stays `off`
+    otherwise, and slot synchronization requires both
+    `sync_replication_slots` and `hot_standby_feedback` to be `on`. Keep
+    the rest of the existing configuration.
+
+    `pg_upgrade` preserves roles and their passwords, and step 5 above
+    already copied `pg_hba.conf` forward, so a `replicator` role and its
+    `replication` entry from an existing standby still work for
+    streaming. Slot synchronization also connects as `replicator` to the
+    database named in the standby's `primary_conninfo`. Patroni writes
+    that setting with the database from `postgresql.database` in its
+    configuration (`postgres` by default). With only the `replication`
+    entry, streaming works but no slot syncs, and the standby log shows a
+    `no pg_hba.conf entry for host` error for the `replicator` user and
+    that database. Add an entry for that database to `n1`'s
+    `pg_hba.conf`, with the same method and address as the existing
+    `replication` entry; for example:
+
+    ```
+    host postgres replicator 127.0.0.1/32 scram-sha-256
+    ```
+
+    Then reload `n1`:
+
+    ```bash
+    psql -p 5432 -d postgres -c "SELECT pg_reload_conf();"
+    ```
+
+    The `replicator` role needs no grants beyond `CONNECT` on the
+    database, which `PUBLIC` has by default.
 
     Patroni connects as the superuser named under
     `authentication.superuser`, which must be a role that exists on the
@@ -537,6 +569,8 @@ our example. Finish all steps for one node before starting the next.
     already running, apply the same settings with
     `patronictl -c /path/to/n1_patroni.yml edit-config n1-cluster --force -p wal_level=logical -p track_commit_timestamp=on -p max_worker_processes=20 -p max_connections=<source-node-value> -s 'ignore_slots=[{type: logical, plugin: spock_output}]'`,
     including any `ignore_slots` entries the cluster already has.
+    `max_worker_processes=20` is an example; use the source node's value
+    when it is larger.
     When both members run on one host, give each its own `pgpass` file, as
     above; otherwise they overwrite the shared default file.
 
