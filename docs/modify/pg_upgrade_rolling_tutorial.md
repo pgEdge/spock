@@ -57,15 +57,17 @@ the next node.
       revert to.
     - `pg_upgrade` does not carry Spock's replication origins over, on
       any PostgreSQL version. This procedure records them before the
-      upgrade and restores them afterwards (steps 2 and 19), and drops
+      upgrade and restores them afterwards (steps 3 and 19), and drops
       and recreates the other nodes' subscriptions to the node without
       copying data (steps 3 and 20).
     - On every node that already runs under Patroni, protect Spock's slots
-      before you start, whatever the Patroni version. Patroni drops inactive
-      replication slots it doesn't manage, and it leaves alone only slots
-      created with the failover flag, which PostgreSQL 16 doesn't have; so
-      while a node is down for its upgrade, the other nodes' Patroni would
-      drop their slots for it. Add an `ignore_slots` entry for Spock's slots,
+      before you start, whatever the Patroni version. Patroni drops a
+      replication slot it doesn't manage whenever the slot is inactive, even
+      briefly, and it leaves alone only slots created with the failover flag,
+      which PostgreSQL 16 doesn't have. A plain restart of a node is enough
+      for Patroni to drop Spock's slots on it, and while a node is down for
+      its upgrade, the other nodes' Patroni would drop their slots for it.
+      Add an `ignore_slots` entry for Spock's slots,
       keeping any entries the cluster already has, because setting
       `ignore_slots` replaces the whole list:
       `patronictl -c <config> edit-config <scope> --force -s 'ignore_slots=[{type: logical, plugin: spock_output}]'`.
@@ -134,20 +136,7 @@ our example. Finish all steps for one node before starting the next.
     has a `NULL` `confirmed_flush_lsn`, which is why the query is
     limited to logical slots.
 
-    `pg_upgrade` does not carry Spock's replication origins over, so
-    record where each of `n1`'s subscriptions has applied up to. Every
-    row must show an LSN; a `NULL` means a subscription with no origin,
-    which you must resolve before upgrading:
-
-    ```sql
-    -- On n1
-    SELECT s.sub_name, s.sub_slot_name, o.remote_lsn
-    FROM spock.subscription s
-    LEFT JOIN pg_replication_origin_status o
-           ON o.external_id = s.sub_slot_name;
-    ```
-
-    Also record, on every other node, the definition of its
+    Record, on every other node, the definition of its
     subscription to `n1`, so you can recreate it unchanged in step 20:
 
     ```sql
@@ -174,6 +163,21 @@ our example. Finish all steps for one node before starting the next.
     -- On n1, once per subscription
     SELECT spock.sub_disable('sub_n2_n1');
     SELECT spock.sub_disable('sub_n3_n1');
+    ```
+
+    `pg_upgrade` does not carry Spock's replication origins over, so
+    once the subscriptions are disabled, record where each of `n1`'s
+    subscriptions has applied up to. A record taken while they still
+    apply falls behind, and restoring it re-applies changes. Every row
+    must show an LSN; a `NULL` means a subscription with no origin,
+    which you must resolve before upgrading:
+
+    ```sql
+    -- On n1
+    SELECT s.sub_name, s.sub_slot_name, o.remote_lsn
+    FROM spock.subscription s
+    LEFT JOIN pg_replication_origin_status o
+           ON o.external_id = s.sub_slot_name;
     ```
 
     While `n1` is still running, drop every other node's subscription
@@ -267,6 +271,15 @@ our example. Finish all steps for one node before starting the next.
     ```bash
     /path/to/pg18/bin/initdb -D /path/to/data/n1_new --no-data-checksums
     ```
+
+    `initdb` names the new cluster's install superuser after the
+    operating system user that runs it, and `pg_upgrade` requires it to
+    match the old cluster's; otherwise it stops with
+    `database user "<os-user>" is not the install user`. If the old
+    cluster's install superuser has a different name, for example
+    `postgres` because Patroni bootstrapped the node, add `-U postgres`
+    (or that user's name) to the `initdb` command and to both
+    `pg_upgrade` commands in step 6.
 
     `pg_upgrade` does not carry configuration files forward; the new
     data directory has only the defaults `initdb` wrote. Configure it
@@ -430,15 +443,27 @@ our example. Finish all steps for one node before starting the next.
     against an empty `data_dir`; pointing it at the existing, populated
     directory makes Patroni adopt the running instance as the
     cluster's first member instead. If the node was already under
-    Patroni before this upgrade, update its existing config's
-    `data_dir` and `bin_dir` to the values below instead of writing a
-    new file. `pg_upgrade` preserves roles and their passwords, and
-    step 5 above already copied `pg_hba.conf` forward, so a
-    `replicator` role and its `pg_hba.conf` entry from an existing
+    Patroni before this upgrade, update its existing config instead of
+    writing a new file. Change `data_dir` and `bin_dir` to the values
+    below, and add every other key shown that the config lacks. A
+    config written for PostgreSQL 16 can't have them yet, and steps 13
+    through 17 depend on them. They include `sync_replication_slots`
+    and `hot_standby_feedback` under `parameters`, the `on_role_change`
+    callback, `pgpass`, and the Spock settings and `ignore_slots` entry
+    under `bootstrap.dcs`. `pg_upgrade` preserves roles and their
+    passwords, and step 5 above already copied `pg_hba.conf` forward, so
+    a `replicator` role and its `pg_hba.conf` entry from an existing
     standby still work unchanged.
 
-    **Optional:** set a password on the `postgres` superuser only if
-    one is not already set:
+    Patroni connects as the superuser named under
+    `authentication.superuser`, which must be a role that exists on the
+    node. The examples use `postgres`. If the node has no `postgres`
+    role, use the name of an existing superuser there, in the
+    `ALTER ROLE` command below, and in the `psql -U` commands in steps
+    16 and 17.
+
+    **Optional:** set a password on that superuser only if one is not
+    already set:
 
     ```bash
     psql -p 5432 -c "ALTER ROLE postgres WITH PASSWORD '<postgres-password>';"
@@ -487,6 +512,7 @@ our example. Finish all steps for one node before starting the next.
             max_worker_processes: 20
             max_replication_slots: 10
             max_wal_senders: 10
+            max_connections: 100
     ```
 
     The `bootstrap.dcs` block matters for Spock. The example values for
@@ -498,9 +524,16 @@ our example. Finish all steps for one node before starting the next.
     ignores the values in `postgresql.conf`; without this block it writes
     `wal_level = replica` and `track_commit_timestamp = off`, which take effect
     on the next restart and stop Spock, and the new standby fails to start.
+    Patroni controls `max_connections`, `max_locks_per_transaction`,
+    `max_prepared_transactions`, and `wal_keep_size` the same way, and
+    falls back to its own defaults for them, such as
+    `max_connections = 100`; a node that set a different value takes
+    Patroni's at its next restart, and so does its new standby. Set
+    `max_connections` here to the source node's value, and add any of
+    the other three that the source node changed, with its values.
     `ignore_slots` stops Patroni from dropping Spock's slots. If Patroni is
     already running, apply the same settings with
-    `patronictl -c /path/to/n1_patroni.yml edit-config n1-cluster --force -p wal_level=logical -p track_commit_timestamp=on -p max_worker_processes=20 -s 'ignore_slots=[{type: logical, plugin: spock_output}]'`,
+    `patronictl -c /path/to/n1_patroni.yml edit-config n1-cluster --force -p wal_level=logical -p track_commit_timestamp=on -p max_worker_processes=20 -p max_connections=100 -s 'ignore_slots=[{type: logical, plugin: spock_output}]'`,
     including any `ignore_slots` entries the cluster already has.
     When both members run on one host, give each its own `pgpass` file, as
     above; otherwise they overwrite the shared default file.
@@ -590,6 +623,7 @@ our example. Finish all steps for one node before starting the next.
             max_worker_processes: 20
             max_replication_slots: 10
             max_wal_senders: 10
+            max_connections: 100
     ```
 
     ```bash
@@ -607,12 +641,15 @@ our example. Finish all steps for one node before starting the next.
     slot that `n1` lists must appear on `n1_standby` with `synced = t`,
     `failover = t`, and an empty `invalidation_reason`; a name missing from
     the standby is a slot that won't survive a failover. A primary's slots
-    never show `synced = t`, and `n1` has no Spock slots until step 20:
+    never show `synced = t`, and `n1` has no Spock slots until step 20.
+    The query lists only logical slots, so the physical slot Patroni
+    creates for the other member doesn't appear:
 
     ```sql
     SELECT slot_name, synced, failover, invalidation_reason
     FROM pg_replication_slots
-    WHERE NOT temporary;
+    WHERE NOT temporary
+      AND slot_type = 'logical';
     ```
 
 16. `synchronized_standby_slots` names a Patroni-managed physical
@@ -706,13 +743,13 @@ our example. Finish all steps for one node before starting the next.
     `SELECT sub_name FROM spock.subscription;` on each node before
     repointing them.
 
-19. Put `n1`'s replication origins back where step 2 recorded them,
+19. Put `n1`'s replication origins back where step 3 recorded them,
     before its subscriptions run again. For each subscription, create
     the origin if `pg_upgrade` did not keep it, then advance it to the
     recorded LSN:
 
     ```sql
-    -- On n1, once per row recorded in step 2
+    -- On n1, once per row recorded in step 3
     SELECT pg_replication_origin_create('<sub_slot_name>')
     WHERE NOT EXISTS (SELECT 1 FROM pg_replication_origin
                       WHERE roname = '<sub_slot_name>');
@@ -771,6 +808,10 @@ our example. Finish all steps for one node before starting the next.
       true
     );
     ```
+
+    A subscription can show `initializing` for about 20 seconds after you
+    enable it. Rerun the check until every subscription reports
+    `replicating`.
 
 22. Restore traffic to the node at the load balancer, pooler, or
     application layer.
@@ -852,7 +893,7 @@ considering the rollout complete:
 - **A subscription on the upgraded node fails because its replication
   origin does not exist.** The origin was not restored before the
   subscription was enabled. Disable it, restore the origin as in step
-  19 from the position recorded in step 2, then enable it again.
+  19 from the position recorded in step 3, then enable it again.
 
 - **The application still routes traffic to a node that is down for
   upgrade.** Confirm the load balancer, pooler, or application-level

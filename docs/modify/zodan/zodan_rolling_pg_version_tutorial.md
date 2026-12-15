@@ -306,8 +306,14 @@ Choose one of the following approaches:
         hot_standby_feedback = on
         ```
 
-    5. After starting the standby, confirm on the replacement node that the
-       standby is streaming through its slot; `active` should show `t`:
+    5. Start the standby:
+
+        ```bash
+        /usr/pgsql-18/bin/pg_ctl -D /path/to/data/n1b_standby -l /path/to/data/n1b_standby/logfile start
+        ```
+
+       Then confirm on the replacement node that the standby is streaming
+       through its slot; `active` should show `t`:
 
         ```sql
         SELECT slot_name, active
@@ -377,7 +383,9 @@ next.
 3. If the node being retired runs behind a physical standby for high
    availability, build a matching standby for `n1b` and bring the pair
    under Patroni, then cut over to it. Skip this step if the cluster
-   does not use physical standbys.
+   does not use physical standbys, or if you built `n1b`'s standby by
+   hand on the native path in
+   [Preparing a Replacement Node](#preparing-a-replacement-node).
 
     Patroni and a DCS (Distributed Configuration Store) must be
     installed and reachable from `n1b` and its future standby host
@@ -598,6 +606,10 @@ next.
     WHERE NOT temporary;
     ```
 
+    A newly synced slot shows `temporary = t` for up to about a minute,
+    so the query leaves it out until then. If a name is missing, wait a
+    minute and run the query again.
+
     `synchronized_standby_slots` names a Patroni-managed physical
     slot, and Patroni's auto-created slots are named after the member,
     not the role - the slot named `n1b_standby` only exists while
@@ -691,10 +703,29 @@ next.
     `SELECT sub_name FROM spock.subscription;` on each node before
     repointing them.
 
+    Until you repoint them, the subscriptions can keep reporting
+    `replicating`, because they still decode from the old slots on the
+    demoted former primary, which runs as a standby. `replicating`
+    doesn't show that a subscription has moved, so repoint every
+    subscription to `n1b` after a promotion.
+
+    Once the subscriptions are repointed, drop the old interface on
+    each node that ran `node_add_interface`. While it remains, the next
+    `add_node` and the checks in
+    [Verifying the Rollout](#verifying-the-rollout) still contact the
+    demoted node at the old address. `add_node` named the old interface
+    after the node:
+
+    ```sql
+    SELECT spock.node_drop_interface('n1b', 'n1b');
+    ```
+
     When the former primary rejoins as a standby, it keeps its old Spock
     slots, and slot synchronization then stops with
     `same name slot ... already exists on the standby`. Drop those slots on
-    the rejoined node so they're synchronized again. Drop only the `spk_`
+    the rejoined node so they're synchronized again, but only after you
+    repoint the subscriptions; until then, the subscriptions read from
+    these slots, which stay active. Drop only the `spk_`
     slots whose names exist on the new primary; a logical slot created on the
     standby for its own use also shows `synced = false`, and must stay. The
     `plugin = 'spock_output'` condition also keeps any other program's slot
@@ -797,7 +828,9 @@ CALL spock.show_all_subscription_status(
 );
 ```
 
-Run the `dblink` query once per node, changing the port.
+Run the `dblink` query once per node, changing the port. After a
+switchover, use the port of the pair's current leader, here and in the
+other two calls; for example, use `5452` once `n1b_standby` is promoted.
 `show_all_nodes` lists the nodes; `show_all_subscription_status`
 reports each subscription's status.
 
@@ -827,6 +860,38 @@ SELECT slot_name, synced, failover, invalidation_reason
 FROM pg_replication_slots
 WHERE slot_name LIKE 'spk_%'
   AND NOT temporary;
+```
+
+A newly synced slot shows `temporary = t` for up to about a minute, so
+the query leaves it out until then. If a name is missing, wait a minute
+and run the query again.
+
+With a `zodan.sql` that predates the fix in pgEdge/spock#821, `add_node`
+creates the slots it makes on existing nodes for the replacement node's
+subscriptions without the failover flag. Those slots never reach the
+existing nodes' standbys, and the check above reports them missing even
+after you wait. The repair below is needed only with such a `zodan.sql`.
+For each missing slot, disable the subscription that reads it, on the
+subscriber; for example, for `spk_inventory_n1b_sub_n1b_n2b`:
+
+```sql
+-- On n2b, the subscriber
+SELECT spock.sub_disable('sub_n1b_n2b', true);
+```
+
+Then set the failover flag on Spock's slots on the provider, here `n1b`:
+
+```sql
+-- On n1b, the provider
+SELECT spock.slot_enable_failover();
+```
+
+Then enable the subscription again, and rerun the check on the
+provider's standby:
+
+```sql
+-- On n2b, the subscriber
+SELECT spock.sub_enable('sub_n1b_n2b', true);
 ```
 
 ## Troubleshooting
@@ -873,7 +938,10 @@ WHERE slot_name LIKE 'spk_%'
   a slot that `add_node` created on an existing node before it created the
   matching subscription, so check each existing node for a leftover slot named
   for the replacement node, such as `spk_inventory_n1_sub_n1_n1b`, and drop it
-  with `pg_drop_replication_slot()`. Then, connected to the `postgres` database
+  with `pg_drop_replication_slot()`. Check the physical standbys of the
+  existing nodes the same way. If an old interface still names a former
+  primary that now runs as a standby, `add_node` can create a slot there.
+  Then, connected to the `postgres` database
   on the replacement node (PostgreSQL can't drop the database a session is
   connected to), run `DROP DATABASE inventory WITH (FORCE);` and `CREATE
   DATABASE inventory;`, because `add_node` refuses a database that already
