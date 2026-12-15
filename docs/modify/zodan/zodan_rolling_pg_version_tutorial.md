@@ -295,29 +295,34 @@ Choose one of the following approaches:
         synchronized_standby_slots = 'n1b_standby_slot'
         ```
 
-    4. On the standby itself, point it at the replacement node and
-       enable native slot sync in its `postgresql.conf`. The
+    4. On the standby itself, give it its own port (the base backup copied
+       the replacement node's `port = 5442`), point it at the replacement
+       node, and enable native slot sync in its `postgresql.conf`. The
        `spock.use_native_failover_slots` line must also be in the
        replacement node's own `postgresql.conf` before its first
        start, as on every other node:
 
         ```ini
         spock.use_native_failover_slots = on
+        port = 5452
         sync_replication_slots = on
         primary_conninfo = 'host=127.0.0.1 port=5442 dbname=inventory user=replicator password=<replicator-password>'
         primary_slot_name = 'n1b_standby_slot'
         hot_standby_feedback = on
         ```
 
-    5. After starting the standby, confirm the slot synchronized; each Spock
-       slot should show `synced = t`, `failover = t`, and an empty
-       `invalidation_reason`:
+    5. After starting the standby, confirm on the replacement node that the
+       standby is streaming through its slot; `active` should show `t`:
 
         ```sql
-        SELECT slot_name, synced, failover, invalidation_reason
+        SELECT slot_name, active
         FROM pg_replication_slots
-        WHERE NOT temporary;
+        WHERE slot_name = 'n1b_standby_slot';
         ```
+
+       Spock's slots don't exist until `add_node` runs later in this
+       tutorial, so check that they reached the standby after the add, as
+       described in [Verifying the Rollout](#verifying-the-rollout).
 
 See [Logical Slot Failover (HA Standby)](../../logical_slot_failover.md)
 for the full reference, including the PostgreSQL 15/16 path and
@@ -810,6 +815,24 @@ considering the rollout complete:
 | PostgreSQL version | Every node reports the target version. |
 | Node name | Only `n1b`, `n2b`, and `n3b` remain; no old node is listed. |
 | Subscription status | Every subscription between every pair of nodes reports `replicating`. |
+
+If a replacement node has a physical standby, also confirm that Spock's
+slots reached the standby. On the replacement node, list its Spock slots:
+
+```sql
+SELECT slot_name FROM pg_replication_slots WHERE slot_name LIKE 'spk_%';
+```
+
+Then run the following query on the standby. Every name from the
+replacement node must appear with `synced = t`, `failover = t`, and an
+empty `invalidation_reason`; a missing name is a slot that won't survive
+a failover:
+
+```sql
+SELECT slot_name, synced, failover, invalidation_reason
+FROM pg_replication_slots
+WHERE slot_name LIKE 'spk_%';
+```
 
 ## Troubleshooting
 
