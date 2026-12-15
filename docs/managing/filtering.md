@@ -14,12 +14,12 @@ A simple `row_filter` would look something like `row_filter := 'id > 0'`;
 this filter ensures that only rows where values of `id` column is greater
 than zero are replicated.
 
-You can use a volatile function inside `row_filter` but use caution with
-regard to `writes` as any expression that will do writes could potentially
-throw an error and stop replication.
+On PostgreSQL 17 and earlier, you can use a volatile function inside
+`row_filter`, but use caution with regard to writes; any expression that
+writes could throw an error and stop replication.
 
-On PostgreSQL 18, Spock checks each `row_filter` with the rules that
-PostgreSQL applies to publication row filters. On that version,
+On PostgreSQL 18 and later, Spock checks each `row_filter` with the rules
+that PostgreSQL applies to publication row filters. On those versions,
 `spock.repset_add_table` rejects a filter that uses a volatile or stable
 function, or a user-defined function, operator, type, or collation.
 
