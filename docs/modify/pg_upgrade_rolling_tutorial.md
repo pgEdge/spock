@@ -489,7 +489,10 @@ our example. Finish all steps for one node before starting the next.
             max_wal_senders: 10
     ```
 
-    The `bootstrap.dcs` block matters for Spock. Patroni sets `wal_level`,
+    The `bootstrap.dcs` block matters for Spock. The example values for
+    `max_worker_processes`, `max_replication_slots`, and `max_wal_senders`
+    are minimums; where the source node uses larger values, use those here
+    and in the standby's configuration. Patroni sets `wal_level`,
     `track_commit_timestamp`, `max_worker_processes`, `max_wal_senders`, and
     `max_replication_slots` from the cluster-wide configuration in the DCS and
     ignores the values in `postgresql.conf`; without this block it writes
@@ -601,10 +604,10 @@ our example. Finish all steps for one node before starting the next.
 
 15. After step 20 recreates the subscriptions, confirm on `n1_standby`
     (`psql -p 5442 -d inventory`) that Spock's slots have synced. Every `spk_`
-    slot that `n1` lists must appear on `n1_standby` with `synced = t` and
-    `failover = t`; a name missing from the standby is a slot that won't
-    survive a failover. A primary's slots never show `synced = t`, and `n1`
-    has no Spock slots until step 20:
+    slot that `n1` lists must appear on `n1_standby` with `synced = t`,
+    `failover = t`, and an empty `invalidation_reason`; a name missing from
+    the standby is a slot that won't survive a failover. A primary's slots
+    never show `synced = t`, and `n1` has no Spock slots until step 20:
 
     ```sql
     SELECT slot_name, synced, failover, invalidation_reason
