@@ -481,7 +481,10 @@ left out of the replication set is added again. Before you run the
 transaction, list the partitions' entries in `spock.replication_set_table`
 (`pg_inherits` lists the table's partitions); then, in the same transaction,
 use `spock.repset_remove_partition()` and `spock.repset_add_partition()` to
-restore them.
+restore them. Those two functions take no replication set argument; they act
+on every replication set that contains the parent table, so if the parent is
+in more than one set, check and restore its partitions' entries in each of
+those sets.
 
 In the following example, the transaction removes the table and adds it
 again with the new column list and the row filter that the query returned;
