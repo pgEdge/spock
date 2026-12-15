@@ -474,6 +474,15 @@ WHERE rs.set_name = 'default'
   AND rst.set_reloid = 'public.table_name'::regclass;
 ```
 
+If the table is partitioned, removing it also removes its partitions, and
+adding it again adds every partition with the parent's column list and row
+filter. A partition's own row filter is replaced, and a partition that was
+left out of the replication set is added again. Before you run the
+transaction, list the partitions' entries in `spock.replication_set_table`
+(`pg_inherits` lists the table's partitions); then, in the same transaction,
+use `spock.repset_remove_partition()` and `spock.repset_add_partition()` to
+restore them.
+
 In the following example, the transaction removes the table and adds it
 again with the new column list and the row filter that the query returned;
 leave out `row_filter` if the query returned `NULL`:
@@ -500,7 +509,9 @@ existing values, resynchronize the table on each subscriber with
 Resynchronizing truncates the subscriber's copy of the table, and every
 table that references it with a foreign key, before copying the data again.
 The referencing tables aren't copied again; resynchronize them too, or back
-up their rows first.
+up their rows first. Resynchronizing also replaces data that exists only on
+the subscriber; rows that aren't on the provider are deleted, and columns
+that aren't in the column list lose their values.
 
 ### Partitioned Table Replication
 
