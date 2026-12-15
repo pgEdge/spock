@@ -600,7 +600,8 @@ server restarts repeatedly. If a node reaches that state, confirm that
 `spock.use_spi` is set to `off` in `postgresql.conf` and
 `postgresql.auto.conf`, and then stop the server with
 `pg_ctl stop -m immediate`, because a normal restart can hang while the
-workers are crashing, and start it again. Replication resumes, including
-the changes made while the node was down. Spock 6 removes this parameter.
+workers are crashing, and start it again. When replication resumes, changes
+made while the node was down are propagated across the cluster. Spock 6
+removes this parameter.
 
 
