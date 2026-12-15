@@ -466,7 +466,7 @@ our example. Finish all steps for one node before starting the next.
     already set:
 
     ```bash
-    psql -p 5432 -c "ALTER ROLE postgres WITH PASSWORD '<postgres-password>';"
+    psql -p 5432 -d postgres -c "ALTER ROLE postgres WITH PASSWORD '<postgres-password>';"
     ```
 
     ```yaml
@@ -655,9 +655,11 @@ our example. Finish all steps for one node before starting the next.
       AND slot_type = 'logical';
     ```
 
-    A newly synced slot can take about 10 seconds after step 20 to appear
-    on the standby. If a name is missing, wait a minute and run the query
-    again.
+    While the node is still drained, a newly synced slot can take a
+    minute or more after step 20 to appear on the standby, because a slot
+    can sync only once the remote slot advances. If a name is missing,
+    wait a minute and run the query again. If it is still missing, run
+    the query again after step 22 restores traffic to the node.
 
 16. `synchronized_standby_slots` names a Patroni-managed physical
     slot, and Patroni auto-creates one such slot per standby member -
@@ -695,9 +697,9 @@ our example. Finish all steps for one node before starting the next.
     LOCAL_PORT="5432"
 
     if [ "$ROLE" = "master" ] || [ "$ROLE" = "primary" ]; then
-      psql -p "${LOCAL_PORT}" -U postgres -c \
+      psql -p "${LOCAL_PORT}" -U postgres -d postgres -c \
         "ALTER SYSTEM SET synchronized_standby_slots = '${SIBLING_MEMBER}';"
-      psql -p "${LOCAL_PORT}" -U postgres -c "SELECT pg_reload_conf();"
+      psql -p "${LOCAL_PORT}" -U postgres -d postgres -c "SELECT pg_reload_conf();"
     fi
     ```
 
@@ -705,9 +707,9 @@ our example. Finish all steps for one node before starting the next.
     value by hand now, on `n1` while it is still the leader:
 
     ```bash
-    psql -p 5432 -U postgres -c \
+    psql -p 5432 -U postgres -d postgres -c \
       "ALTER SYSTEM SET synchronized_standby_slots = 'n1_standby';"
-    psql -p 5432 -U postgres -c "SELECT pg_reload_conf();"
+    psql -p 5432 -U postgres -d postgres -c "SELECT pg_reload_conf();"
     ```
 
 18. Plan for a later promotion of `n1_standby`, but don't run the commands
