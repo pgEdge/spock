@@ -307,7 +307,7 @@ Possible causes and solutions include:
 ### Batch Insert Mode Not Activating
 
 Batch insert mode requires `spock.conflict_resolution` to be `error`, which
-Spock 5 doesn't accept, so batch inserts don't take effect in this release.
+Spock 5 doesn't accept, so batch inserts are not supported in this release.
 
 ### Feedback Frequency Issues
 
