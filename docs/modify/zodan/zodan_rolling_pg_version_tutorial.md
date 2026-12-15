@@ -1038,33 +1038,33 @@ the query before you treat the slot as missing.
   clean up as described in the next entry, which also reloads `zodan.sql`,
   before calling `add_node` again.
 
-- **A step fails partway through `add_node`.** If the failure is in the final
-  phase, with `entered terminal state down while waiting for replication to
-  become active`, see the next entry first; the node may be complete.
-  Otherwise, do not retry immediately. Source `zodremove.sql` and call
-  `spock.remove_node()` on the partially added node first, to clear any
-  subscriptions and slots it created. If `remove_node` fails with `Node n1b
-  does not exist in cluster`, the add stopped before it created the node, and
-  if it fails with `Cannot remove the last node from cluster`, the add stopped
-  before it created any subscription; in either case skip the call and continue
-  with the checks below. `remove_node` doesn't stop when it can't drop a
-  subscription on an existing node, so check each existing node with `SELECT
-  sub_name FROM spock.subscription;` and drop any subscription from the
-  replacement node, such as `sub_n1b_n1`, with `spock.sub_drop()`.
-  `remove_node` also can't find a slot that `add_node` created on an existing
-  node before it created the matching subscription, so check each existing
-  node, and each existing node's standby, for a leftover slot named for the
-  replacement node, such as `spk_inventory_n1_sub_n1_n1b`, and drop it with
-  `pg_drop_replication_slot()`. Then, connected to the `postgres` database on
-  the replacement node (PostgreSQL can't drop the database a session is
-  connected to), run `DROP DATABASE inventory WITH (FORCE);` and `CREATE
-  DATABASE inventory;`, because `add_node` refuses a database that already
-  holds the tables an earlier attempt restored. Connect to `inventory`, run
-  `CREATE EXTENSION spock;` and `CREATE EXTENSION dblink;`, load `zodan.sql`
-  again, and then retry the add.
+- **A step fails partway through `add_node`.** If `add_node` failed after
+  printing `Presenting final cluster state`, with `entered terminal state down
+  while waiting for replication to become active`, see the next entry first;
+  the node may be complete. Otherwise, do not retry immediately. Source
+  `zodremove.sql` and call `spock.remove_node()` on the partially added node
+  first, to clear any subscriptions and slots it created. If `remove_node`
+  fails with `Node n1b does not exist in cluster`, the add stopped before it
+  created the node, and if it fails with `Cannot remove the last node from
+  cluster`, the add stopped before it created any subscription; in either case
+  skip the call and continue with the checks below. `remove_node` doesn't stop
+  when it can't drop a subscription on an existing node, so check each existing
+  node with `SELECT sub_name FROM spock.subscription;` and drop any
+  subscription from the replacement node, such as `sub_n1b_n1`, with
+  `spock.sub_drop()`. `remove_node` also can't find a slot that `add_node`
+  created on an existing node before it created the matching subscription, so
+  check each existing node, and each existing node's standby, for a leftover
+  slot named for the replacement node, such as `spk_inventory_n1_sub_n1_n1b`,
+  and drop it with `pg_drop_replication_slot()`. Then, connected to the
+  `postgres` database on the replacement node (PostgreSQL can't drop the
+  database a session is connected to), run `DROP DATABASE inventory WITH
+  (FORCE);` and `CREATE DATABASE inventory;`, because `add_node` refuses a
+  database that already holds the tables an earlier attempt restored. Connect
+  to `inventory`, run `CREATE EXTENSION spock;` and `CREATE EXTENSION dblink;`,
+  load `zodan.sql` again, and then retry the add.
 
-- **`add_node` fails after printing `Presenting final cluster state`, with
-  an error such as `Subscription sub_n1b_n2 entered terminal state down while
+- **`add_node` fails after printing `Presenting final cluster state`, with an
+  error such as `Subscription sub_n1b_n2 entered terminal state down while
   waiting for replication to become active`.** Under write load, a new
   subscription's first sync can fail when an apply worker on the replacement
   node resumes too early. The log of the existing node that holds the
@@ -1072,15 +1072,16 @@ the query before you treat the slot as missing.
   committed at ..., past the snapshot at ...` with the hint `Increase
   spock.pause_timeout on the origin and retry.`; here the origin is the
   replacement node. Spock retries the sync on its own every few seconds, and a
-  retry can fail the same way once or twice before one succeeds; that is
-  normal and needs no action. Wait about 30 seconds, then rerun the status
-  check from step 2. If every subscription reports `replicating` and the
-  replacement node's data matches the source node's, the add succeeded, so do
-  not remove the node; add its tables to the replication sets as described in
-  step 1 and continue with step 2. Under live load, compare only rows written
-  more than a minute ago, or pause the load briefly while you compare.
-  Raising `spock.pause_timeout` on the replacement node before you call
-  `add_node` may make this failure less frequent, but it does not prevent it.
+  retry can fail the same way once or twice before one succeeds; that is normal
+  and needs no action. Wait about 30 seconds, then rerun the status check from
+  step 2. If every subscription reports `replicating` and the replacement
+  node's data matches the source node's, the add succeeded, so do not remove
+  the node; add its tables to the replication sets as described in step 1 and
+  continue with step 2. Under live load, compare only rows written more than a
+  minute ago (in tables with a column that records when each row was written),
+  or pause the load for a few seconds while you compare. Raising
+  `spock.pause_timeout` on the replacement node before you call `add_node` may
+  make this failure less frequent, but it does not prevent it.
 
 For more information, review the following resources:
 
