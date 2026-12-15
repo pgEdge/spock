@@ -768,6 +768,14 @@ our example. Finish all steps for one node before starting the next.
     the pair, repoint each subscription by hand after a promotion,
     from any node whose subscription still points at the old address.
 
+    After a promotion, the former primary keeps its own copies of Spock's
+    slots, which aren't synchronized, and slot synchronization on it stops
+    with `same name slot ... already exists on the standby`. Until you drop
+    those copies on the former primary, or the roles switch back, it gives
+    no slot-failover protection. Drop them only after every subscription has
+    been repointed, as described in step 3 of
+    [Updating the Postgres Version with a Rolling Update](zodan/zodan_rolling_pg_version_tutorial.md#rolling-the-update-across-the-cluster).
+
     `node_add_interface` writes only to the local node catalog; it is
     not replicated. Run it on every node whose subscription you will
     repoint, here `n2` and `n3`, since `sub_alter_interface` looks the
