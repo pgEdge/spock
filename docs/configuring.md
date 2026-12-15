@@ -94,7 +94,8 @@ to the `default_insert_only` replication set.
 
 `spock.batch_inserts` tells Spock to use PostgreSQL's batch insert mode
 when possible. The default is `on`. Spock 5 accepts this parameter, but it
-has no effect; Spock 6 removes this parameter.
+has no effect; Spock 6 removes this parameter. For more information, see
+[Batch Insert Mode](limitations.md#batch-insert-mode).
 
 ### `spock.channel_counters`
 
