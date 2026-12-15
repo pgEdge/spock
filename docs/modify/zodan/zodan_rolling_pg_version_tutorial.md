@@ -74,7 +74,8 @@ separately, as described in [Upgrading Spock](../../upgrading_spock.md).
       After each restart, confirm the setting with
       `SHOW spock.use_native_failover_slots;` on the node and on its
       standby. If a node under Patroni still shows `off`, run
-      `patronictl -c <config> reload <scope>` and restart it again.
+      `patronictl -c <config> reload <scope> --force` and restart it
+      again.
       Restart one node at a time; each restart interrupts that node's
       subscriptions for about 10 seconds.
     - If a step fails partway, do not immediately retry. Confirm every
@@ -603,21 +604,6 @@ next.
       -s 'ignore_slots=[{type: logical, plugin: spock_output}]'
     ```
 
-    After Patroni adopts `n1b`, `patronictl list` shows it as pending a
-    restart (for settings such as `wal_log_hints`, which `pg_rewind` needs,
-    and `spock.use_native_failover_slots` if it wasn't set before the
-    first start). The restart is required, not optional. Restart `n1b`
-    before you source another replacement node from it:
-
-    ```bash
-    patronictl -c /path/to/n1b_patroni.yml restart n1b-cluster n1b --force
-    ```
-
-    Confirm with `SHOW spock.use_native_failover_slots;` on `n1b` that the
-    setting is `on`. If it still shows `off`, run
-    `patronictl -c /path/to/n1b_patroni.yml reload n1b-cluster` and restart
-    `n1b` again.
-
     `spock.use_native_failover_slots` selects the native path and
     must be the same on every node of the cluster;
     `sync_replication_slots` and `hot_standby_feedback` are the two
@@ -637,6 +623,21 @@ next.
     ```bash
     patroni /path/to/n1b_patroni.yml
     ```
+
+    After Patroni adopts `n1b`, `patronictl list` shows it as pending a
+    restart (for settings such as `wal_log_hints`, which `pg_rewind` needs,
+    and `spock.use_native_failover_slots` if it wasn't set before the
+    first start). The restart is required, not optional. Restart `n1b`
+    before you source another replacement node from it:
+
+    ```bash
+    patronictl -c /path/to/n1b_patroni.yml restart n1b-cluster n1b --force
+    ```
+
+    Confirm with `SHOW spock.use_native_failover_slots;` on `n1b` that the
+    setting is `on`. If it still shows `off`, run
+    `patronictl -c /path/to/n1b_patroni.yml reload n1b-cluster --force` and
+    restart `n1b` again.
 
     Then point a second Patroni instance at the same `scope` and DCS
     endpoint, under the member name `n1b_standby`, with an empty
@@ -1062,18 +1063,24 @@ the query before you treat the slot as missing.
   `CREATE EXTENSION spock;` and `CREATE EXTENSION dblink;`, load `zodan.sql`
   again, and then retry the add.
 
-- **`add_node` fails in its last phase with `Subscription sub_n1b_n2
-  entered terminal state down while waiting for replication to become
-  active`.** Under write load, a new subscription's first sync can exceed
-  `spock.pause_timeout`, and a node's log shows `apply worker on the origin
+- **`add_node` fails at `Phase 10: Presenting final cluster state` with an
+  error such as `Subscription sub_n1b_n2 entered terminal state down while
+  waiting for replication to become active`.** Under write load, a new
+  subscription's first sync can fail when an apply worker on the replacement
+  node resumes too early. The log of the existing node that holds the
+  subscription (`n2` for `sub_n1b_n2`) then shows `apply worker on the origin
   committed at ..., past the snapshot at ...` with the hint `Increase
-  spock.pause_timeout on the origin and retry.` Spock retries the sync on
-  its own a few seconds later. Wait, then rerun the status check from step
-  2. If every subscription reports `replicating` and the replacement node's
-  data matches the source node's, the add succeeded, so do not remove the
-  node; add its tables to the replication sets as described in step 1 and
-  continue with step 2. If the error recurs, raise `spock.pause_timeout`
-  on the origin node.
+  spock.pause_timeout on the origin and retry.`; here the origin is the
+  replacement node. Spock retries the sync on its own every few seconds, and a
+  retry can fail the same way once or twice before one succeeds; that is
+  normal and needs no action. Wait about 30 seconds, then rerun the status
+  check from step 2. If every subscription reports `replicating` and the
+  replacement node's data matches the source node's, the add succeeded, so do
+  not remove the node; add its tables to the replication sets as described in
+  step 1 and continue with step 2. Under live load, compare only rows written
+  more than a minute ago, or pause the load briefly while you compare.
+  Raising `spock.pause_timeout` on the replacement node before you call
+  `add_node` may make this failure less frequent, but it does not prevent it.
 
 For more information, review the following resources:
 

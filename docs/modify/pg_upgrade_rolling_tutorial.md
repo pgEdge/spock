@@ -80,11 +80,16 @@ the next node.
       under Patroni, set it with
       `patronictl -c <config> edit-config <scope> --force -p spock.use_native_failover_slots=on`
       and restart with `patronictl -c <config> restart <scope> --force`;
-      on any other node, use `ALTER SYSTEM` and restart PostgreSQL.
+      on any other node, run
+      `ALTER SYSTEM SET spock.use_native_failover_slots = on;` and
+      restart PostgreSQL. `ALTER SYSTEM` is not replicated, so on a
+      standby that isn't under Patroni, run the same command on the
+      standby too (it works on a hot standby) and restart it.
       After each restart, confirm the setting with
       `SHOW spock.use_native_failover_slots;` on the node and on its
       standby. If a node under Patroni still shows `off`, run
-      `patronictl -c <config> reload <scope>` and restart it again.
+      `patronictl -c <config> reload <scope> --force` and restart it
+      again.
     - While a node is down, the other nodes keep WAL for their
       subscriptions to it. If `max_slot_wal_keep_size` is set, make
       sure it allows for the whole upgrade window, or those slots can
@@ -267,10 +272,11 @@ our example. Finish all steps for one node before starting the next.
    into the new cluster itself, so `initdb` needs no encoding or locale
    option. The data checksum setting is not copied and must match the
    old cluster, or `pg_upgrade` stops. Read it from the stopped data
-   directory:
+   directory with the PostgreSQL 16 `pg_controldata`; a newer version
+   prints a CRC warning against the old directory:
 
     ```bash
-    pg_controldata /path/to/data/n1 | grep "checksum version"
+    /path/to/pg16/bin/pg_controldata /path/to/data/n1 | grep "checksum version"
     ```
 
     If the checksum version is `1`, enable checksums:
@@ -488,7 +494,7 @@ our example. Finish all steps for one node before starting the next.
     its name in the following command:
 
     ```bash
-    psql -p 5432 -d postgres -c "ALTER ROLE postgres WITH PASSWORD '<postgres-password>';"
+    psql -p 5432 -U postgres -d postgres -c "ALTER ROLE postgres WITH PASSWORD '<postgres-password>';"
     ```
 
     ```yaml
@@ -606,8 +612,8 @@ our example. Finish all steps for one node before starting the next.
 
     Confirm with `SHOW spock.use_native_failover_slots;` on `n1` that the
     setting is `on`. If it still shows `off`, run
-    `patronictl -c /path/to/n1_patroni.yml reload n1-cluster` and restart
-    `n1` again.
+    `patronictl -c /path/to/n1_patroni.yml reload n1-cluster --force` and
+    restart `n1` again.
 
     Then bring up `n1_standby` as a new member: its old data directory
     holds the old, now-incompatible major version and cannot be
@@ -709,7 +715,7 @@ our example. Finish all steps for one node before starting the next.
     already running, reload it afterwards:
 
     ```bash
-    patronictl -c /path/to/n1_patroni.yml reload n1-cluster
+    patronictl -c /path/to/n1_patroni.yml reload n1-cluster --force
     ```
 
     The following script, deployed on `n1` with `SIBLING_MEMBER` set
