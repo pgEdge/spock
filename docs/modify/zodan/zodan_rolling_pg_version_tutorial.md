@@ -71,6 +71,10 @@ separately, as described in [Upgrading Spock](../../upgrading_spock.md).
       then set the value with
       `patronictl -c <config> edit-config <scope> --force -p spock.use_native_failover_slots=on`
       and restart with `patronictl -c <config> restart <scope> --force`.
+      After each restart, confirm the setting with
+      `SHOW spock.use_native_failover_slots;` on the node and on its
+      standby. If a node under Patroni still shows `off`, run
+      `patronictl -c <config> reload <scope>` and restart it again.
       Restart one node at a time; each restart interrupts that node's
       subscriptions for about 10 seconds.
     - If a step fails partway, do not immediately retry. Confirm every
@@ -302,7 +306,7 @@ Choose one of the following approaches:
        data directory, streaming through that slot:
 
         ```bash
-        pg_basebackup -h 127.0.0.1 -p 5442 -U replicator \
+        /usr/pgsql-18/bin/pg_basebackup -h 127.0.0.1 -p 5442 -U replicator \
           -D /path/to/data/n1b_standby -S n1b_standby_slot -X stream -P
         touch /path/to/data/n1b_standby/standby.signal
         ```
@@ -608,6 +612,11 @@ next.
     ```bash
     patronictl -c /path/to/n1b_patroni.yml restart n1b-cluster n1b --force
     ```
+
+    Confirm with `SHOW spock.use_native_failover_slots;` on `n1b` that the
+    setting is `on`. If it still shows `off`, run
+    `patronictl -c /path/to/n1b_patroni.yml reload n1b-cluster` and restart
+    `n1b` again.
 
     `spock.use_native_failover_slots` selects the native path and
     must be the same on every node of the cluster;
@@ -1027,6 +1036,19 @@ the query before you treat the slot as missing.
   prerequisites above. A timeout can leave subscriptions and slots behind, so
   clean up as described in the next entry, which also reloads `zodan.sql`,
   before calling `add_node` again.
+
+- **`add_node` fails in its last phase with `Subscription sub_n1b_n2
+  entered terminal state down while waiting for replication to become
+  active`.** Under write load, a new subscription's first sync can exceed
+  `spock.pause_timeout`, and a node's log shows `apply worker on the origin
+  committed at ..., past the snapshot at ...` with the hint `Increase
+  spock.pause_timeout on the origin and retry.` Spock retries the sync on
+  its own a few seconds later. Wait, then rerun the status check from step
+  2. If every subscription reports `replicating` and the replacement node's
+  data matches the source node's, the add succeeded, so do not remove the
+  node; add its tables to the replication sets as described in step 1 and
+  continue with step 2. If the error recurs, raise `spock.pause_timeout`
+  on the origin node.
 
 - **A step fails partway through `add_node`.** Do not retry immediately. Source
   `zodremove.sql` and call `spock.remove_node()` on the partially added node

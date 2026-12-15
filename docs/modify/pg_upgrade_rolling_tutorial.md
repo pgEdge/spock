@@ -81,6 +81,10 @@ the next node.
       `patronictl -c <config> edit-config <scope> --force -p spock.use_native_failover_slots=on`
       and restart with `patronictl -c <config> restart <scope> --force`;
       on any other node, use `ALTER SYSTEM` and restart PostgreSQL.
+      After each restart, confirm the setting with
+      `SHOW spock.use_native_failover_slots;` on the node and on its
+      standby. If a node under Patroni still shows `off`, run
+      `patronictl -c <config> reload <scope>` and restart it again.
     - While a node is down, the other nodes keep WAL for their
       subscriptions to it. If `max_slot_wal_keep_size` is set, make
       sure it allows for the whole upgrade window, or those slots can
@@ -484,7 +488,7 @@ our example. Finish all steps for one node before starting the next.
     its name in the following command:
 
     ```bash
-    psql -p 5432 -c "ALTER ROLE postgres WITH PASSWORD '<postgres-password>';"
+    psql -p 5432 -d postgres -c "ALTER ROLE postgres WITH PASSWORD '<postgres-password>';"
     ```
 
     ```yaml
@@ -600,6 +604,11 @@ our example. Finish all steps for one node before starting the next.
     patronictl -c /path/to/n1_patroni.yml restart n1-cluster n1 --force
     ```
 
+    Confirm with `SHOW spock.use_native_failover_slots;` on `n1` that the
+    setting is `on`. If it still shows `off`, run
+    `patronictl -c /path/to/n1_patroni.yml reload n1-cluster` and restart
+    `n1` again.
+
     Then bring up `n1_standby` as a new member: its old data directory
     holds the old, now-incompatible major version and cannot be
     reused. Run Patroni on the standby's own host, pointed at the same
@@ -680,9 +689,11 @@ our example. Finish all steps for one node before starting the next.
       AND NOT temporary;
     ```
 
-    Newly synced slots can take about 10 seconds to appear on the standby
-    after step 20. If a name is missing, wait and rerun the query before you
-    treat the slot as missing.
+    Newly synced slots can take a minute or more to appear on the standby
+    while the node is still drained, because a slot syncs only once the
+    remote slot advances. If a name is missing, wait and rerun the query. If
+    it is still missing, check again after step 22 restores traffic before
+    you treat the slot as missing.
 
 16. `synchronized_standby_slots` names a Patroni-managed physical
     slot, and Patroni auto-creates one such slot per standby member -
@@ -706,7 +717,9 @@ our example. Finish all steps for one node before starting the next.
     `n1_standby` with them set to `n1` and `5442`), sets
     `synchronized_standby_slots` to the other member's name whenever
     this node becomes the primary. Set `SUPERUSER` to the superuser that
-    `authentication.superuser` names in step 12:
+    `authentication.superuser` names in step 12. The script connects to
+    the `postgres` database, because without `-d` `psql` connects to a
+    database named after the user, which might not exist:
 
     ```bash
     #!/bin/bash
@@ -722,9 +735,9 @@ our example. Finish all steps for one node before starting the next.
     SUPERUSER="postgres"
 
     if [ "$ROLE" = "master" ] || [ "$ROLE" = "primary" ]; then
-      psql -p "${LOCAL_PORT}" -U "${SUPERUSER}" -c \
+      psql -p "${LOCAL_PORT}" -U "${SUPERUSER}" -d postgres -c \
         "ALTER SYSTEM SET synchronized_standby_slots = '${SIBLING_MEMBER}';"
-      psql -p "${LOCAL_PORT}" -U "${SUPERUSER}" -c "SELECT pg_reload_conf();"
+      psql -p "${LOCAL_PORT}" -U "${SUPERUSER}" -d postgres -c "SELECT pg_reload_conf();"
     fi
     ```
 
@@ -734,9 +747,9 @@ our example. Finish all steps for one node before starting the next.
     `postgres` if step 12 named another:
 
     ```bash
-    psql -p 5432 -U postgres -c \
+    psql -p 5432 -U postgres -d postgres -c \
       "ALTER SYSTEM SET synchronized_standby_slots = 'n1_standby';"
-    psql -p 5432 -U postgres -c "SELECT pg_reload_conf();"
+    psql -p 5432 -U postgres -d postgres -c "SELECT pg_reload_conf();"
     ```
 
 18. Plan for a later promotion of `n1_standby`, but don't run the commands
