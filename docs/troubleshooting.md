@@ -139,14 +139,9 @@ columns.
 If you encounter unique constraint violations during replication, ensure
 only one `UNIQUE` index or constraint exists on downstream tables.
 
-The error message for deferrable index constraints appears as follows:
-
-```
-ERROR: spock doesn't support index rechecks needed for deferrable indexes
-DETAIL: relation "public"."test_relation" has deferrable indexes: "index1"
-```
-
-To resolve this issue, convert deferrable constraints to non-deferrable:
+Spock skips deferrable unique indexes and constraints when it checks for
+`INSERT` conflicts, so it can't detect conflicts on them. To resolve this
+issue, convert deferrable constraints to non-deferrable:
 
 ```sql
 ALTER TABLE table_name DROP CONSTRAINT constraint_name;
@@ -155,8 +150,9 @@ ALTER TABLE table_name ADD CONSTRAINT constraint_name UNIQUE (column_name);
 
 ### Delta-Apply Column Errors
 
-If you receive a *delta apply column can't operate NULL values* error,
-ensure all Delta-Apply columns have NOT NULL constraints.
+Spock doesn't check for NULL values in Delta-Apply columns, so a NULL value
+can produce an incorrect result or an apply error. Ensure all Delta-Apply
+columns have NOT NULL constraints.
 
 ```sql
 ALTER TABLE table_name ALTER COLUMN column_name SET NOT NULL;
@@ -242,26 +238,15 @@ A NULL result means the parameter does not exist and must not be set.
 
 ### Conflict Resolution Issues
 
-If conflicts are causing replication to stop, check the conflict
-resolution setting with this query:
+To check the conflict resolution setting, use this query:
 
 ```sql
 SHOW spock.conflict_resolution;
 ```
 
-The following values are available:
-
-- `error` - Stop replication on conflict (requires manual resolution).
-- `apply_remote` - Always apply the remote change.
-- `keep_local` - Keep the local version.
-- `last_update_wins` - Keep the version with the newest commit timestamp.
-
-To change the setting, use the following command:
-
-```sql
-ALTER SYSTEM SET spock.conflict_resolution = 'last_update_wins';
-SELECT pg_reload_conf();
-```
+In Spock 5, `last_update_wins` is the only accepted value, so this setting
+doesn't stop replication. If replication stops because of an error, see
+[Exception Handling Behavior](#exception-handling-behavior).
 
 !!! note
 
@@ -292,7 +277,7 @@ SELECT pg_reload_conf();
 You can check the exception log table for details with this query:
 
 ```sql
-SELECT * FROM spock.exception_log ORDER BY timestamp DESC LIMIT 10;
+SELECT * FROM spock.exception_log ORDER BY retry_errored_at DESC LIMIT 10;
 ```
 
 ## Performance Issues
@@ -320,24 +305,8 @@ Possible causes and solutions include:
 
 ### Batch Insert Mode Not Activating
 
-Batch insert mode requires specific conditions to activate automatically.
-
-Check the following requirements:
-
-- Verify batch inserts are enabled with this query:
-
-  ```sql
-  SHOW spock.batch_inserts;
-  ```
-
-- Check that conflict resolution is set to error:
-
-  ```sql
-  SHOW spock.conflict_resolution;
-  ```
-
-- Ensure tables have no INSTEAD OF INSERT or BEFORE INSERT triggers.
-- Batch mode activates after 5+ inserts in a single transaction.
+Batch insert mode requires `spock.conflict_resolution` to be `error`, which
+Spock 5 doesn't accept, so batch inserts don't take effect in this release.
 
 ### Feedback Frequency Issues
 
@@ -478,14 +447,20 @@ remove them from the filter.
 
 If columns are missing after filtering, note the following behaviors:
 
-- System columns (`oid`, `xmin`) cannot be filtered.
+- System columns (`xmin`, `ctid`) cannot be filtered.
 - Dropping a filtered column automatically removes it from the filter.
 - New columns are not automatically included in existing filters.
 
-Update the filter to include new columns with this command:
+Spock has no function that changes the column list of a table that is
+already in a replication set. To include new columns, remove the table from
+the replication set and add it again with the new column list:
 
 ```sql
-SELECT spock.repset_alter_table(
+SELECT spock.repset_remove_table(
+    set_name := 'default',
+    relation := 'public.table_name'
+);
+SELECT spock.repset_add_table(
     set_name := 'default',
     relation := 'public.table_name',
     columns := ARRAY['col1', 'col2', 'new_col']

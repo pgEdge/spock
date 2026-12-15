@@ -50,7 +50,7 @@ Partial secondary unique indexes are permitted, but will be ignored for
 conflict resolution purposes.
 
 `spock.check_all_uc_indexes` is an experimental
-[GUC](https://github.com/pgEdge/spock/blob/main/docs/guc_settings.md) that
+[setting](configuring.md#spockcheck_all_uc_indexes) that
 adds `INSERT` conflict resolution by allowing Spock to consider all unique
 constraints, not just the primary key or replica identity.
 
@@ -60,14 +60,6 @@ Deferrable unique constraints and primary keys are silently skipped during
 INSERT conflict resolution. This means that if your only unique constraint on
 a table is deferrable, INSERT conflicts will not be detected, potentially
 leading to duplicate rows on subscriber nodes.
-
-On the downstream end, spock may also emit the error:
-
-```
-ERROR: spock doesn't support index rechecks needed for deferrable indexes
-DETAIL: relation "public"."test_relation" has deferrable indexes: "index1",
-"index2"
-```
 
 Recommendation: Ensure all tables have at least one non-deferrable unique
 constraint (preferably the primary key) for reliable conflict detection.
@@ -173,17 +165,13 @@ we recommend using the [LOLOR extension](https://github.com/pgEdge/lolor)
 to manage large objects.
 
 Note that DDL limitations apply, so extra care needs to be taken when using
-`replicate_ddl_command()`.
+`spock.replicate_ddl()`.
 
 ## Delta-Apply Column Requirements
 
 Columns configured for Delta-Apply conflict resolution must have a `NOT NULL`
-constraint. If a NULL value is encountered during delta application, the apply
-worker will error with:
-
-```
-ERROR: delta apply column can't operate NULL values
-```
+constraint. Spock doesn't check for NULL values when it applies a delta, so a
+NULL value can produce an incorrect result or cause the apply worker to fail.
 
 Ensure all Delta-Apply columns are defined with `NOT NULL` before enabling
 this feature.
@@ -204,9 +192,8 @@ Row and column filters have the following limitations.
 
 ### System Columns Cannot Be Filtered
 
-System columns (such as `oid` or `xmin`) cannot be used in row filters or
-column filters. Column and row filters work correctly on tables with OIDs,
-but the system columns themselves cannot be filtered.
+System columns (such as `xmin` or `ctid`) cannot be used in row filters or
+column filters.
 
 ### Row Filter Expression Constraints
 
@@ -276,17 +263,8 @@ the replication sets.
 
 ## Batch Insert Mode
 
-Batch insert mode has specific requirements and limitations.
-
-### Batch Insert Activation Requirements
-
-Batch insert mode requires the following conditions:
-
-- The `spock.batch_inserts` parameter must be enabled.
-- The `spock.conflict_resolution` parameter must be set to `error`.
-- Tables must have no `INSTEAD OF INSERT` or `BEFORE INSERT` triggers.
-- Batch mode activates automatically after 5 or more inserts in a single
-  transaction.
+Batch insert mode requires `spock.conflict_resolution` to be `error`, which
+Spock 5 doesn't accept, so batch inserts don't take effect in this release.
 
 ## Spock Schema
 
@@ -307,7 +285,7 @@ Read-only mode has the following limitation.
 ### Read-Only at SQL Level Only
 
 The `spock.readonly` parameter enforces read-only restrictions at the SQL
-level for non-superusers. However, background processes (checkpointer,
+level, for every role. However, background processes (checkpointer,
 background writer, WAL writer, and autovacuum) continue to run and may
 write to disk.
 
@@ -322,8 +300,8 @@ following critical limitation.
 ### Skipped Data Not Replayed or Repaired
 
 The `spock.sub_alter_skiplsn()` operation does not replay or repair
-skipped data. Any changes between the old LSN and the specified LSN are
-permanently ignored by the subscriber.
+skipped data. The subscriber permanently ignores the changes in the skipped
+transaction.
 
 Use this function only when you understand the data implications and accept
 that skipped changes will be lost on the subscriber node.
