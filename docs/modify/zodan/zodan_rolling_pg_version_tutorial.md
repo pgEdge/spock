@@ -874,25 +874,28 @@ WHERE slot_name LIKE 'spk_%'
   a notice, only with `verb := true`, and carries on; the
   subscriptions it then creates do not replicate.
 
-- **`add_node` times out waiting for a sync event on a large
-  database.** Raise the wait budget in your copy of `zodan.sql`, as
-  described under the prerequisites above, load it again, and call
-  `add_node` again.
+- **`add_node` times out waiting for a sync event on a large database.** Raise
+  the wait budget in your copy of `zodan.sql`, as described under the
+  prerequisites above. A timeout can leave subscriptions and slots behind, so
+  clean up as described in the next entry, which also reloads `zodan.sql`,
+  before calling `add_node` again.
 
 - **A step fails partway through `add_node`.** Do not retry immediately. Source
   `zodremove.sql` and call `spock.remove_node()` on the partially added node
   first, to clear any subscriptions and slots it created. If `remove_node`
-  fails with `Cannot remove the last node from cluster`, the add stopped before
-  it created any subscription; skip the call and continue with the checks
-  below. `remove_node` doesn't stop when it can't drop a subscription on an
-  existing node, so check each existing node with `SELECT sub_name FROM
-  spock.subscription;` and drop any subscription from the replacement node,
-  such as `sub_n1b_n1`, with `spock.sub_drop()`. `remove_node` also can't find
-  a slot that `add_node` created on an existing node before it created the
-  matching subscription, so check each existing node for a leftover slot named
-  for the replacement node, such as `spk_inventory_n1_sub_n1_n1b`, and drop it
-  with `pg_drop_replication_slot()`. Then, connected to the `postgres` database
-  on the replacement node (PostgreSQL can't drop the database a session is
+  fails with `Node n1b does not exist in cluster`, the add stopped before it
+  created the node, and if it fails with `Cannot remove the last node from
+  cluster`, the add stopped before it created any subscription; in either case
+  skip the call and continue with the checks below. `remove_node` doesn't stop
+  when it can't drop a subscription on an existing node, so check each existing
+  node with `SELECT sub_name FROM spock.subscription;` and drop any
+  subscription from the replacement node, such as `sub_n1b_n1`, with
+  `spock.sub_drop()`. `remove_node` also can't find a slot that `add_node`
+  created on an existing node before it created the matching subscription, so
+  check each existing node for a leftover slot named for the replacement node,
+  such as `spk_inventory_n1_sub_n1_n1b`, and drop it with
+  `pg_drop_replication_slot()`. Then, connected to the `postgres` database on
+  the replacement node (PostgreSQL can't drop the database a session is
   connected to), run `DROP DATABASE inventory WITH (FORCE);` and `CREATE
   DATABASE inventory;`, because `add_node` refuses a database that already
   holds the tables an earlier attempt restored. Connect to `inventory`, run
