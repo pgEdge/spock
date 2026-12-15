@@ -562,9 +562,12 @@ next.
     ```
 
     Also confirm, on `n1b_standby` (`psql -p 5452`), that Spock's logical
-    slots have synced before relying on the standby for failover; each `spk_`
-    slot should show `synced = t` and `failover = t`. On `n1b` itself,
-    `synced` is always `f`:
+    slots have synced before relying on the standby for failover. First list
+    the `spk_` slots on `n1b` with
+    `SELECT slot_name FROM pg_replication_slots WHERE slot_name LIKE 'spk_%';`;
+    each of those names must appear on `n1b_standby` with `synced = t` and
+    `failover = t`, and a name missing from the standby is a slot that won't
+    survive a failover. On `n1b` itself, `synced` is always `f`:
 
     ```sql
     SELECT slot_name, synced, failover, invalidation_reason
@@ -668,12 +671,16 @@ next.
     When the former primary rejoins as a standby, it keeps its old Spock
     slots, and slot synchronization then stops with
     `same name slot ... already exists on the standby`. Drop those slots on
-    the rejoined node so they're synchronized again:
+    the rejoined node so they're synchronized again. Drop only the slots whose
+    names exist on the new primary; a logical slot created on the standby for
+    its own use also shows `synced = false`, and must stay. In the following
+    example, replace the list with the `spk_` slot names from the new primary:
 
     ```sql
     SELECT pg_drop_replication_slot(slot_name)
     FROM pg_replication_slots
-    WHERE slot_type = 'logical' AND NOT synced;
+    WHERE slot_type = 'logical' AND NOT synced
+      AND slot_name IN ('<slot names from the new primary>');
     ```
 
 4. Move application traffic from `n1` to `n1b`, and confirm no new
@@ -729,8 +736,13 @@ ALTER SYSTEM SET spock.enable_ddl_replication = on;
 SELECT pg_reload_conf();
 ```
 
-`ALTER SYSTEM` isn't copied to physical standbys. Run it on each standby too,
-or, for a Patroni pair, set it in the cluster configuration:
+`ALTER SYSTEM` isn't copied to physical standbys, and a standby built from a
+base backup has the primary's earlier `postgresql.auto.conf`, which can still
+hold `spock.enable_ddl_replication = off`. That file overrides the setting in
+the Patroni configuration, so run the same `ALTER SYSTEM` command on each
+standby too, and confirm the effective value with
+`SHOW spock.enable_ddl_replication;`. For a Patroni pair, you can also set it
+in the cluster configuration:
 
 ```bash
 patronictl -c /path/to/n1b_patroni.yml edit-config n1b-cluster --force \
@@ -806,7 +818,12 @@ considering the rollout complete:
 - **A step fails partway through `add_node`.** Do not retry
   immediately. Source `zodremove.sql` and call `spock.remove_node()`
   on the partially added node first, to clear any subscriptions and
-  slots it created. Then drop and recreate the database on the replacement
+  slots it created. `remove_node` can't find a slot that `add_node` created on
+  an existing node before it created the matching subscription, so also check
+  each existing node for a leftover slot named for the replacement node, such
+  as `spk_inventory_n1_sub_n1_n1b`, and drop it with
+  `pg_drop_replication_slot()`. Then drop and recreate the database on the
+  replacement
   node (`DROP DATABASE inventory WITH (FORCE);`, `CREATE DATABASE
   inventory;`, `CREATE EXTENSION spock;`, and `CREATE EXTENSION dblink;`),
   because `add_node` refuses a database that already holds the tables an
