@@ -309,7 +309,9 @@ Choose one of the following approaches:
         hot_standby_feedback = on
         ```
 
-    5. After starting the standby, confirm the slot synchronized:
+    5. After starting the standby, confirm the slot synchronized; each Spock
+       slot should show `synced = t`, `failover = t`, and an empty
+       `invalidation_reason`:
 
         ```sql
         SELECT slot_name, synced, failover, invalidation_reason
@@ -474,7 +476,10 @@ next.
             max_wal_senders: 10
     ```
 
-    The `bootstrap.dcs` block matters for Spock. Patroni sets `wal_level`,
+    The `bootstrap.dcs` block matters for Spock. The example values for
+    `max_worker_processes`, `max_replication_slots`, and `max_wal_senders`
+    are minimums; where the source node uses larger values, use those here
+    and in the standby's configuration. Patroni sets `wal_level`,
     `track_commit_timestamp`, `max_worker_processes`, `max_wal_senders`, and
     `max_replication_slots` from the cluster-wide configuration in the DCS and
     ignores the values in `postgresql.conf`; without this block it writes
@@ -482,7 +487,9 @@ next.
     on the next restart and stop Spock. Patroni also drops any inactive
     replication slot it doesn't manage, including the slots `add_node` creates
     for the next replacement node; `ignore_slots` protects Spock's slots. If
-    Patroni is already running, apply the same settings with:
+    Patroni is already running, apply the same settings with the following
+    command, adding any `ignore_slots` entries the cluster already has,
+    because setting `ignore_slots` replaces the whole list:
 
     ```bash
     patronictl -c /path/to/n1b_patroni.yml edit-config n1b-cluster --force \
@@ -584,9 +591,10 @@ next.
     slots have synced before relying on the standby for failover. First list
     the `spk_` slots on `n1b` with
     `SELECT slot_name FROM pg_replication_slots WHERE slot_name LIKE 'spk_%';`;
-    each of those names must appear on `n1b_standby` with `synced = t` and
-    `failover = t`, and a name missing from the standby is a slot that won't
-    survive a failover. On `n1b` itself, `synced` is always `f`:
+    each of those names must appear on `n1b_standby` with `synced = t`,
+    `failover = t`, and an empty `invalidation_reason`, and a name missing
+    from the standby is a slot that won't survive a failover. On `n1b`
+    itself, `synced` is always `f`:
 
     ```sql
     SELECT slot_name, synced, failover, invalidation_reason
@@ -834,19 +842,19 @@ considering the rollout complete:
   described under the prerequisites above, load it again, and call
   `add_node` again.
 
-- **A step fails partway through `add_node`.** Do not retry
-  immediately. Source `zodremove.sql` and call `spock.remove_node()`
-  on the partially added node first, to clear any subscriptions and
-  slots it created. `remove_node` can't find a slot that `add_node` created on
-  an existing node before it created the matching subscription, so also check
-  each existing node for a leftover slot named for the replacement node, such
-  as `spk_inventory_n1_sub_n1_n1b`, and drop it with
-  `pg_drop_replication_slot()`. Then drop and recreate the database on the
-  replacement
-  node (`DROP DATABASE inventory WITH (FORCE);`, `CREATE DATABASE
-  inventory;`, `CREATE EXTENSION spock;`, and `CREATE EXTENSION dblink;`),
-  because `add_node` refuses a database that already holds the tables an
-  earlier attempt restored. Then retry the add.
+- **A step fails partway through `add_node`.** Do not retry immediately. Source
+  `zodremove.sql` and call `spock.remove_node()` on the partially added node
+  first, to clear any subscriptions and slots it created. `remove_node` can't
+  find a slot that `add_node` created on an existing node before it created the
+  matching subscription, so also check each existing node for a leftover slot
+  named for the replacement node, such as `spk_inventory_n1_sub_n1_n1b`, and
+  drop it with `pg_drop_replication_slot()`. Then, connected to the `postgres`
+  database on the replacement node (PostgreSQL can't drop the database a
+  session is connected to), run `DROP DATABASE inventory WITH (FORCE);` and
+  `CREATE DATABASE inventory;`, because `add_node` refuses a database that
+  already holds the tables an earlier attempt restored. Connect to `inventory`,
+  run `CREATE EXTENSION spock;` and `CREATE EXTENSION dblink;`, load
+  `zodan.sql` again, and then retry the add.
 
 For more information, review the following resources:
 
