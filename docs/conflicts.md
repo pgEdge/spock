@@ -57,11 +57,11 @@ As a special safety-valve feature, if you ever need to re-set a
 You can configure some Spock extension behaviors with configuration options
 that are set in the `postgresql.conf` file or via `ALTER SYSTEM SET`:
 
-- `spock.conflict_resolution = last_update_wins` sets the resolution method
-  to `last_update_wins` for any detected conflicts between local data and
-  incoming changes; the version of data with newest commit timestamp is
-  kept; note that the `track_commit_timestamp` PostgreSQL setting must also
-  be `enabled`.
+- `spock.conflict_resolution = last_update_wins` resolves conflicts between
+  local data and incoming changes by keeping the version of the row with the
+  newest commit timestamp. In Spock 5, `last_update_wins` is the only
+  accepted value and the default. It requires the PostgreSQL setting
+  `track_commit_timestamp = on`.
 - `spock.conflict_log_level` sets the log level for reporting detected
   conflicts; the default is `LOG`; if the parameter is set to a value lower
   than `log_min_messages`, resolved conflicts are not written to the server
@@ -69,9 +69,11 @@ that are set in the `postgresql.conf` file or via `ALTER SYSTEM SET`:
   setting (see [possible
   values](https://www.postgresql.org/docs/15/runtime-config-logging.html#RUNTIME-CONFIG-SEVERITY-LEVELS));
   this setting is used primarily to suppress logging of conflicts.
-- `spock.batch_inserts` tells Spock to use a batch insert mechanism if
-  possible; the batch mechanism uses PostgreSQL internal batch insert mode
-  (also used by the `COPY` command); the default is `on`.
+- `spock.batch_inserts` tells Spock to use PostgreSQL's batch insert mode,
+  which the `COPY` command also uses, when possible. The default is `on`. In
+  Spock 5, batch inserts take effect only when `spock.conflict_resolution` is
+  `error`, which this release doesn't accept, so this setting currently has
+  no effect.
 
 
 ### Handling `INSERT-RowExists` or `INSERT/INSERT` Conflicts
@@ -83,8 +85,9 @@ row.
 
 By default, when an `INSERT` statement targets a row that already exists,
 Spock detects the conflict and transforms the operation into an `UPDATE`
-statement, applying changes to all columns of the existing row. The event is
-recorded in the `spock.resolutions` table.
+statement, applying changes to all columns of the existing row. When
+`spock.save_resolutions` is `on`, Spock records the event in the
+`spock.resolutions` table.
 
 Extended constraint violation behavior is controlled by the
 `spock.check_all_uc_indexes` parameter. The default value is `off`; when set
@@ -101,8 +104,8 @@ to `on`, Spock will perform the following actions:
 
     If `spock.check_all_uc_indexes` is `enabled`, Spock will resolve only
     the first conflict identified, using Last-Write-Wins logic. If a second
-    conflict occurs, an exception is recorded in the `spock.resolutions`
-    table as either `Keep-Local` or `Apply-Remote`.
+    conflict occurs, the apply fails with an error, and Spock records the
+    exception in the `spock.exception_log` table.
 
     This feature is experimental; enable this feature at your own risk.
 
@@ -111,6 +114,6 @@ to `on`, Spock will perform the following actions:
 
 Given that the purpose of the DELETE statement is to remove the row anyway,
 we do not log these as exceptions, since the desired outcome of removing the
-row has obviously been achieved, one way or the other. Instead
-`DELETE-RowMissing` conflicts are automatically written to the
-`spock.resolutions` table since the desired result has been achieved.
+row has obviously been achieved, one way or the other. Instead, when
+`spock.save_resolutions` is `on`, Spock writes `DELETE-RowMissing` conflicts
+to the `spock.resolutions` table since the desired result has been achieved.

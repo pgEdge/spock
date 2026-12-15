@@ -1,16 +1,18 @@
 # Configuring Spock
 
 Add the following `postgresql.conf` settings on each node in your Spock
-replication scenario before creating the Spock extension:
+replication scenario before creating the Spock extension. The settings enable
+logical replication, load the Spock extension, and turn on commit timestamps,
+which Spock requires to resolve conflicts:
 
-```sql
+```ini
 wal_level = 'logical'
 max_worker_processes = 10   # one per database needed on provider node
                             # one per node needed on subscriber node
 max_replication_slots = 10  # one per node needed on provider node
 max_wal_senders = 10        # one per node needed on provider node
 shared_preload_libraries = 'spock'
-track_commit_timestamp = on # needed for conflict resolution
+track_commit_timestamp = on
 output_plugin_libraries = 'pgoutput, test_decoding, spock_output'
                             # only on servers that have this parameter; see below
 ```
@@ -90,15 +92,18 @@ to the `default_insert_only` replication set.
 
 ### `spock.batch_inserts`
 
-`spock.batch_inserts` tells Spock to use batch insert mechanism if
-possible. The batch mechanism uses Postgres internal batch insert mode which
-is also used by `COPY` command.
+`spock.batch_inserts` tells Spock to use PostgreSQL's batch insert mode,
+which the `COPY` command also uses, when possible. The default is `on`. In
+Spock 5, batch inserts take effect only when `spock.conflict_resolution` is
+set to `error`, which this release doesn't accept, so this setting currently
+has no effect.
 
 ### `spock.channel_counters`
 
 `spock.channel_counters` is a boolean value (the default is `true`) that
-enables or disables the Spock channel statistic information collection. This
-option can only be set when the postmaster starts.
+enables or disables the Spock channel statistic information collection. A
+session reads this setting when it starts and can't change it afterward; a
+change in `postgresql.conf` takes effect for new sessions after a reload.
 
 ### `spock.check_all_uc_indexes`
 
@@ -132,20 +137,13 @@ inadvertently create orphaned foreign key records.
 
 ### `spock.conflict_resolution`
 
-`spock.conflict_resolution` sets the resolution method for any detected
-conflicts between local data and incoming changes. Possible values include:
+`spock.conflict_resolution` sets how Spock resolves conflicts between local
+data and incoming changes. In Spock 5, the only accepted value, and the
+default, is `last_update_wins`: Spock keeps the version of the row with the
+newest commit timestamp, whether that's the local or the remote version.
 
-- `error` - the replication will stop on error if conflict is detected and
-  manual action is needed for resolving.
-- `apply_remote` - always apply the change that's conflicting with local
-  data.
-- `keep_local` - keep the local version of the data and ignore the
-  conflicting change that is coming from the remote node.
-- `last_update_wins` - the version of data with newest commit timestamp
-  will be kept (this can be either local or remote version).
-
-To enable conflict resolution, the `track_commit_timestamp` setting must be
-enabled.
+`last_update_wins` requires `track_commit_timestamp = on`. Spock rejects the
+setting when `track_commit_timestamp` is off.
 
 ### `spock.deny_all_ddl`
 
@@ -178,7 +176,7 @@ an ERROR within a transaction:
   that is written to the WAL log file; when the subscription is enabled,
   replication will resume with the transaction that caused the exception,
   followed by the other queued transactions; you can use the
-  `spock.alter_sub_skip_lsn` function to skip the transaction that caused
+  `spock.sub_alter_skiplsn` function to skip the transaction that caused
   the exception and resume processing with the next transaction in the
   queue.
 
@@ -425,7 +423,7 @@ How long the `spock_failover_slots` worker sleeps between slot-synchronization
 passes, in milliseconds. A smaller value keeps the standby's synchronized slots
 closer to the primary — narrowing the window in which a promotion can find a
 stale slot — at the cost of more frequent sync passes. Default: `1000` (1s).
-Range: `1000`–`3600000`. Settable at runtime with `SIGHUP` (reload).
+Range: `1`–`3600000`. Settable at runtime with `SIGHUP` (reload).
 
 ```ini
 spock.failover_slots_naptime = 1000
@@ -440,8 +438,11 @@ PostgreSQL 17 when native slotsync is not active (either
 
 Shorter retry interval, in milliseconds, used instead of
 `spock.failover_slots_naptime` while the standby has not yet received or fed
-back the WAL a slot needs. Default: `10000` (10s). Range: `1000`–`3600000`.
-Settable at runtime with `SIGHUP` (reload).
+back the WAL a slot needs. Default: `10000` (10s). Range: `1`–`3600000`.
+Settable at runtime with `SIGHUP` (reload). The worker waits for the shorter
+of the two intervals, so this setting shortens the wait only when you set it
+below `spock.failover_slots_naptime`; with the default values it has no
+effect.
 
 ```ini
 spock.failover_slots_feedback_naptime = 10000
@@ -568,8 +569,8 @@ The following configuration values are possible:
 ### `spock.save_resolutions`
 
 `spock.save_resolutions` is a boolean value (the default is `false`) that
-logs all conflict resolutions to the `spock.resolutions` table. This option
-can only be set when the postmaster starts.
+logs all conflict resolutions to the `spock.resolutions` table. You can
+change this option by reloading the server configuration.
 
 ### `spock.stats_max_entries`
 

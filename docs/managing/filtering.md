@@ -18,6 +18,11 @@ You can use a volatile function inside `row_filter` but use caution with
 regard to `writes` as any expression that will do writes could potentially
 throw an error and stop replication.
 
+On PostgreSQL 18, Spock checks each `row_filter` with the rules that
+PostgreSQL applies to publication row filters. On that version,
+`spock.repset_add_table` rejects a filter that uses a volatile or stable
+function, or a user-defined function, operator, type, or collation.
+
 It's worth noting that the `row_filter` is running inside the
 replication session, so session specific expressions such as `CURRENT_USER`
 will have the values of the replication session and not the session that did
