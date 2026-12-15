@@ -104,8 +104,8 @@ our example. Finish all steps for one node before starting the next.
    arriving at it.
 
 2. Make sure every other node has applied everything `n1` committed,
-   and record what the upgrade will lose. With traffic drained, emit a
-   sync event on `n1`:
+   and record the subscription definitions that step 20 recreates. With
+   traffic drained, emit a sync event on `n1`:
 
     ```sql
     -- On n1
@@ -512,7 +512,7 @@ our example. Finish all steps for one node before starting the next.
             max_worker_processes: 20
             max_replication_slots: 10
             max_wal_senders: 10
-            max_connections: 100
+            max_connections: 100   # use the source node's value
     ```
 
     The `bootstrap.dcs` block matters for Spock. The example values for
@@ -527,13 +527,15 @@ our example. Finish all steps for one node before starting the next.
     Patroni controls `max_connections`, `max_locks_per_transaction`,
     `max_prepared_transactions`, and `wal_keep_size` the same way, and
     falls back to its own defaults for them, such as
-    `max_connections = 100`; a node that set a different value takes
-    Patroni's at its next restart, and so does its new standby. Set
+    `max_connections = 100`, and a node that set a different value takes
+    Patroni's. Patroni applies `wal_keep_size` as soon as it adopts the
+    node, and the other three at the node's next restart; the new standby
+    starts with Patroni's values too. Set
     `max_connections` here to the source node's value, and add any of
     the other three that the source node changed, with its values.
     `ignore_slots` stops Patroni from dropping Spock's slots. If Patroni is
     already running, apply the same settings with
-    `patronictl -c /path/to/n1_patroni.yml edit-config n1-cluster --force -p wal_level=logical -p track_commit_timestamp=on -p max_worker_processes=20 -p max_connections=100 -s 'ignore_slots=[{type: logical, plugin: spock_output}]'`,
+    `patronictl -c /path/to/n1_patroni.yml edit-config n1-cluster --force -p wal_level=logical -p track_commit_timestamp=on -p max_worker_processes=20 -p max_connections=<source-node-value> -s 'ignore_slots=[{type: logical, plugin: spock_output}]'`,
     including any `ignore_slots` entries the cluster already has.
     When both members run on one host, give each its own `pgpass` file, as
     above; otherwise they overwrite the shared default file.
@@ -558,7 +560,8 @@ our example. Finish all steps for one node before starting the next.
     ends the pause from step 3 and drops any settings you applied with
     `patronictl edit-config`; record those first with
     `patronictl -c /path/to/n1_patroni.yml show-config n1-cluster` and
-    apply them again once Patroni is running.
+    apply them again once Patroni is running. Leave out the `pause: true`
+    entry that step 3 added; applying it again pauses the scope again.
 
     Whether the node was already under Patroni or is being brought
     under it for the first time, start Patroni on `n1` with the
@@ -623,7 +626,7 @@ our example. Finish all steps for one node before starting the next.
             max_worker_processes: 20
             max_replication_slots: 10
             max_wal_senders: 10
-            max_connections: 100
+            max_connections: 100   # use the source node's value
     ```
 
     ```bash
@@ -651,6 +654,10 @@ our example. Finish all steps for one node before starting the next.
     WHERE NOT temporary
       AND slot_type = 'logical';
     ```
+
+    A newly synced slot can take about 10 seconds after step 20 to appear
+    on the standby. If a name is missing, wait a minute and run the query
+    again.
 
 16. `synchronized_standby_slots` names a Patroni-managed physical
     slot, and Patroni auto-creates one such slot per standby member -
