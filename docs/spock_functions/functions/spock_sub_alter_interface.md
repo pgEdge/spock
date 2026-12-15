@@ -10,7 +10,10 @@ spock.sub_alter_interface (subscription_name name, interface_name name)
 
   - true if the interface was successfully changed.
 
-  - false if the operation fails.
+  - false if the subscription already uses the interface.
+
+  - ERROR if the subscription or interface does not exist or the operation
+    fails.
 
 ### DESCRIPTION
 
@@ -29,7 +32,9 @@ The subscription connection will be restarted using the new interface.
 
 This function writes metadata into the Spock catalogs.
 
-This command must be executed by a superuser.
+Spock doesn't check for superuser privileges when you run this command;
+access is controlled by privileges on schema `spock`. By default, only
+superusers and the role that created the extension can use that schema.
 
 ### ARGUMENTS
 

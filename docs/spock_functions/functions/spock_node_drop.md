@@ -28,8 +28,10 @@ If ifexists is set to false (default), an error is raised when the specified
 node does not exist. If ifexists is true, the function returns false
 instead of raising an error.
 
-This command must be executed by a superuser and modifies Spock catalog
-tables.
+This command modifies Spock catalog tables. Spock doesn't check for
+superuser privileges when you run this command; access is controlled by
+privileges on schema `spock`. By default, only superusers and the role that
+created the extension can use that schema.
 
 ### ARGUMENTS
 

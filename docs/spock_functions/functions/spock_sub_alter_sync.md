@@ -26,6 +26,12 @@ The function accepts the following arguments:
   the function truncates tables before copying, and the default value
   is `false`.
 
+!!! warning
+
+    When `truncate` is `true`, Spock truncates each table with
+    `TRUNCATE ... CASCADE`. This also empties every table that has a foreign
+    key referencing it.
+
 ## Example
 
 In the following example, the `spock.sub_alter_sync()` function synchronizes

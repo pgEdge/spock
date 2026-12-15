@@ -35,7 +35,7 @@ The following user functions are available via the Spock extension:
 | [spock.sub_show_table](functions/spock_sub_show_table.md) | Show subscription tables.
 | [spock.sub_alter_interface](functions/spock_sub_alter_interface.md) | Modify an interface to a subscription.
 | [spock.sub_wait_for_sync](functions/spock_sub_wait_for_sync.md) | Pause until the subscription is synchronized.
-| spock.sub_alter_skiplsn | Skip transactions until the specified lsn.
+| spock.sub_alter_skiplsn | Skip the remote transaction that commits at the specified LSN.
 | spock.sub_alter_sync | Synchronize all missing tables.
 | spock.sub_resync_table | Synchronize a specific table.
 | **Miscellaneous Management Functions** | |
@@ -45,7 +45,7 @@ The following user functions are available via the Spock extension:
 | spock.spock_version_num | Returns the Spock version in a single numeric form: `40010`.
 | spock.get_channel_stats | Returns tuple traffic statistics.
 | spock.get_country | Returns the country code if explicitly set; returns `??` if not set.
-| spock.lag_tracker | Returns a list of slots, with commit_lsn and commit_timestamp for each.
+| spock.lag_tracker | A view, not a function; query it with `SELECT * FROM spock.lag_tracker` to list the last received LSN, commit timestamp, and replication lag for each origin and receiver node.
 | spock.repair_mode | Used to manage the state of replication - If set to `true`, stops replicating statements; when `false`, resumes replication.
 | spock.replicate_ddl | Replicate a specific statement.
 | spock.reset_channel_stats | Reset the channel statistics.

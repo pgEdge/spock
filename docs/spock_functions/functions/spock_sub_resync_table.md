@@ -5,7 +5,7 @@ The `spock.sub_resync_table()` function resynchronizes one existing table.
 ## Synopsis
 
 ```sql
-spock.sub_resync_table(subscription_name name, relation regclass, truncate boolean)
+spock.sub_resync_table(subscription_name name, relation regclass, truncate boolean DEFAULT true)
 ```
 
 ## Description
@@ -18,9 +18,16 @@ The function accepts the following arguments:
 
 - `subscription_name` - The name of an existing subscription.
 - `relation` - The name of an existing table, optionally schema qualified.
-- `truncate` - Truncate the table before synchronization; the default value is
-  `true`. If you do not include the truncate argument, conflicts between
-  existing rows and newly arriving rows may cause errors.
+- `truncate` - When `true` (the default), Spock truncates the table before
+  copying it. If you set `truncate` to `false`, conflicts between existing
+  rows and newly arriving rows may cause errors.
+
+!!! warning
+
+    Spock truncates the table with `TRUNCATE ... CASCADE`. This also empties
+    every table that has a foreign key referencing this table. Check for
+    referencing tables before you resynchronize, or set `truncate` to
+    `false`.
 
 ## Example
 

@@ -11,8 +11,8 @@ synchronize_data boolean)
 
   - true if all tables were successfully added to the replication set.
 
-  - false if the call has invalid parameters, insufficient privileges, or
-    the operation fails.
+  - The function raises an error instead of returning false if the call has
+    invalid parameters or the operation fails.
 
 ### DESCRIPTION
 
@@ -31,7 +31,9 @@ set.
 This function writes metadata into the Spock catalogs to track which tables
 are part of the replication set.
 
-This command must be executed by a superuser.
+Spock doesn't check for superuser privileges when you run this command;
+access is controlled by privileges on schema `spock`. By default, only
+superusers and the role that created the extension can use that schema.
 
 ### ARGUMENTS
 

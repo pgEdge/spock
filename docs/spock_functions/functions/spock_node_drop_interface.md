@@ -10,10 +10,8 @@ spock.node_drop_interface (node_name name, interface_name name)
 
   - true if the interface was dropped successfully.
 
-  - false if the interface does not exist.
-
-  - ERROR if the call has invalid parameters, insufficient privileges, or 
-    the interface cannot be removed.
+  - ERROR if the node or interface does not exist, if a subscription uses
+    the interface, or if the call has invalid parameters.
 
 ### DESCRIPTION
 
@@ -30,7 +28,9 @@ on this interface before attempting to remove it.
 This function writes metadata into the Spock catalogs but does not modify
 PostgreSQL server configuration or networking settings.
 
-This command must be executed by a superuser.
+Spock doesn't check for superuser privileges when you run this command;
+access is controlled by privileges on schema `spock`. By default, only
+superusers and the role that created the extension can use that schema.
 
 ### ARGUMENTS
 

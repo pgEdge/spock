@@ -18,9 +18,9 @@ The `spock.sub_enable()` function enables a subscription.
 The function accepts the following arguments:
 
 - `subscription_name` - The name of an existing subscription.
-- `immediate` - If `true`, the subscription is started immediately; otherwise
-  the subscription will be started only at the end of the current transaction.
-  The default is `false`.
+- `immediate` - If `true`, the function raises an error when you call it
+  inside a transaction block; it has no other effect. In either case, the
+  subscription starts after the transaction commits. The default is `false`.
 
 ## Example
 

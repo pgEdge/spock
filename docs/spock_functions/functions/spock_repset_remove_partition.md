@@ -8,7 +8,10 @@ spock.repset_remove_partition (parent regclass, partition regclass)
 
 ### RETURNS
 
-The number of partitions removed from replication sets as an integer.
+The number of partition and replication set pairs that the function
+processed, as an integer. A partition in two replication sets counts twice.
+When the function removes more than one partition, the count also includes
+partitions that were not members of a replication set.
 
 ### DESCRIPTION
 

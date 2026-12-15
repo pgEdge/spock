@@ -12,7 +12,8 @@ spock.repset_add_seq (
 ### RETURNS
 
     - true if the sequence was successfully added to the replication set.
-    - false if the sequence was already a member of the replication set.
+    - The function raises an error instead of returning false if the
+      sequence is already a member of the replication set or can't be added.
 
 ### DESCRIPTION
 
@@ -28,7 +29,9 @@ synchronized to all subscribers.
 This function updates metadata stored in the Spock catalogs and does not
 modify PostgreSQL configuration.
 
-This command must be executed by a superuser.
+Spock doesn't check for superuser privileges when you run this command;
+access is controlled by privileges on schema `spock`. By default, only
+superusers and the role that created the extension can use that schema.
 
 ### ARGUMENTS
 
