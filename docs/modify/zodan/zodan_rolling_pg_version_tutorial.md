@@ -62,7 +62,17 @@ separately, as described in [Upgrading Spock](../../upgrading_spock.md).
       Spock 5 reads the setting on the subscribing node that creates a
       slot, so a PostgreSQL 16 node with it off creates its slots on a
       replacement node without the failover flag, and they never reach
-      the replacement node's standby.
+      the replacement node's standby. On a node that Patroni doesn't
+      manage, run
+      `ALTER SYSTEM SET spock.use_native_failover_slots = on;` and then
+      restart it with `pg_ctl restart`. On a node under Patroni, first
+      add an `ignore_slots` entry for Spock's slots, as described in
+      step 3 below, so Patroni doesn't drop them during the restart;
+      then set the value with
+      `patronictl -c <config> edit-config <scope> --force -p spock.use_native_failover_slots=on`
+      and restart with `patronictl -c <config> restart <scope> --force`.
+      Restart one node at a time; each restart interrupts that node's
+      subscriptions for about 10 seconds.
     - If a step fails partway, do not immediately retry. Confirm every
       artifact the workflow created has been removed first, as
       described in [Troubleshooting](#troubleshooting) below.
@@ -696,12 +706,13 @@ next.
     ```sql
     SELECT slot_name, synced, failover, invalidation_reason
     FROM pg_replication_slots
-    WHERE NOT temporary;
+    WHERE slot_name LIKE 'spk_%'
+      AND NOT temporary;
     ```
 
     A newly synced slot shows `temporary = t`, so the query leaves it out,
-    for up to about a minute. If a name is missing, wait a minute and
-    rerun the query before you treat the slot as missing.
+    for a minute or two. If a name is missing, wait a minute and rerun the
+    query before you treat the slot as missing.
 
     `synchronized_standby_slots` names a Patroni-managed physical
     slot, and Patroni's auto-created slots are named after the member,
@@ -813,6 +824,27 @@ next.
     SELECT spock.node_drop_interface('n1b', 'n1b');
     ```
 
+    These commands change only the other nodes' catalogs. In `n1b`'s own
+    catalog, `n1b` keeps its original connection string, because that is
+    its local interface, and Spock has no supported way to change it.
+    After a switchover or failover, work around this as follows:
+
+    - Source any later `add_node` from a node whose pair has not switched
+      over. An `add_node` sourced from `n1b` reads the old address from
+      `n1b`'s catalog, tries to create a subscription on the demoted
+      former primary, and fails.
+    - Run the `show_all_nodes` and `show_all_subscription_status` calls in
+      [Verifying the Rollout](#verifying-the-rollout) through a node whose
+      pair has not switched over.
+    - Never run `spock.node_drop_interface()` for `n1b` on `n1b` itself.
+      On Spock 5 the call succeeds but leaves `n1b` pointing at an
+      interface that no longer exists, and
+      `SELECT * FROM spock.sub_show_status();` then fails with
+      `node interface ... not found`.
+
+    A VIP or DNS record in `new_node_dsn`, as described above, avoids
+    this limitation, because the address never changes.
+
     When the former primary rejoins as a standby, it keeps its old Spock
     slots, and slot synchronization then stops with
     `same name slot ... already exists on the standby`. Drop those slots on
@@ -874,7 +906,8 @@ next.
 With `n1` replaced by `n1b`, repeat steps 1 through 4 for `n2` and
 `n3`, sourcing each new node from any node already in the cluster -
 old or new - that runs a PostgreSQL version no newer than the
-replacement node itself.
+replacement node itself. After a switchover or failover, source it from a
+node whose pair has not switched over, as described in step 3.
 
 ## Re-enabling DDL Replication
 
@@ -923,9 +956,13 @@ CALL spock.show_all_subscription_status(
 
 Run the `dblink` query once per node, changing the port. If a Patroni
 switchover has moved a node's primary role, use the port of that pair's
-current leader, as `patronictl list` shows it, here and in the connection
-strings above. `show_all_nodes` lists the nodes;
-`show_all_subscription_status` reports each subscription's status.
+current leader, as `patronictl list` shows it, in the `dblink` query. Run
+`show_all_nodes` and `show_all_subscription_status` through a node whose
+pair has not switched over. A switched-over node's own catalog still holds
+its original address, as described in step 3, so through that node those
+calls show the old address and can report its subscriptions as `down`.
+`show_all_nodes` lists the nodes; `show_all_subscription_status` reports
+each subscription's status.
 
 The following table describes what to check in the output before
 considering the rollout complete:
@@ -955,8 +992,8 @@ WHERE slot_name LIKE 'spk_%'
   AND NOT temporary;
 ```
 
-A newly synced slot shows `temporary = t` for up to about a minute, and the
-query leaves it out until then. If a name is missing, wait a minute and rerun
+A newly synced slot shows `temporary = t` for a minute or two, and the query
+leaves it out until then. If a name is missing, wait a minute and rerun
 the query before you treat the slot as missing.
 
 ## Troubleshooting

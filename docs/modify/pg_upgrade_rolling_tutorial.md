@@ -203,10 +203,10 @@ our example. Finish all steps for one node before starting the next.
     ```
 
     If this node already runs under Patroni, pause it so that
-   manually stopping PostgreSQL below does not trigger an automatic
-   restart - Patroni's own documentation names major-version upgrades
-   as the intended use case for this mode. `--wait` returns only once
-   every member has seen the pause, so the stop below cannot race it:
+    manually stopping PostgreSQL below does not trigger an automatic
+    restart - Patroni's own documentation names major-version upgrades
+    as the intended use case for this mode. `--wait` returns only once
+    every member has seen the pause, so the stop below cannot race it:
 
     ```bash
     patronictl -c /path/to/n1_patroni.yml pause --wait n1-cluster
@@ -531,7 +531,7 @@ our example. Finish all steps for one node before starting the next.
             max_worker_processes: 20
             max_replication_slots: 10
             max_wal_senders: 10
-            max_connections: 100
+            max_connections: 100   # use the source node's value
     ```
 
     The `bootstrap.dcs` block matters for Spock. The example values for
@@ -544,13 +544,14 @@ our example. Finish all steps for one node before starting the next.
     `wal_level = replica` and `track_commit_timestamp = off`, which take effect
     on the next restart and stop Spock, and the new standby fails to start.
     Patroni also controls `max_connections`, `max_locks_per_transaction`,
-    `max_prepared_transactions`, and `wal_keep_size` the same way, falling
-    back to its own defaults (`max_connections = 100`), so set each one the
-    source node changed to the source node's value; a hot standby can't start
-    with a lower `max_connections` than its primary's.
+    `max_prepared_transactions`, and `wal_keep_size`, falling back to its own
+    defaults (`max_connections = 100`). It applies `wal_keep_size` as soon as
+    it adopts the node, and the others at the next restart, so set each one
+    the source node changed to the source node's value; a hot standby can't
+    start with a lower `max_connections` than its primary's.
     `ignore_slots` stops Patroni from dropping Spock's slots. If Patroni is
     already running, apply the same settings with
-    `patronictl -c /path/to/n1_patroni.yml edit-config n1-cluster --force -p wal_level=logical -p track_commit_timestamp=on -p max_worker_processes=20 -p max_connections=100 -s 'ignore_slots=[{type: logical, plugin: spock_output}]'`,
+    `patronictl -c /path/to/n1_patroni.yml edit-config n1-cluster --force -p wal_level=logical -p track_commit_timestamp=on -p max_worker_processes=20 -p max_connections=<source-node-value> -s 'ignore_slots=[{type: logical, plugin: spock_output}]'`,
     including any `ignore_slots` entries the cluster already has.
     When both members run on one host, give each its own `pgpass` file, as
     above; otherwise they overwrite the shared default file.
@@ -575,7 +576,8 @@ our example. Finish all steps for one node before starting the next.
     ends the pause from step 3 and drops any settings you applied with
     `patronictl edit-config`; record those first with
     `patronictl -c /path/to/n1_patroni.yml show-config n1-cluster` and
-    apply them again once Patroni is running.
+    apply them again once Patroni is running, leaving out the
+    `pause: true` from step 3, or the scope is paused again.
 
     Whether the node was already under Patroni or is being brought
     under it for the first time, start Patroni on `n1` with the
@@ -651,7 +653,7 @@ our example. Finish all steps for one node before starting the next.
             max_worker_processes: 20
             max_replication_slots: 10
             max_wal_senders: 10
-            max_connections: 100
+            max_connections: 100   # use the source node's value
     ```
 
     ```bash
@@ -678,6 +680,10 @@ our example. Finish all steps for one node before starting the next.
       AND NOT temporary;
     ```
 
+    Newly synced slots can take about 10 seconds to appear on the standby
+    after step 20. If a name is missing, wait and rerun the query before you
+    treat the slot as missing.
+
 16. `synchronized_standby_slots` names a Patroni-managed physical
     slot, and Patroni auto-creates one such slot per standby member -
     on whichever node is currently primary - named after that standby
@@ -699,7 +705,8 @@ our example. Finish all steps for one node before starting the next.
     to `n1_standby` and `LOCAL_PORT` set to `5432` (and on
     `n1_standby` with them set to `n1` and `5442`), sets
     `synchronized_standby_slots` to the other member's name whenever
-    this node becomes the primary:
+    this node becomes the primary. Set `SUPERUSER` to the superuser that
+    `authentication.superuser` names in step 12:
 
     ```bash
     #!/bin/bash
@@ -712,16 +719,19 @@ our example. Finish all steps for one node before starting the next.
     ROLE="$2"
     SIBLING_MEMBER="n1_standby"
     LOCAL_PORT="5432"
+    SUPERUSER="postgres"
 
     if [ "$ROLE" = "master" ] || [ "$ROLE" = "primary" ]; then
-      psql -p "${LOCAL_PORT}" -U postgres -c \
+      psql -p "${LOCAL_PORT}" -U "${SUPERUSER}" -c \
         "ALTER SYSTEM SET synchronized_standby_slots = '${SIBLING_MEMBER}';"
-      psql -p "${LOCAL_PORT}" -U postgres -c "SELECT pg_reload_conf();"
+      psql -p "${LOCAL_PORT}" -U "${SUPERUSER}" -c "SELECT pg_reload_conf();"
     fi
     ```
 
 17. The callback only fires on a future promotion, so set the initial
-    value by hand now, on `n1` while it is still the leader:
+    value by hand now, on `n1` while it is still the leader. Connect as
+    the superuser that `authentication.superuser` names, in place of
+    `postgres` if step 12 named another:
 
     ```bash
     psql -p 5432 -U postgres -c \
