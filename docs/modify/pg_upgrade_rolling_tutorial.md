@@ -675,7 +675,7 @@ our example. Finish all steps for one node before starting the next.
     already running, reload it afterwards:
 
     ```bash
-    patronictl -c /path/to/n1_patroni.yml reload n1-cluster
+    patronictl -c /path/to/n1_patroni.yml reload n1-cluster --force
     ```
 
     The following script, deployed on `n1` with `SIBLING_MEMBER` set
