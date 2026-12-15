@@ -694,15 +694,18 @@ next.
     When the former primary rejoins as a standby, it keeps its old Spock
     slots, and slot synchronization then stops with
     `same name slot ... already exists on the standby`. Drop those slots on
-    the rejoined node so they're synchronized again. Drop only the slots whose
-    names exist on the new primary; a logical slot created on the standby for
-    its own use also shows `synced = false`, and must stay. In the following
-    example, replace the list with the `spk_` slot names from the new primary:
+    the rejoined node so they're synchronized again. Drop only the `spk_`
+    slots whose names exist on the new primary; a logical slot created on the
+    standby for its own use also shows `synced = false`, and must stay. The
+    `plugin = 'spock_output'` condition also keeps any other program's slot
+    that happens to share a name. In the following example, replace the list
+    with the `spk_` slot names from the new primary:
 
     ```sql
     SELECT pg_drop_replication_slot(slot_name)
     FROM pg_replication_slots
     WHERE slot_type = 'logical' AND NOT synced
+      AND plugin = 'spock_output'
       AND slot_name IN ('<slot names from the new primary>');
     ```
 
