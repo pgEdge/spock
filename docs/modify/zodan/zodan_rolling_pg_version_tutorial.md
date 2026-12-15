@@ -825,7 +825,8 @@ a failover:
 ```sql
 SELECT slot_name, synced, failover, invalidation_reason
 FROM pg_replication_slots
-WHERE slot_name LIKE 'spk_%';
+WHERE slot_name LIKE 'spk_%'
+  AND NOT temporary;
 ```
 
 ## Troubleshooting
@@ -861,17 +862,21 @@ WHERE slot_name LIKE 'spk_%';
 
 - **A step fails partway through `add_node`.** Do not retry immediately. Source
   `zodremove.sql` and call `spock.remove_node()` on the partially added node
-  first, to clear any subscriptions and slots it created. `remove_node` can't
-  find a slot that `add_node` created on an existing node before it created the
-  matching subscription, so also check each existing node for a leftover slot
-  named for the replacement node, such as `spk_inventory_n1_sub_n1_n1b`, and
-  drop it with `pg_drop_replication_slot()`. Then, connected to the `postgres`
-  database on the replacement node (PostgreSQL can't drop the database a
-  session is connected to), run `DROP DATABASE inventory WITH (FORCE);` and
-  `CREATE DATABASE inventory;`, because `add_node` refuses a database that
-  already holds the tables an earlier attempt restored. Connect to `inventory`,
-  run `CREATE EXTENSION spock;` and `CREATE EXTENSION dblink;`, load
-  `zodan.sql` again, and then retry the add.
+  first, to clear any subscriptions and slots it created. `remove_node` doesn't
+  stop when it can't drop a subscription on an existing node, so check each
+  existing node with `SELECT sub_name FROM spock.subscription;` and drop any
+  subscription from the replacement node, such as `sub_n1b_n1`, with
+  `spock.sub_drop()`. `remove_node` also can't find a slot that `add_node`
+  created on an existing node before it created the matching subscription, so
+  check each existing node for a leftover slot named for the replacement node,
+  such as `spk_inventory_n1_sub_n1_n1b`, and drop it with
+  `pg_drop_replication_slot()`. Then, connected to the `postgres` database on
+  the replacement node (PostgreSQL can't drop the database a session is
+  connected to), run `DROP DATABASE inventory WITH (FORCE);` and `CREATE
+  DATABASE inventory;`, because `add_node` refuses a database that already
+  holds the tables an earlier attempt restored. Connect to `inventory`, run
+  `CREATE EXTENSION spock;` and `CREATE EXTENSION dblink;`, load `zodan.sql`
+  again, and then retry the add.
 
 For more information, review the following resources:
 
