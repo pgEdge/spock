@@ -244,8 +244,8 @@ To check the conflict resolution setting, use this query:
 SHOW spock.conflict_resolution;
 ```
 
-In Spock 5, `last_update_wins` is the only accepted value, so this setting
-doesn't stop replication. If replication stops because of an error, see
+In Spock 5, `last_update_wins` is the only accepted value. If replication
+stops because of an error, see
 [Exception Handling Behavior](#exception-handling-behavior).
 
 !!! note
