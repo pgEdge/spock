@@ -968,8 +968,8 @@ SELECT spock.sub_enable('sub_n1b_n2b', true);
   EXTENSION spock;` and `CREATE EXTENSION dblink;`, load `zodan.sql` again, and
   then retry the add.
 
-- **`add_node` fails at `Phase 11: Presenting final cluster state` with an
-  error such as `Subscription sub_n1b_n2 entered terminal state down while
+- **`add_node` fails after printing `Presenting final cluster state`, with
+  an error such as `Subscription sub_n1b_n2 entered terminal state down while
   waiting for replication to become active`.** Under write load, a new
   subscription's first sync can fail when an apply worker on the replacement
   node resumes too early. The log of the existing node that holds the
