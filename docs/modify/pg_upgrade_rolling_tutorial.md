@@ -192,10 +192,10 @@ our example. Finish all steps for one node before starting the next.
     ```
 
     If this node already runs under Patroni, pause it so that
-   manually stopping PostgreSQL below does not trigger an automatic
-   restart - Patroni's own documentation names major-version upgrades
-   as the intended use case for this mode. `--wait` returns only once
-   every member has seen the pause, so the stop below cannot race it:
+    manually stopping PostgreSQL below does not trigger an automatic
+    restart - Patroni's own documentation names major-version upgrades
+    as the intended use case for this mode. `--wait` returns only once
+    every member has seen the pause, so the stop below cannot race it:
 
     ```bash
     patronictl -c /path/to/n1_patroni.yml pause --wait n1-cluster
