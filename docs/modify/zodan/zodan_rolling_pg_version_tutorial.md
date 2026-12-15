@@ -603,7 +603,8 @@ next.
     ```sql
     SELECT slot_name, synced, failover, invalidation_reason
     FROM pg_replication_slots
-    WHERE NOT temporary;
+    WHERE slot_name LIKE 'spk_%'
+      AND NOT temporary;
     ```
 
     A newly synced slot shows `temporary = t` for up to about a minute,
@@ -720,6 +721,18 @@ next.
     SELECT spock.node_drop_interface('n1b', 'n1b');
     ```
 
+    The pair itself keeps the old address. In the catalog on
+    `n1b_standby`, the local interface for `n1b` still holds port `5442`,
+    and Spock has no supported way to change it. Never run
+    `node_drop_interface` for a node on that node itself; it can leave
+    the node pointing at an interface that no longer exists, and status
+    calls then fail with `node interface ... not found`. Instead, source
+    any later `add_node` from a node whose pair has not switched over, and
+    run the cluster-wide checks in
+    [Verifying the Rollout](#verifying-the-rollout) through such a node.
+    Pointing `new_node_dsn` at a VIP or DNS record, as described above,
+    avoids the problem.
+
     When the former primary rejoins as a standby, it keeps its old Spock
     slots, and slot synchronization then stops with
     `same name slot ... already exists on the standby`. Drop those slots on
@@ -781,7 +794,8 @@ next.
 With `n1` replaced by `n1b`, repeat steps 1 through 4 for `n2` and
 `n3`, sourcing each new node from any node already in the cluster -
 old or new - that runs a PostgreSQL version no newer than the
-replacement node itself.
+replacement node itself. After a switchover, don't source a new node
+from the switched-over pair; see step 3.
 
 ## Re-enabling DDL Replication
 
@@ -829,10 +843,13 @@ CALL spock.show_all_subscription_status(
 ```
 
 Run the `dblink` query once per node, changing the port. After a
-switchover, use the port of the pair's current leader, here and in the
-other two calls; for example, use `5452` once `n1b_standby` is promoted.
+switchover, use the port of the pair's current leader in that node's
+`dblink` query; for example, use `5452` once `n1b_standby` is promoted.
 `show_all_nodes` lists the nodes; `show_all_subscription_status`
-reports each subscription's status.
+reports each subscription's status. Run these two calls through a node
+whose pair has not switched over. A switched-over node's own catalog
+still holds its original address, so these calls made through it list
+that address and report the node's subscriptions as `down`.
 
 The following table describes what to check in the output before
 considering the rollout complete:
