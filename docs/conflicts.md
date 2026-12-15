@@ -70,11 +70,9 @@ that are set in the `postgresql.conf` file or via `ALTER SYSTEM SET`:
   setting (see [possible
   values](https://www.postgresql.org/docs/15/runtime-config-logging.html#RUNTIME-CONFIG-SEVERITY-LEVELS));
   this setting is used primarily to suppress logging of conflicts.
-- `spock.batch_inserts` tells Spock to use PostgreSQL's batch insert mode,
-  which the `COPY` command also uses, when possible. The default is `on`. In
-  Spock 5, batch inserts take effect only when `spock.conflict_resolution` is
-  `error`, which this release doesn't accept, so this setting currently has
-  no effect.
+- `spock.batch_inserts` tells Spock to use PostgreSQL's batch insert mode
+  when possible. The default is `on`. Spock 5 accepts this parameter, but it
+  has no effect; Spock 6 removes this parameter.
 
 
 ### Handling `INSERT-RowExists` or `INSERT/INSERT` Conflicts
