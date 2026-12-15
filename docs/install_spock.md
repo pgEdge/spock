@@ -42,20 +42,20 @@ that you can build from source code distributed at the GitHub project page.
 The Spock extension must be built on a version-specific build of Postgres
 that is patched to provide hooks so `spock` can access the Postgres engine.
 
-Before you build, install the Postgres build tools (`bison`, `flex`, and
-`pkg-config`) and the jansson development package, which Spock's `spockctrl`
-utility needs. On Enterprise Linux 9, `jansson-devel` is in the CRB
-repository, so enable it first:
+Before you build, install `git`, `patch`, the Postgres build tools
+(`bison`, `flex`, and `pkg-config`), and the jansson development package,
+which Spock's `spockctrl` utility needs. On Enterprise Linux 9,
+`jansson-devel` is in the CRB repository, so the following command enables it
+for the install:
 
 ```bash
-sudo dnf config-manager --set-enabled crb
-sudo dnf install -y jansson-devel bison flex
+sudo dnf install -y --enablerepo=crb jansson-devel bison flex patch git
 ```
 
 On Ubuntu and Debian, use the following command:
 
 ```bash
-sudo apt-get install -y libjansson-dev pkg-config bison flex
+sudo apt-get install -y libjansson-dev pkg-config bison flex patch git
 ```
 
 To patch the Postgres source code, download the source code from the
@@ -85,11 +85,14 @@ export PATH=/path/to/pg/bin:$PATH
 ```
 
 Then, move into the `spock` directory, and use a build process much like
-any other Postgres extension:
+any other Postgres extension. If Postgres is installed in a directory that
+you can't write to, run `make install` with `sudo`; because `sudo` resets
+`PATH`, pass `PG_CONFIG` to it:
 
 ```bash
+cd spock
 make
-make install
+sudo make install PG_CONFIG=$(command -v pg_config)
 ```
 
 

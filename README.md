@@ -107,7 +107,7 @@ For more information about the Spock extension's advanced functionality, visit [
 
 You will need to build the Spock extension on a patched PostgreSQL source tree to which you have applied version-specific `.diff` files from the `spock/patches/Postgres-version` directory. The high-level steps to build Postgres and the spock extension are:
 
-1. Install the Postgres build tools (`bison`, `flex`, and `pkg-config`) and the jansson development package (`jansson-devel` from the CRB repository on Enterprise Linux 9, or `libjansson-dev` on Debian and Ubuntu), and get the [Postgres source](https://www.postgresql.org/docs/current/install-getsource.html).
+1. Install `git`, `patch`, the Postgres build tools (`bison`, `flex`, and `pkg-config`), and the jansson development package (`jansson-devel` from the CRB repository on Enterprise Linux 9, or `libjansson-dev` on Debian and Ubuntu), and get the [Postgres source](https://www.postgresql.org/docs/current/install-getsource.html).
 
 2. In the Postgres source directory, clone the `v5_STABLE` branch of the `pgedge/spock` repository:
 
@@ -123,7 +123,9 @@ You will need to build the Spock extension on a patched PostgreSQL source tree t
 
    `export PATH=/path/to/pg/bin:$PATH`
 
-6. Next, `make` and then `make install` spock.
+6. Next, move into the `spock` directory, run `make`, and then install Spock. If Postgres is installed in a directory you can't write to, use `sudo`, and pass `PG_CONFIG` because `sudo` resets `PATH`:
+
+   `cd spock && make && sudo make install PG_CONFIG=$(command -v pg_config)`
 
 7. Then, update your Postgres `postgresql.conf` file, setting:
 
