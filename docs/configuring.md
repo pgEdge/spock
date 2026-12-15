@@ -594,10 +594,9 @@ operating system settings.
 
 ### `spock.use_spi`
 
-If you're using Spock version 5.x, do not set `spock.use_spi = on`. The
-setting requires the `error` conflict resolver, which Spock 5 disables; if
-you set `spock.use_spi = on`, the apply workers crash when they start, and
-the server restarts repeatedly. If a node is in that state, set
+If you're using Spock version 5.x, do not set `spock.use_spi = on`. If you
+set `spock.use_spi = on`, the apply workers crash when they start, and the
+server restarts repeatedly. If a node is in that state, set
 `spock.use_spi = off` in `postgresql.conf` (or remove any mention of the
 parameter from the `postgresql.conf` file). Then stop the server with
 `pg_ctl stop -m immediate`, because a normal restart can hang while the
