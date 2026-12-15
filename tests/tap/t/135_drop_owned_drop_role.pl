@@ -170,9 +170,10 @@ is(role_count(2, 'owned_r3'), '1', 'the role is still on n2');
 is(table_count(2, 'owned_t3'), '1', 'and so is its table');
 
 # Dropped on n2 alone, with automatic DDL replication off in the session.
+# The table is in a replication set, so DROP OWNED needs CASCADE then.
 psql_or_bail(2,
     "SET spock.enable_ddl_replication = off; " .
-    "DROP OWNED BY owned_r3; DROP ROLE owned_r3");
+    "DROP OWNED BY owned_r3 CASCADE; DROP ROLE owned_r3");
 is(role_count(2, 'owned_r3'), '0', 'the role is gone on n2');
 is(table_count(2, 'owned_t3'), '0', 'the table is gone on n2');
 

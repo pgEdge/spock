@@ -1,5 +1,5 @@
--- Dropping a table or sequence takes it out of its replication sets, whatever
--- statement drops it and with or without CASCADE.
+-- A drop that takes a table or sequence out of a replication set uses the
+-- RESTRICT or CASCADE of the statement that runs, not of an earlier one.
 SELECT * FROM spock_regress_variables()
 \gset
 
@@ -40,44 +40,61 @@ $$;
 SELECT drop_membership_setup();
 SELECT * FROM drop_membership_members();
 \c :provider_dsn
+SHOW spock.enable_ddl_replication;
 SET client_min_messages = warning;
 DROP OWNED BY drop_membership_owner CASCADE;
 RESET client_min_messages;
 SELECT * FROM drop_membership_members();
 SELECT count(*) FROM pg_class WHERE relname IN ('dm_t1', 'dm_t2');
 
--- DROP OWNED ... RESTRICT, also after a DROP ... CASCADE in the session.
+-- DROP OWNED without CASCADE fails, also after a DROP ... CASCADE in the
+-- session.
 GRANT CREATE ON SCHEMA public TO drop_membership_owner;
 SELECT drop_membership_setup();
 CREATE TABLE public.dm_other (id int PRIMARY KEY);
 \c :provider_dsn
 DROP TABLE public.dm_other CASCADE;
-SET client_min_messages = warning;
-DROP OWNED BY drop_membership_owner RESTRICT;
-RESET client_min_messages;
+-- The error names the first table it finds, so only its code is shown.
+DO $$
+BEGIN
+	DROP OWNED BY drop_membership_owner;
+EXCEPTION WHEN dependent_objects_still_exist THEN
+	RAISE NOTICE 'DROP OWNED: %', SQLSTATE;
+END;
+$$;
+DO $$
+BEGIN
+	DROP OWNED BY drop_membership_owner RESTRICT;
+EXCEPTION WHEN dependent_objects_still_exist THEN
+	RAISE NOTICE 'DROP OWNED RESTRICT: %', SQLSTATE;
+END;
+$$;
 SELECT * FROM drop_membership_members();
-SELECT count(*) FROM pg_class WHERE relname IN ('dm_t1', 'dm_t2');
 
--- DROP TABLE without CASCADE.
-GRANT CREATE ON SCHEMA public TO drop_membership_owner;
-SELECT drop_membership_setup();
-\c :provider_dsn
-SHOW spock.enable_ddl_replication;
+-- DROP TABLE without CASCADE fails too.
+\set VERBOSITY terse
 DROP TABLE public.dm_t1;
+\set VERBOSITY default
 SELECT * FROM drop_membership_members();
 
--- A serial column: its drop also drops the sequence.
+-- A serial column: its drop also drops the sequence, which needs the
+-- CASCADE of the ALTER TABLE when the sequence is in a replication set.
 CREATE TABLE public.dm_serial (id serial, k int PRIMARY KEY);
 SELECT spock.repset_add_seq('drop_membership', 'public.dm_serial_id_seq');
 SELECT * FROM drop_membership_members();
+CREATE TABLE public.dm_other (id int PRIMARY KEY);
 \c :provider_dsn
+DROP TABLE public.dm_other CASCADE;
+\set VERBOSITY terse
 ALTER TABLE public.dm_serial DROP COLUMN id;
+ALTER TABLE public.dm_serial DROP COLUMN id CASCADE;
+\set VERBOSITY default
 SELECT * FROM drop_membership_members();
 DROP TABLE public.dm_serial;
 
--- A column that a row filter uses is different: the table stays, so its
--- drop needs the CASCADE of the statement, and only of that statement.
-CREATE TABLE public.dm_filter (id int PRIMARY KEY, v int, spare int);
+-- A column that a row filter uses: its drop takes the table out of the set
+-- while the table stays, and needs CASCADE as well.
+CREATE TABLE public.dm_filter (id int PRIMARY KEY, v int);
 SELECT spock.repset_add_table('drop_membership', 'public.dm_filter',
 	row_filter := 'v > 0');
 CREATE TABLE public.dm_other (id int PRIMARY KEY);
@@ -85,17 +102,16 @@ CREATE TABLE public.dm_other (id int PRIMARY KEY);
 \set VERBOSITY terse
 DROP TABLE public.dm_other CASCADE;
 ALTER TABLE public.dm_filter DROP COLUMN v;
--- The CASCADE of another command in the statement does not count.
-ALTER TABLE public.dm_filter DROP COLUMN spare CASCADE, DROP COLUMN v;
--- Automatic DDL replication does not add a CASCADE.
-SET spock.enable_ddl_replication = on;
-ALTER TABLE public.dm_filter DROP COLUMN v;
-RESET spock.enable_ddl_replication;
 \set VERBOSITY default
 SELECT * FROM drop_membership_members();
-SELECT count(*) FROM pg_attribute
-WHERE attrelid = 'public.dm_filter'::regclass AND attname = 'spare';
-\c :provider_dsn
+-- With automatic DDL replication the statement counts as CASCADE.  It is
+-- rolled back, so nothing is sent to the subscriber.
+BEGIN;
+SET LOCAL spock.enable_ddl_replication = on;
+SET LOCAL client_min_messages = warning;
+ALTER TABLE public.dm_filter DROP COLUMN v;
+SELECT * FROM drop_membership_members();
+ROLLBACK;
 \set VERBOSITY terse
 ALTER TABLE public.dm_filter DROP COLUMN v CASCADE;
 \set VERBOSITY default
@@ -111,9 +127,6 @@ SELECT spock.repset_add_table('drop_membership', 'public.dm_reffilter',
 \c :provider_dsn
 \set VERBOSITY terse
 DROP TABLE public.dm_ref;
-SET spock.enable_ddl_replication = on;
-DROP TABLE public.dm_ref;
-RESET spock.enable_ddl_replication;
 \set VERBOSITY default
 SELECT * FROM drop_membership_members();
 SELECT count(*) FROM pg_class WHERE relname = 'dm_ref';
@@ -123,30 +136,13 @@ DROP TABLE public.dm_ref CASCADE;
 SELECT * FROM drop_membership_members();
 DROP TABLE public.dm_reffilter;
 
--- The sequence of a serial column goes with the column.  When a row filter
--- of another table uses the sequence, the CASCADE has to be on that column.
-CREATE TABLE public.dm_owner (id serial, k int PRIMARY KEY, spare int);
-CREATE TABLE public.dm_seqfilter (id int PRIMARY KEY);
-SELECT spock.repset_add_table('drop_membership', 'public.dm_seqfilter',
-	row_filter := $$'public.dm_owner_id_seq'::regclass IS NOT NULL$$);
-\c :provider_dsn
-\set VERBOSITY terse
-ALTER TABLE public.dm_owner DROP COLUMN id, DROP COLUMN spare CASCADE;
-\set VERBOSITY default
-SELECT * FROM drop_membership_members();
-\set VERBOSITY terse
-ALTER TABLE public.dm_owner DROP COLUMN id CASCADE, DROP COLUMN spare;
-\set VERBOSITY default
-SELECT * FROM drop_membership_members();
-DROP TABLE public.dm_owner;
-DROP TABLE public.dm_seqfilter;
-
--- With automatic DDL replication, DROP OWNED stays on this node, and says so.
+-- With automatic DDL replication, DROP OWNED stays on this node, and says
+-- so.  It counts as CASCADE, as DROP TABLE does.
 SELECT count(*) AS queued_before FROM spock.queue
 \gset
 SET spock.enable_ddl_replication = on;
 SET client_min_messages = warning;
-DROP OWNED BY drop_membership_owner CASCADE;
+DROP OWNED BY drop_membership_owner;
 RESET client_min_messages;
 RESET spock.enable_ddl_replication;
 SELECT count(*) - :queued_before AS queued FROM spock.queue;

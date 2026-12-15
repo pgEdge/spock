@@ -67,14 +67,11 @@ since 6.0.0-beta.2 and will be removed at general availability.  The
   missing slot.  The error's hint gives the command that creates the slot.
   Enabling such a subscription also fails now if the provider cannot be
   reached.
-* Dropping a table or sequence now always takes it out of its replication
-  sets, whatever statement drops it and with or without `CASCADE`.  Before,
-  `DROP OWNED BY ... CASCADE` could fail on a table in a replication set,
-  and with `spock.enable_ddl_replication` off `DROP TABLE` needed
-  `CASCADE`.  A drop that takes a table which stays out of its replication
-  set, of a column or of another table that its row filter uses, needs
-  `CASCADE`, with automatic DDL replication on as well.  See *AutoDDL
-  improvements* in the 6.0.0 notes.
+* A drop that takes a table or sequence out of a replication set now uses
+  the `CASCADE` of the statement that runs.  Before, `DROP OWNED BY` and
+  `ALTER TABLE ... DROP COLUMN` used the option of the last `DROP` in the
+  session, so `DROP OWNED BY ... CASCADE` could fail on a table in a
+  replication set.  See *AutoDDL improvements* in the 6.0.0 notes.
 * `DROP OWNED` is no longer replicated by automatic DDL replication, and
   gives a warning that says so.  Run it on every node before `DROP ROLE`.
   See *AutoDDL improvements* in the 6.0.0 notes.
@@ -581,21 +578,18 @@ AutoDDL has been refactored and hardened:
   is on, and so is `CREATE EXTENSION ... CASCADE` of an extension that
   requires lolor.  `spock.replicate_ddl()` refuses these statements for
   lolor.
-* **Dropping a table or sequence always takes it out of its replication
-  sets**, whatever statement drops it and with or without `CASCADE`.
-  Before, only `DROP TABLE` and the like passed their `CASCADE` on; any
-  other statement, such as `DROP OWNED BY` or `ALTER TABLE ... DROP COLUMN`
-  on a serial column, used the option of the last `DROP` in the session,
-  so `DROP OWNED BY ... CASCADE` could fail on a replicated table.  As a
-  result, with `spock.enable_ddl_replication` off, `DROP TABLE` without
-  `CASCADE` on a table in a replication set now succeeds with a NOTICE,
-  where it failed before.
-
-  A drop that takes a table out of its replication set while the table
-  stays still needs `CASCADE`: the drop of a column that its row filter
-  uses, or of another table that its row filter refers to.  That now holds
-  with `spock.enable_ddl_replication` on as well, where a `DROP TABLE` was
-  treated as `CASCADE` before.
+* **`DROP OWNED BY` and `ALTER TABLE ... DROP COLUMN` use their own
+  `CASCADE` for replication set membership.**  A table or sequence in a
+  replication set can be dropped only with `CASCADE`, or with
+  `spock.enable_ddl_replication` on.  Only `DROP TABLE` and the like passed
+  their `CASCADE` on; any other statement that drops a relation or a
+  column used the option of the last `DROP` in the session.  So `DROP
+  OWNED BY ... CASCADE` could fail on a replicated table in a new session,
+  and `ALTER TABLE ... DROP COLUMN` without `CASCADE` could take a table
+  out of its replication set after an unrelated `DROP ... CASCADE`.  Now
+  each statement uses its own option, and one that has none counts as
+  `RESTRICT`.  With `spock.enable_ddl_replication` on, `DROP OWNED BY` and
+  `ALTER TABLE` are treated as `CASCADE`, as `DROP TABLE` already was.
 * **`DROP OWNED` is no longer replicated.**  What a role owns differs from
   node to node, so each peer would drop its own objects of the role.
   AutoDDL runs the statement only where it is issued, with a WARNING

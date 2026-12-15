@@ -284,9 +284,11 @@ The following types of DDL statements are not replicated:
       The `DROP ROLE` is then applied.
     - With `transdiscard` (the default) or `discard`, the `DROP ROLE` is
       recorded in `spock.exception_log` and skipped, so the role stays on
-      that node. Run `DROP OWNED` and then `DROP ROLE` there, with
-      `spock.enable_ddl_replication` set to `off` in that session, so the
-      `DROP ROLE` is not sent to nodes where the role is already gone.
+      that node. Run `DROP OWNED ... CASCADE` and then `DROP ROLE` there,
+      with `spock.enable_ddl_replication` set to `off` in that session, so
+      the `DROP ROLE` is not sent to nodes where the role is already gone.
+      With the setting off, `DROP OWNED` needs `CASCADE` to drop a table
+      that is in a replication set.
 
   To send `DROP OWNED` to the other nodes on purpose, use
   `spock.replicate_ddl()`.
