@@ -42,6 +42,22 @@ that you can build from source code distributed at the GitHub project page.
 The Spock extension must be built on a version-specific build of Postgres
 that is patched to provide hooks so `spock` can access the Postgres engine.
 
+Before you build, install the Postgres build tools (`bison`, `flex`, and
+`pkg-config`) and the jansson development package, which Spock's `spockctrl`
+utility needs. On Enterprise Linux 9, `jansson-devel` is in the CRB
+repository, so enable it first:
+
+```bash
+sudo dnf config-manager --set-enabled crb
+sudo dnf install -y jansson-devel bison flex
+```
+
+On Ubuntu and Debian, use the following command:
+
+```bash
+sudo apt-get install -y libjansson-dev pkg-config bison flex
+```
+
 To patch the Postgres source code, download the source code from the
 [Postgres project](https://www.postgresql.org/ftp/source/), and move into
 the source directory. Then, clone the `spock` directory:
@@ -50,11 +66,12 @@ the source directory. Then, clone the `spock` directory:
 git clone --branch v5_STABLE https://github.com/pgEdge/spock.git
 ```
 
-Then, apply the `.diff` files from the `spock/patches/version` directory
-that match your build version. To apply a patch, use the command:
+Then, apply every patch for your PostgreSQL major version from the
+`spock/patches/<version>` directory, in the numeric order of their prefixes.
+In the following example, the command applies the PostgreSQL 18 patches:
 
 ```bash
-patch -p1 < path_to_patch/patch_name
+for p in spock/patches/18/*.diff; do patch -p1 < "$p"; done
 ```
 
 After applying version-specific patches, you can configure, `make`, and
@@ -66,10 +83,6 @@ file to your `PATH` variable:
 ```bash
 export PATH=/path/to/pg/bin:$PATH
 ```
-
-Before invoking `make` and `make install`, install the 
-[jansson library](https://jansson.readthedocs.io/en/1.1/gettingstarted.html) to meet
-Spock prerequisites.
 
 Then, move into the `spock` directory, and use a build process much like
 any other Postgres extension:
@@ -145,8 +158,9 @@ Note on replication origin states:
   subscriptions; set this to at least the number of subscriptions plus some
   headroom (similar sizing to `max_replication_slots`).
 
-After modifying the Postgres parameters, use your OS-specific command to
-restart the Postgres server:
+After modifying the Postgres parameters, restart the Postgres server. For a
+source build, use `pg_ctl -D /path/to/data restart`; for a packaged
+installation, use your OS-specific command:
 
 ```bash
 $ sudo systemctl restart postgresql-18

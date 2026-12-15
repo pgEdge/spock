@@ -107,23 +107,21 @@ For more information about the Spock extension's advanced functionality, visit [
 
 You will need to build the Spock extension on a patched PostgreSQL source tree to which you have applied version-specific `.diff` files from the `spock/patches/Postgres-version` directory. The high-level steps to build Postgres and the spock extension are:
 
-1. Get the [Postgres source](https://www.postgresql.org/docs/current/install-getsource.html).
+1. Install the Postgres build tools (`bison`, `flex`, and `pkg-config`) and the jansson development package (`jansson-devel` from the CRB repository on Enterprise Linux 9, or `libjansson-dev` on Debian and Ubuntu), and get the [Postgres source](https://www.postgresql.org/docs/current/install-getsource.html).
 
-2. Copy the patch files to the base repository; the patches for each Postgres version are in a version-specific subdirectory of the [spock repo](https://github.com/pgEdge/spock/tree/v5_STABLE/patches).  Then, apply each patch, use the command:
-
-  `patch -p1 < path_to_patch/patch_name`
-
-   Note that you must apply the patches in the numerical order designated by their prefixes in the `spock` repository (for example, `pg16-015-patch-name`, then `pg16-025-patch-name`, then `pg16-030-patch-name`).
-
-3. `configure`, `make`, and `make install` the Postgres server as described in the [PostgreSQL documentation](https://www.postgresql.org/docs/current/install-make.html).
-
-4. When the build completes, add the directory that contains your `pg_config` file to your `PATH` variable:
-
-  `export PATH=/path/to/pg/bin:$PATH`
-
-5. Then, clone the `v5_STABLE` branch of the `pgedge/spock` repository:
+2. In the Postgres source directory, clone the `v5_STABLE` branch of the `pgedge/spock` repository:
 
    `git clone --branch v5_STABLE https://github.com/pgEdge/spock.git`
+
+3. Apply every patch for your Postgres major version from the version-specific subdirectory of the [spock repo](https://github.com/pgEdge/spock/tree/v5_STABLE/patches), in the numerical order designated by their prefixes (for example, `pg16-015-patch-name`, then `pg16-025-patch-name`, then `pg16-030-patch-name`). For PostgreSQL 18, for example:
+
+   `for p in spock/patches/18/*.diff; do patch -p1 < "$p"; done`
+
+4. `configure`, `make`, and `make install` the Postgres server as described in the [PostgreSQL documentation](https://www.postgresql.org/docs/current/install-make.html).
+
+5. When the build completes, add the directory that contains your `pg_config` file to your `PATH` variable:
+
+   `export PATH=/path/to/pg/bin:$PATH`
 
 6. Next, `make` and then `make install` spock.
 
