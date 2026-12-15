@@ -30,7 +30,9 @@ each sequence is propagated to subscribers.
 This function writes metadata into the Spock catalogs to track which
 sequences are part of the replication set.
 
-This command must be executed by a superuser.
+Spock doesn't check for superuser privileges when you run this command;
+access is controlled by privileges on schema `spock`. By default, only
+superusers and the role that created the extension can use that schema.
 
 **Warning:** If you're deploying a multi-master replication scenario, we
 recommend that you not add sequences to a replication set. Instead, use

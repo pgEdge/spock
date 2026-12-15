@@ -12,7 +12,9 @@ spock.repset_remove_table (
 ### RETURNS
 
     - true if the table was successfully removed from the replication set.
-    - false if the table was not a member of the replication set.
+    - The function raises an error instead of returning false if the table
+      is not a member of the replication set. For a partition that is not a
+      member, the function returns true without raising an error.
 
 ### DESCRIPTION
 
@@ -26,7 +28,9 @@ whether all child partitions are also removed from the replication set.
 This function updates metadata stored in the Spock catalogs and does not
 modify the PostgreSQL configuration.
 
-This command must be executed by a superuser.
+Spock doesn't check for superuser privileges when you run this command;
+access is controlled by privileges on schema `spock`. By default, only
+superusers and the role that created the extension can use that schema.
 
 ### ARGUMENTS
 

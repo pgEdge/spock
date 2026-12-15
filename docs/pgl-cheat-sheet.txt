@@ -62,16 +62,16 @@ pglogical.replication_set_remove_sequence
 spock.repset_remove_seq
 
 pglogical.alter_subscription_synchronize
-spock.sub_sync
+spock.sub_alter_sync
 
 pglogical.alter_subscription_resynchronize_table
 spock.sub_resync_table
 
 pglogical.synchronize_sequence
-spock.seq_sync
+spock.sync_seq
 
 pglogical.show_subscription_table
-spock.show_sub_table
+spock.sub_show_table
 
 pglogical.wait_for_subscription_sync_complete
 spock.sub_wait_for_sync

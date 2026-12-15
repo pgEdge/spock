@@ -16,7 +16,8 @@ spock.repset_add_table (
 ### RETURNS
 
     - true if the table was successfully added to the replication set.
-    - false if the table was already a member of the replication set.
+    - The function raises an error instead of returning false if the table
+      is already a member of the replication set or can't be added.
 
 ### DESCRIPTION
 
@@ -39,7 +40,9 @@ child partitions are automatically included in the replication set.
 This function writes metadata into the Spock catalogs and does not modify
 PostgreSQL configuration.
 
-This command must be executed by a superuser.
+Spock doesn't check for superuser privileges when you run this command;
+access is controlled by privileges on schema `spock`. By default, only
+superusers and the role that created the extension can use that schema.
 
 ### ARGUMENTS
 
@@ -96,7 +99,7 @@ rows:
         row_filter := 'balance > 0');
 
 **WARNING: Use caution when synchronizing data with a valid row filter.**
-Using `sync_data=true` with a valid `row_filter` is usually a one_time
-operation for a table. Executing it again with a modified `row_filter`
-won't synchronize data to subscriber. You may need to call
-`spock.alter_sub_resync_table()` to fix it.
+Using `synchronize_data=true` with a valid `row_filter` is usually a
+one_time operation for a table. Executing it again with a modified
+`row_filter` won't synchronize data to subscriber. You may need to call
+`spock.sub_resync_table()` to fix it.

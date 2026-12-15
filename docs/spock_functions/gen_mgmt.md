@@ -5,11 +5,11 @@ You can use the following settings to manage your replication clusters.
 | Command  | Description
 |----------|-------------
 | [spock.get_country](functions/spock_get_country.md) | Returns the country code configured for the node. |
-| [spock.max_proto_version](functions/spock_max_proto_version.md) | Returns the maximum protocol version supported by Spock. |
-| [spock.min_proto_version](functions/spock_min_proto_version.md) | Returns the minimum protocol version supported by Spock. |
+| [spock.spock_max_proto_version](functions/spock_max_proto_version.md) | Returns the maximum protocol version supported by Spock. |
+| [spock.spock_min_proto_version](functions/spock_min_proto_version.md) | Returns the minimum protocol version supported by Spock. |
 | [spock.node_info](functions/spock_node_info.md) | Returns information about the local Spock node. |
-| [spock.version](functions/spock_version.md) | Returns the version string of the Spock extension. |
-| [spock.version_num](functions/spock_version_num.md) | Returns the version number of Spock as an integer. |
+| [spock.spock_version](functions/spock_version.md) | Returns the version string of the Spock extension. |
+| [spock.spock_version_num](functions/spock_version_num.md) | Returns the version number of Spock as an integer. |
 
 ## spock.get_country
 
@@ -17,9 +17,10 @@ Use `spock.get_country` to retrieve the country code configured for the node.
 
 `spock.get_country()`
 
-Returns the `spock.country` property that was set during node creation. You
-can modify the property after configuration; modification requires a server
-restart to apply the change.
+Returns the value of the `spock.country` configuration parameter. This
+parameter is unrelated to the `country` argument of `spock.node_create`. The
+default value is `??`, and you can change the parameter by reloading the
+server configuration.
 
 This function retrieves the value of the spock.country configuration
 parameter for the current session. The country code is typically used in
@@ -29,12 +30,12 @@ rules.
 
 This function takes no arguments.
 
-## spock.max_proto_version
+## spock.spock_max_proto_version
 
-Use `spock.max_proto_version` to retrieve the maximum protocol version
+Use `spock.spock_max_proto_version` to retrieve the maximum protocol version
 supported by Spock.
 
-`spock.max_proto_version()`
+`spock.spock_max_proto_version()`
 
 Returns the maximum protocol version supported by the Spock extension.
 
@@ -50,12 +51,12 @@ different Spock releases.
 
 This function takes no arguments.
 
-## spock.min_proto_version
+## spock.spock_min_proto_version
 
-Use `spock.min_proto_version` to retrieve the minimum protocol version
+Use `spock.spock_min_proto_version` to retrieve the minimum protocol version
 supported by Spock.
 
-`spock.min_proto_version()`
+`spock.spock_min_proto_version()`
 
 Returns the minimum protocol version supported by the Spock extension.
 
@@ -83,11 +84,12 @@ optional descriptive fields that were set during node creation.
 
 This function takes no arguments.
 
-## spock.version
+## spock.spock_version
 
-Use `spock.version` to retrieve the version string of the Spock extension.
+Use `spock.spock_version` to retrieve the version string of the Spock
+extension.
 
-`spock.version()`
+`spock.spock_version()`
 
 Returns the version number of the Spock extension.
 
@@ -97,12 +99,12 @@ string. The version string typically follows semantic versioning format
 
 This function takes no arguments.
 
-## spock.version_num
+## spock.spock_version_num
 
-Use `spock.version_num` to retrieve the version number of Spock as an
+Use `spock.spock_version_num` to retrieve the version number of Spock as an
 integer.
 
-`spock.version_num()`
+`spock.spock_version_num()`
 
 Returns the version number of the Spock extension as an integer.
 

@@ -32,7 +32,9 @@ You can selectively disable specific operation types when creating the set.
 This function writes metadata into the Spock catalogs but does not alter any
 PostgreSQL server configuration.
 
-This command must be executed by a superuser.
+Spock doesn't check for superuser privileges when you run this command;
+access is controlled by privileges on schema `spock`. By default, only
+superusers and the role that created the extension can use that schema.
 
 ### ARGUMENTS
 

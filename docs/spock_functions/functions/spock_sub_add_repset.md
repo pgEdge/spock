@@ -10,7 +10,9 @@ spock.sub_add_repset (subscription_name name, replication_set name)
 
   - true if the replication set was successfully added.
 
-  - false if the operation fails.
+  - false if the subscription already includes the replication set.
+
+  - ERROR if the subscription does not exist or the operation fails.
 
 ### DESCRIPTION
 
@@ -29,7 +31,9 @@ This function writes metadata into the Spock catalogs.
 
 Returns NULL if any argument is NULL.
 
-This command must be executed by a superuser.
+Spock doesn't check for superuser privileges when you run this command;
+access is controlled by privileges on schema `spock`. By default, only
+superusers and the role that created the extension can use that schema.
 
 ### ARGUMENTS
 
