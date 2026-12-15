@@ -266,7 +266,7 @@ Choose one of the following approaches:
        data directory, streaming through that slot:
 
         ```bash
-        pg_basebackup -h 127.0.0.1 -p 5442 -U replicator \
+        /usr/pgsql-18/bin/pg_basebackup -h 127.0.0.1 -p 5442 -U replicator \
           -D /path/to/data/n1b_standby -S n1b_standby_slot -X stream -P
         touch /path/to/data/n1b_standby/standby.signal
         ```
@@ -965,6 +965,20 @@ SELECT spock.sub_enable('sub_n1b_n2b', true);
   holds the tables an earlier attempt restored. Connect to `inventory`, run
   `CREATE EXTENSION spock;` and `CREATE EXTENSION dblink;`, load `zodan.sql`
   again, and then retry the add.
+
+- **`add_node` fails at `Phase 11: Presenting final cluster state` with an
+  error such as `Subscription sub_n1b_n2 entered terminal state down while
+  waiting for replication to become active`.** Under write load, a new
+  subscription's first sync can fail when an apply worker on the origin
+  doesn't pause within `spock.pause_timeout`. The node's log then shows
+  `apply worker on the origin committed at ..., past the snapshot at ...`
+  with the hint `Increase spock.pause_timeout on the origin and retry.`
+  Spock retries the sync itself a few seconds later. Wait about 10 seconds
+  and rerun the status check in
+  [step 2](#rolling-the-update-across-the-cluster). If every subscription
+  reports `replicating` and the data matches on every node, the add
+  succeeded, so don't remove the node; continue with step 3. If the
+  failure recurs, raise `spock.pause_timeout` on the origin node.
 
 For more information, review the following resources:
 
