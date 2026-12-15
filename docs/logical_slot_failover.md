@@ -194,7 +194,7 @@ On PG17+ use the native failover-slots path (`spock.use_native_failover_slots
 = on` plus `sync_replication_slots = on`) so the slot carries the `FAILOVER`
 flag and PostgreSQL's own slotsync worker keeps it current on every member.
 This is the same mechanism described under
-[Setup: PostgreSQL 17 and 18+](#setup-postgresql-17-and-18-native-requires-spockuse_native_failover_slots--on);
+[Setup: PostgreSQL 17 and 18+](#setup-postgresql-17-and-18-native-requires-spockuse_native_failover_slots-on);
 the rest of this section is only about where those settings go in a Patroni
 configuration and the one sharp edge switchover introduces.
 
@@ -309,7 +309,7 @@ Two ways to handle it:
   should `ALTER SYSTEM SET synchronized_standby_slots` to the other members'
   slot names and reload, and on becoming a replica it should clear it. A
   ready-to-adapt reference implementation ships with Spock at
-  [`samples/set_synchronized_standby_slots.sh`](../samples/set_synchronized_standby_slots.sh);
+  [`samples/set_synchronized_standby_slots.sh`](https://github.com/pgEdge/spock/blob/v5_STABLE/samples/set_synchronized_standby_slots.sh);
   review and tailor it to your environment before production use.
 
 - **Leave it unset and accept the trade-off.** Without
@@ -357,8 +357,8 @@ on the standby and periodically copies slot state from the primary.
 | `spock.primary_dsn` | `''` | DSN to connect to primary (falls back to `primary_conninfo`) |
 | `spock.pg_standby_slot_names` | `''` | Physical slots that must confirm LSN before logical replication advances |
 | `spock.standby_slots_min_confirmed` | `-1` | How many slots from `pg_standby_slot_names` must confirm (`-1` = all) |
-| `spock.failover_slots_naptime` | `1000` | Worker sleep between slot-sync passes, in ms (SIGHUP; range 1000–3600000) |
-| `spock.failover_slots_feedback_naptime` | `10000` | Shorter retry, in ms, while waiting for standby WAL feedback (SIGHUP; range 1000–3600000) |
+| `spock.failover_slots_naptime` | `1000` | Worker sleep between slot-sync passes, in ms (SIGHUP; range 1–3600000) |
+| `spock.failover_slots_feedback_naptime` | `10000` | Retry interval, in ms, while waiting for standby WAL feedback; takes effect only when lower than `spock.failover_slots_naptime` (SIGHUP; range 1–3600000) |
 | `spock.failover_slots_recreate_invalidated` | `on` | Drop and recreate a synchronized slot whose copy was invalidated on the standby; `off` leaves it as it is and reports it once (SIGHUP) |
 | `spock.failover_slots_database` | `''` | Database the worker connects to so it can decode each copy on the standby and give it a consistent snapshot; without it, transactions can be lost after a promotion. PostgreSQL 16 and later; on 16 it must be the slots' database (restart) |
 
