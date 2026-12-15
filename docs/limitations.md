@@ -271,6 +271,10 @@ the replication sets.
 Batch insert mode requires `spock.conflict_resolution` to be `error`, which
 Spock 5 doesn't accept, so batch inserts don't take effect in this release.
 
+For the same reason, if you're using Spock version 5.x, do not set
+`spock.use_spi = on`; it crashes the apply workers. See
+[`spock.use_spi`](configuring.md#spockuse_spi).
+
 ## Spock Schema
 
 The `spock` schema is managed internally by Spock and has the following

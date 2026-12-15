@@ -92,11 +92,9 @@ to the `default_insert_only` replication set.
 
 ### `spock.batch_inserts`
 
-`spock.batch_inserts` tells Spock to use PostgreSQL's batch insert mode,
-which the `COPY` command also uses, when possible. The default is `on`. In
-Spock 5, batch inserts take effect only when `spock.conflict_resolution` is
-set to `error`, which this release doesn't accept, so this setting currently
-has no effect.
+`spock.batch_inserts` tells Spock to use PostgreSQL's batch insert mode
+when possible. The default is `on`. Spock 5 accepts this parameter, but it
+has no effect; Spock 6 removes this parameter.
 
 ### `spock.channel_counters`
 
@@ -592,5 +590,17 @@ for schema synchronization are written. This path needs to exist and be
 writable by the user running Postgres. The default is `empty`, which tells
 Spock to use the default temporary directory based on environment or
 operating system settings.
+
+### `spock.use_spi`
+
+If you're using Spock version 5.x, do not set `spock.use_spi = on`. The
+setting requires the `error` conflict resolver, which Spock 5 disables; if
+you set `spock.use_spi = on`, the apply workers crash when they start, and
+the server restarts repeatedly. If a node is in that state, set
+`spock.use_spi = off` in `postgresql.conf` (or remove any mention of the
+parameter from the `postgresql.conf` file). Then stop the server with
+`pg_ctl stop -m immediate`, because a normal restart can hang while the
+workers are crashing, and start it again. Replication resumes, including the
+changes made while the node was down. Spock 6 removes this parameter.
 
 
