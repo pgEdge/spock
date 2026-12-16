@@ -33,7 +33,7 @@ Spock on each node from the pgEdge repository.
 Spock's packages come from the pgEdge package repository. Access to the
 repository requires a
 [client certificate](https://docs.pgedge.com/enterprise/#obtaining-and-installing-a-repository-certificate)
-from pgEdge, and each node registers for its own certificate. Configure the
+from pgEdge; each node must register for its own certificate. Configure the
 repository and install the certificate on each node by following the steps
 in the pgEdge Enterprise Postgres documentation:
 
