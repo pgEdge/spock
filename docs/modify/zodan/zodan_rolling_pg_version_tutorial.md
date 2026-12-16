@@ -217,6 +217,8 @@ node's roles with `\du` in `psql` on the source node:
 psql -p 5442 -c "CREATE DATABASE inventory;"
 psql -p 5442 -c "CREATE USER pgedge WITH SUPERUSER PASSWORD '<pgedge-password>';"
 psql -p 5442 -c "GRANT ALL ON DATABASE inventory TO pgedge;"
+# Create every other role the source node has, for example:
+# psql -p 5442 -c "CREATE ROLE replicator WITH REPLICATION LOGIN PASSWORD '<replicator-password>';"
 ```
 
 `add_node` connects as `pgedge` to create slots and origins and to restore
@@ -255,7 +257,9 @@ availability, and the replacement node's target version is PostgreSQL
 Spock's own failover worker does not run on PostgreSQL 18+. Both
 approaches below need a replication role, a known superuser password,
 and a `pg_hba.conf` entry permitting both to connect; set these up
-once, on the replacement node, before choosing a path:
+once, on the replacement node, before choosing a path. If you
+already created `replicator` when you created the users above, skip the
+`CREATE ROLE` command:
 
 ```bash
 psql -p 5442 -c \
@@ -1021,7 +1025,8 @@ SELECT spock.sub_enable('sub_n1b_n2b', true);
   the slot sync worker holds the slot, with `replication slot "..." is active
   for PID <pid>`, so drop it on the primary instead. Slot synchronization
   removes the standby's copy within about 30 seconds; check that it's gone.
-  Then, connected to the `postgres` database on the replacement node
+  Then, connected over the local socket to the `postgres` database on the
+  replacement node (for example, `psql -p 5442 -d postgres`, with no `-h`)
   (PostgreSQL can't drop the database a session is connected to), run `DROP
   DATABASE inventory WITH (FORCE);` and `CREATE DATABASE inventory;`, because
   `add_node` refuses a database that already holds the tables an earlier
