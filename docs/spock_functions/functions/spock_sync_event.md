@@ -45,7 +45,10 @@ This function modifies the replication stream by inserting a sync marker.
   event marker is emitted immediately into the WAL stream, independent of
   the calling transaction. When `true`, the marker is bound to the calling
   transaction and is only visible to subscribers if the transaction
-  commits.
+  commits. If the transaction rolls back, `spock.wait_for_sync_event()`
+  still returns `true` for that LSN once the subscriber applies a later
+  transaction from the provider; until then it returns `false` when its
+  timeout expires.
 
 ### EXAMPLE
 
@@ -53,9 +56,9 @@ In the following example, the `spock.sync_event()` function creates a
 synchronization event and returns the LSN:
 
 ```sql
-SELECT spock.sync_event();
+postgres=# SELECT spock.sync_event();
 -[ RECORD 1 ]---------
-sync_event | 0/333F410
+sync_event | 0/26E63C0
 ```
 
 For more information about using synchronization events with Zero-Downtime Add

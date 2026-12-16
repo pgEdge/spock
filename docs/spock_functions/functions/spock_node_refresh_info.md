@@ -67,6 +67,7 @@ After assigning a custom tiebreaker on `n1` to resolve a collision:
 ```sql
 n1=# UPDATE spock.node SET info = COALESCE(info, '{}'::jsonb) ||
        '{"tiebreaker": 42}' WHERE node_name = 'n1';
+UPDATE 1
 ```
 
 The change propagates automatically to every node that subscribes to `n1`
@@ -76,7 +77,7 @@ transaction carrying it was skipped, refresh the row on that node:
 ```sql
 n2=# SELECT spock.node_refresh_info('n1');
  node_refresh_info
---------------------
+-------------------
  t
 (1 row)
 ```
@@ -86,7 +87,7 @@ Or refresh everything this node knows about in one call:
 ```sql
 n3=# SELECT spock.node_refresh_info();
  node_refresh_info
---------------------
+-------------------
  t
 (1 row)
 ```

@@ -40,13 +40,21 @@ The function accepts the following argument:
 Delete rows older than the configured retention window:
 
 ```sql
-SELECT spock.cleanup_resolutions();
+postgres=# SELECT spock.cleanup_resolutions();
+ cleanup_resolutions
+---------------------
+                   0
+(1 row)
 ```
 
 Delete rows older than 60 days, regardless of the GUC setting:
 
 ```sql
-SELECT spock.cleanup_resolutions(60);
+postgres=# SELECT spock.cleanup_resolutions(60);
+ cleanup_resolutions
+---------------------
+                   0
+(1 row)
 ```
 
 ### SEE ALSO

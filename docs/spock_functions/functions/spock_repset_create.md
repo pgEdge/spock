@@ -59,9 +59,8 @@ postgres=# SELECT spock.repset_create('demo_repset');
  repset_create
 ---------------
     3356172311
+(1 row)
 ```
-
-   (1 row)
 
 The following command creates a replication set named audit_only; only
 INSERT and UPDATE statements are replicated:
@@ -70,8 +69,8 @@ INSERT and UPDATE statements are replicated:
 postgres=# SELECT spock.repset_create('audit_only',
         replicate_delete := false,
         replicate_truncate := false);
-    repset_create
+ repset_create
 ---------------
-3744767607
+    3744767607
 (1 row)
 ```

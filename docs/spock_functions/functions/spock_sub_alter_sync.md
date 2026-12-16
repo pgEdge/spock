@@ -38,5 +38,9 @@ In the following example, the `spock.sub_alter_sync()` function synchronizes
 all unsynchronized tables for a subscription named `sub_n1_n2`:
 
 ```sql
-SELECT spock.sub_alter_sync('sub_n1_n2', true);
+postgres=# SELECT spock.sub_alter_sync('sub_n1_n2', true);
+ sub_alter_sync
+----------------
+ t
+(1 row)
 ```

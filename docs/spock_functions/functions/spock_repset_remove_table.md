@@ -60,8 +60,9 @@ replication set without removing its partitions:
 
 ```sql
 postgres=# SELECT spock.repset_remove_table('default',
-'public.users',
+'public.sales_parent',
 include_partitions := false);
+ repset_remove_table
 ---------------------
  t
 (1 row)

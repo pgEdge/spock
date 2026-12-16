@@ -1,6 +1,6 @@
 ## NAME
 
-`spock.repset-add-partition ()`
+`spock.repset_add_partition()`
 
 ### SYNOPSIS
 
@@ -56,7 +56,7 @@ Add all four partitions of a parent table (named 'public.sales_parent') to
 the replication set to which the parent belongs:
 
 ```sql
-SELECT spock.repset_add_partition('public.sales_parent');
+postgres=# SELECT spock.repset_add_partition('public.sales_parent');
 -[ RECORD 1 ]--------+--
 repset_add_partition | 4
 ```

@@ -69,16 +69,24 @@ The following command adds a table named public.accounts to the demo_repset
 replication set with full replication:
 
 ```sql
-SELECT spock.repset_add_table('demo_repset', 'public.accounts');
+postgres=# SELECT spock.repset_add_table('demo_repset', 'public.accounts');
+ repset_add_table
+------------------
+ t
+(1 row)
 ```
 
 The following command adds a table named public.accounts to the demo_repset
 replication set, and synchronizes existing data:
 
 ```sql
-SELECT spock.repset_add_table('demo_repset',
+postgres=# SELECT spock.repset_add_table('demo_repset',
     'public.accounts',
     synchronize_data := true);
+ repset_add_table
+------------------
+ t
+(1 row)
 ```
 
 The following command adds only specific columns (id and balance) from the
@@ -86,10 +94,14 @@ public.accounts table to the demo_repset replication set, and filters the
 rows:
 
 ```sql
-SELECT spock.repset_add_table('demo_repset',
+postgres=# SELECT spock.repset_add_table('demo_repset',
     'public.accounts',
     columns := ARRAY['id','balance'],
     row_filter := 'balance > 0');
+ repset_add_table
+------------------
+ t
+(1 row)
 ```
 
 **WARNING: Use caution when synchronizing data with a valid row filter.**

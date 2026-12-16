@@ -16,7 +16,8 @@ spock.sub_add_repset (subscription_name name, replication_set name)
   the function changes nothing.
 
 - Raises an ERROR if the subscription does not exist, or the call has
-  invalid parameters or insufficient privileges.
+  invalid parameters or insufficient privileges. The function doesn't
+  check that the replication set exists on the provider.
 
 ### DESCRIPTION
 

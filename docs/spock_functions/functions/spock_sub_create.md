@@ -51,7 +51,8 @@ The function accepts the following arguments:
 - `provider_dsn` - A PostgreSQL connection string specifying how to connect to
   the provider node.
 - `replication_sets` - An array of replication set names to subscribe to.
-  Accepted values are default, default_insert_only, ddl_sql.
+  Each set must exist on the provider. The default is
+  `{default,default_insert_only,ddl_sql}`.
 - `synchronize_structure` - If true, synchronize table and schema structure
   from the provider before starting replication. Default is false.
 - `synchronize_data` - If true, perform an initial data copy for all tables in
@@ -80,12 +81,20 @@ The function accepts the following arguments:
 ### EXAMPLE
 
 ```sql
-SELECT spock.sub_create('sub_n2_n1',
+postgres=# SELECT spock.sub_create('sub_n2_n1',
     'host=127.0.0.1 port=5432 dbname=postgres');
+ sub_create
+------------
+          2
+(1 row)
 
-SELECT spock.sub_create('sub_n2_n1',
+postgres=# SELECT spock.sub_create('sub_n2_n1',
     'host=10.0.0.10 port=5432 dbname=postgres',
     replication_sets := '{default}',
     synchronize_structure := true,
     synchronize_data := true);
+ sub_create
+------------
+          1
+(1 row)
 ```

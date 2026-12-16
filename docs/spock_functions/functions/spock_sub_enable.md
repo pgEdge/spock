@@ -54,9 +54,9 @@ In the following example, the `spock.sub_enable()` function enables a
 subscription named `sub_n1_n2`:
 
 ```sql
-SELECT spock.sub_enable('sub_n1_n2');
+postgres=# SELECT spock.sub_enable('sub_n1_n2');
  sub_enable
--------------
+------------
  t
 (1 row)
 ```

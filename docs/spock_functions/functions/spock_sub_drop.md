@@ -10,9 +10,9 @@ spock.sub_drop (subscription_name name, ifexists boolean)
 
 ### RETURNS
 
-A boolean value, although the function is declared to return `oid`: true
-if the subscription was dropped, or false if the subscription did not exist
-and ifexists is true.
+A boolean value, although the function is declared to return `oid`, so
+psql shows `1` (true) if the subscription was dropped, or `0` (false) if the
+subscription did not exist and ifexists is true.
 
 ### DESCRIPTION
 
@@ -43,7 +43,15 @@ The function accepts the following arguments:
 ### EXAMPLE
 
 ```sql
-SELECT spock.sub_drop('sub_n2_n1');
+postgres=# SELECT spock.sub_drop('sub_n2_n1');
+ sub_drop
+----------
+        1
+(1 row)
 
-SELECT spock.sub_drop('sub_n2_n1', true);
+postgres=# SELECT spock.sub_drop('sub_n2_n1', true);
+ sub_drop
+----------
+        0
+(1 row)
 ```

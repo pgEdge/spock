@@ -31,7 +31,8 @@ The function accepts the following arguments:
 
 !!! warning
 
-    Spock truncates the table with `TRUNCATE ... CASCADE`. This also empties
+    When `truncate` is `true`, Spock truncates the table with
+    `TRUNCATE ... CASCADE`. This also empties
     every table that has a foreign key referencing this table. Check for
     referencing tables before you resynchronize, or set `truncate` to
     `false`.
@@ -43,7 +44,7 @@ resynchronizes a table named `public.users` for a subscription named
 `sub_n1_n2`:
 
 ```sql
-SELECT spock.sub_resync_table('sub_n1_n2', 'public.users');
+postgres=# SELECT spock.sub_resync_table('sub_n1_n2', 'public.users');
  sub_resync_table
 ------------------
  t

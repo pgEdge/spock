@@ -4,6 +4,9 @@ spock.replicate_ddl()
 
 ### SYNOPSIS
 
+The function has two forms: one takes a single DDL statement, and the other
+takes an array of statements and runs each one in turn.
+
 ```sql
 spock.replicate_ddl (command text, replication_sets text[], search_path text,
 role text)

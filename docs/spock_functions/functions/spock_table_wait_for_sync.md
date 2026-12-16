@@ -41,7 +41,10 @@ completion.
 The function raises an error if it runs in a transaction that uses the
 REPEATABLE READ or SERIALIZABLE isolation level, if the subscription is
 dropped while the function waits, or if the synchronization of the table
-fails while the table is set to stop on error.
+fails while the table is set to stop on error. It also raises an error if
+the subscription has no synchronization status for the table, for example
+because the table was added to a replication set after the subscription
+was created and hasn't been synchronized.
 
 ### ARGUMENTS
 
@@ -54,5 +57,9 @@ The function accepts the following arguments:
 ### EXAMPLE
 
 ```sql
-SELECT spock.table_wait_for_sync('sub_n2_n1', 'public.mytable');
+postgres=# SELECT spock.table_wait_for_sync('sub_n2_n1', 'public.mytable');
+ table_wait_for_sync
+---------------------
+
+(1 row)
 ```

@@ -1,5 +1,4 @@
 # Spock Functions
 
-You can access the reference pages in this section via online help; at the terminal window, enter:
-
-`command_name --help`
+This section contains a reference page for each Spock function; the
+[function list](../index.md) links to every page.

@@ -43,7 +43,7 @@ postgres=# SELECT * FROM spock.node_info();
 -[ RECORD 1 ]----+--------------------------------------
 node_id          | 49708
 node_name        | n1
-sysid            | 7600444661598442547
+sysid            | 7719922799325516142
 dbname           | postgres
 replication_sets | "default",default_insert_only,ddl_sql
 location         |
