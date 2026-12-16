@@ -207,7 +207,11 @@ psql -p 5442 -c "SHOW shared_preload_libraries;"
 psql -p 5442 -c "SHOW output_plugin_libraries;"
 ```
 
-Create the database and user, matching the source node exactly:
+Create the database and users, matching the source node exactly. `add_node`
+refuses a replacement node that lacks any role the source node has, so create
+every role that exists on the source node, including `replicator` if any node
+already has it, even when this node won't get a standby. List the source
+node's roles with `\du` in `psql` on the source node:
 
 ```bash
 psql -p 5442 -c "CREATE DATABASE inventory;"
@@ -999,31 +1003,30 @@ SELECT spock.sub_enable('sub_n1b_n2b', true);
   section first; the node may be complete. Otherwise, do not retry immediately.
   Source `zodremove.sql` and call `spock.remove_node()` on the partially added
   node first, to clear any subscriptions and slots it created. If `remove_node`
-  fails with `Node n1b does not exist in cluster`, the add stopped before it
-  created the node; skip the call and continue with the checks below.
-  `remove_node` doesn't stop when it can't drop a subscription on an existing
-  node, so check each existing node with `SELECT sub_name FROM
-  spock.subscription;` and drop any subscription from the replacement node,
-  such as `sub_n1b_n1`, with `spock.sub_drop()`. `remove_node` also can't find
-  a slot that `add_node` created on an existing node before it created the
-  matching subscription, so check each existing node for a leftover slot named
-  for the replacement node, such as `spk_inventory_n1_sub_n1_n1b`, and drop it
-  with `pg_drop_replication_slot()`. Check the physical standbys of the
-  existing nodes the same way. If an old interface still names a former primary
-  that now runs as a standby, `add_node` can create a slot there. You can drop
-  a slot on a standby only if it shows `synced = f` there. Dropping a slot
-  with `synced = t` fails with `ERROR:  cannot drop replication slot` and
-  `DETAIL:  This replication slot is being synchronized from the primary server.`,
-  or, while the slot sync worker holds the slot, with
-  `replication slot "..." is active for PID <pid>`, so drop it on the primary
-  instead. Slot synchronization removes the standby's copy within about 30
-  seconds; check that it's gone. Then,
-  connected to the `postgres` database on the replacement node (PostgreSQL
-  can't drop the database a session is connected to), run `DROP DATABASE
-  inventory WITH (FORCE);` and `CREATE DATABASE inventory;`, because `add_node`
-  refuses a database that already holds the tables an earlier attempt restored.
-  Connect to `inventory`, run `CREATE EXTENSION spock;` and `CREATE EXTENSION
-  dblink;`, load `zodan.sql` again, and then retry the add.
+  fails with `local spock node not found`, the add stopped before it created
+  the node; skip the call and continue with the checks below. `remove_node`
+  doesn't stop when it can't drop a subscription on an existing node, so check
+  each existing node with `SELECT sub_name FROM spock.subscription;` and drop
+  any subscription from the replacement node, such as `sub_n1b_n1`, with
+  `spock.sub_drop()`. `remove_node` also can't find a slot that `add_node`
+  created on an existing node before it created the matching subscription, so
+  check each existing node for a leftover slot named for the replacement node,
+  such as `spk_inventory_n1_sub_n1_n1b`, and drop it with
+  `pg_drop_replication_slot()`. Check the physical standbys of the existing
+  nodes the same way. If an old interface still names a former primary that now
+  runs as a standby, `add_node` can create a slot there. You can drop a slot on
+  a standby only if it shows `synced = f` there. Dropping a slot with `synced =
+  t` fails with `ERROR: cannot drop replication slot` and `DETAIL: This
+  replication slot is being synchronized from the primary server.`, or, while
+  the slot sync worker holds the slot, with `replication slot "..." is active
+  for PID <pid>`, so drop it on the primary instead. Slot synchronization
+  removes the standby's copy within about 30 seconds; check that it's gone.
+  Then, connected to the `postgres` database on the replacement node
+  (PostgreSQL can't drop the database a session is connected to), run `DROP
+  DATABASE inventory WITH (FORCE);` and `CREATE DATABASE inventory;`, because
+  `add_node` refuses a database that already holds the tables an earlier
+  attempt restored. Connect to `inventory`, run `CREATE EXTENSION spock;` and
+  `CREATE EXTENSION dblink;`, load `zodan.sql` again, and then retry the add.
 
 - **`add_node` fails after printing `Presenting final cluster state`, with an
   error such as `Subscription sub_n1b_n2 entered terminal state down while
