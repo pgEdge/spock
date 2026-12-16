@@ -183,7 +183,9 @@ Parameters:
     `spock.repset_remove_table()`, add it again with the new `row_filter`,
     and then call `spock.sub_resync_table()` on each subscriber. By
     default, `spock.sub_resync_table()` truncates the subscriber table with
-    `CASCADE`; see
+    `CASCADE`, which also empties every table that references it, directly
+    or through a chain of foreign keys, and Spock doesn't resynchronize
+    those tables; see
     [spock.sub_resync_table](functions/spock_sub_resync_table.md).
 
 ### spock.repset_add_all_tables
