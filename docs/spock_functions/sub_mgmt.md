@@ -269,7 +269,9 @@ Use `spock.sub_resync_table` to resynchronize an existing table.
     marks the table as synchronized, so check the log.
 
     The command does not wait for completion before returning to the caller.
-    To wait for completion, use `spock.table_wait_for_sync`.
+    To wait for completion, use `spock.table_wait_for_sync`, after the
+    transaction that calls `spock.sub_resync_table` commits; the resync
+    can't start until then.
 
 Parameters:
 
