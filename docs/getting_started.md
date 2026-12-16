@@ -456,10 +456,13 @@ Perform a simple replication test using the following steps.
 
 !!! note
 
-    Spock replicates sequence values in batches, so the `id` that n2
-    assigns can be higher than the expected output shows. Instead of a
-    replicated sequence, you can use a
-    [Snowflake sequence](managing/snowflake.md) for the key.
+    For tables that both nodes write to, use a
+    [Snowflake sequence](managing/snowflake.md) for the key. A sequence added
+    to a replication set replicates only from the node where you add it, here
+    n1 to n2, so if both nodes insert for long enough, n1 reaches values that
+    n2 has already used. This test uses a replicated sequence because it's
+    quicker to set up. Spock also replicates sequence values in batches, so
+    the `id` that n2 assigns can be higher than the expected output shows.
 
 1. On n1, create a test table with the following commands:
 
@@ -472,8 +475,8 @@ Perform a simple replication test using the following steps.
     INSERT INTO test (message) VALUES ('Hello from n1');
     ```
 
-    Then add the table's sequence to the replication set, so both nodes
-    assign unique keys. Automatic DDL replication adds the `test` table to a
+    Then add the table's sequence to the replication set, so that n2 starts
+    from n1's sequence values. Automatic DDL replication adds the `test` table to a
     replication set, but not the sequence that `SERIAL` creates; without this
     command, the insert in step 3 fails with a duplicate key error:
 
