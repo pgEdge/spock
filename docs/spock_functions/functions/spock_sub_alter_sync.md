@@ -39,4 +39,8 @@ all unsynchronized tables for a subscription named `sub_n1_n2`:
 
 ```sql
 SELECT spock.sub_alter_sync('sub_n1_n2', true);
+ sub_alter_sync
+----------------
+ t
+(1 row)
 ```

@@ -53,5 +53,9 @@ partition
 
 ### EXAMPLE
 
-    SELECT spock.repset_remove_partition('public.mytable',
+    postgres=# SELECT spock.repset_remove_partition('public.mytable',
     'public.mytable_202012');
+     repset_remove_partition
+    -------------------------
+                           1
+    (1 row)

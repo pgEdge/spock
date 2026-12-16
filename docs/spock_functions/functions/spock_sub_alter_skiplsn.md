@@ -37,4 +37,8 @@ superusers and the role that created the extension can use that schema.
 
 ### EXAMPLE
 
-`SELECT spock.sub_alter_skiplsn('sub_n1_to_n2', '0/16B6A50');`
+    postgres=# SELECT spock.sub_alter_skiplsn('sub_n1_to_n2', '0/16B6A50');
+     sub_alter_skiplsn
+    -------------------
+     t
+    (1 row)
