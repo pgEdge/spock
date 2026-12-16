@@ -110,7 +110,7 @@ operation for a table. To change the filter, remove the table from the set, add
 it again with the new `row_filter`, and then run `spock.sub_resync_table()` on
 each subscriber; calling `spock.repset_add_table()` again fails with a
 duplicate key error. By default, `spock.sub_resync_table()` truncates the
-subscriber table with `CASCADE`, which also empties every table that
-references it, directly or through a chain of foreign keys, and Spock doesn't
-resynchronize those tables; see
-[spock.sub_resync_table](spock_sub_resync_table.md).
+subscriber table with `CASCADE`, which also empties every table that references
+it, directly or through a chain of foreign keys, and Spock doesn't
+resynchronize those tables; rows that exist only on the subscriber are also
+lost; see [spock.sub_resync_table](spock_sub_resync_table.md).

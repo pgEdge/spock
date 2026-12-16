@@ -35,9 +35,10 @@ LSN is reachable, and the subscription is actively processing changes. Use
 `statement_timeout` to bound the wait.
 
 If `slotname` is NULL, the function waits for every logical slot of the
-instance, in all databases, and ignores physical slots; with no logical slot
-it waits indefinitely. If `target` is NULL, it waits for the session's last
-commit, or the current WAL insert position if the session hasn't committed.
+instance, in all databases, and ignores physical slots and slots that haven't
+confirmed a position yet; with no logical slot it waits indefinitely. If
+`target` is NULL, it waits for the session's last commit, or the current WAL
+insert position if the session hasn't committed.
 
 This function does not modify any data but may block for an extended period
 depending on replication lag and network conditions.

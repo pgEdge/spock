@@ -31,11 +31,11 @@ node does not exist. If ifexists is true, the function returns false
 instead of raising an error.
 
 The function raises an error if any subscription still references the node.
-When you drop the local node, the function also drops every `spk_*` replication
-slot of the current database that uses the Spock output plugin. If Spock cannot
-drop one of those slots, the function raises an error that says the slots are
-still active, even when the cause is a missing `REPLICATION` attribute; slots
-it dropped before the error stay dropped.
+When you drop the local node, the function also drops every replication slot of
+the current database whose name contains `spk_` and that uses the Spock output
+plugin. If Spock cannot drop one of those slots, the function raises an error
+that says the slots are still active, even when the cause is a missing
+`REPLICATION` attribute; slots it dropped before the error stay dropped.
 
 This command modifies Spock catalog tables. Spock doesn't check for superuser
 privileges in this function. Any role with `USAGE` on schema `spock` can call

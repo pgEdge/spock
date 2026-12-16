@@ -286,14 +286,15 @@ Parameters:
 !!! warning
     Use caution when synchronizing data with a valid row filter. Using
     `synchronize_data=true` with a valid `row_filter` is usually a one-time
-    operation for a table. To change the filter, remove the table from the
-    set, add it again with the new `row_filter`, and then run
+    operation for a table. To change the filter, remove the table from the set,
+    add it again with the new `row_filter`, and then run
     `spock.sub_resync_table()` on each subscriber; calling
     `spock.repset_add_table()` again fails with a duplicate key error. By
-    default, `spock.sub_resync_table()` truncates the table with
-    `TRUNCATE ... CASCADE`, which also empties every table that references
-    it through a foreign key, directly or through a chain of foreign keys,
-    and Spock doesn't resynchronize those tables.
+    default, `spock.sub_resync_table()` truncates the table with `TRUNCATE ...
+    CASCADE`, which also empties every table that references it through a
+    foreign key, directly or through a chain of foreign keys, and Spock doesn't
+    resynchronize those tables; rows that exist only on the subscriber are also
+    lost.
 
 ### spock.repset_add_all_tables
 
