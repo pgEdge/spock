@@ -227,7 +227,10 @@ output_plugin_libraries = 'pgoutput, test_decoding, spock_output'
 
 After modifying `postgresql.conf`, restart PostgreSQL using your
 OS-specific command. For a source build, run
-`pg_ctl -D /path/to/data restart` as the user that owns the data directory.
+`pg_ctl -D /path/to/data restart` as the user that owns the data directory,
+giving the full path with `sudo` (for example,
+`sudo -u postgres /path/to/pg/bin/pg_ctl -D /path/to/data restart`), because
+`sudo` resets `PATH`.
 For a package installation, the following `systemctl` commands restart and
 verify the PostgreSQL service on a Linux host:
 

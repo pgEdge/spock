@@ -161,7 +161,9 @@ Note on replication origin states:
 
 After modifying the Postgres parameters, restart the Postgres server. For a
 source build, run `pg_ctl -D /path/to/data restart` as the user that owns
-the data directory; for a packaged installation, use your OS-specific
+the data directory, giving the full path with `sudo` (for example,
+`sudo -u postgres /path/to/pg/bin/pg_ctl -D /path/to/data restart`), because
+`sudo` resets `PATH`; for a packaged installation, use your OS-specific
 command:
 
 ```bash
