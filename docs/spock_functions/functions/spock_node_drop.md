@@ -35,7 +35,8 @@ When you drop the local node, the function also drops every replication slot of
 the current database whose name contains `spk_` and that uses the Spock output
 plugin. If Spock cannot drop one of those slots, the function raises an error
 that says the slots are still active, even when the cause is a missing
-`REPLICATION` attribute; slots it dropped before the error stay dropped.
+`REPLICATION` attribute; slots it dropped before the error stay dropped. After
+an error, check `pg_replication_slots` to see which slots remain.
 
 This command modifies Spock catalog tables. Spock doesn't check for superuser
 privileges in this function. Any role with `USAGE` on schema `spock` can call

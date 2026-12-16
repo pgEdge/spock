@@ -294,7 +294,7 @@ Parameters:
     CASCADE`, which also empties every table that references it through a
     foreign key, directly or through a chain of foreign keys, and Spock doesn't
     resynchronize those tables; rows that exist only on the subscriber are also
-    lost.
+    lost, so copy any you need to keep before you resynchronize.
 
 ### spock.repset_add_all_tables
 
