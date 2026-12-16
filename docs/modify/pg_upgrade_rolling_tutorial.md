@@ -633,7 +633,7 @@ our example. Finish all steps for one node before starting the next.
           parameters:
             wal_level: logical
             track_commit_timestamp: on
-            max_worker_processes: 20
+            max_worker_processes: 20   # at least 20; use the source node's value if larger
             max_replication_slots: 10
             max_wal_senders: 10
             max_connections: 100   # use the source node's value
@@ -656,10 +656,9 @@ our example. Finish all steps for one node before starting the next.
     start with a lower `max_connections` than its primary's.
     `ignore_slots` stops Patroni from dropping Spock's slots. If Patroni is
     already running, apply the same settings with
-    `patronictl -c /path/to/n1_patroni.yml edit-config n1-cluster --force -p wal_level=logical -p track_commit_timestamp=on -p max_worker_processes=20 -p max_connections=<source-node-value> -s 'ignore_slots=[{type: logical, plugin: spock_output}]'`,
+    `patronictl -c /path/to/n1_patroni.yml edit-config n1-cluster --force -p wal_level=logical -p track_commit_timestamp=on -p max_worker_processes=<source-node-value> -p max_connections=<source-node-value> -s 'ignore_slots=[{type: logical, plugin: spock_output}]'`,
     including any `ignore_slots` entries the cluster already has.
-    `max_worker_processes=20` is an example; use the source node's value
-    when it is larger.
+    Set `max_worker_processes` to the source node's value; 20 is the minimum.
     When both members run on one host, give each its own `pgpass` file, as
     above; otherwise they overwrite the shared default file.
 
@@ -768,7 +767,7 @@ our example. Finish all steps for one node before starting the next.
           parameters:
             wal_level: logical
             track_commit_timestamp: on
-            max_worker_processes: 20
+            max_worker_processes: 20   # at least 20; use the source node's value if larger
             max_replication_slots: 10
             max_wal_senders: 10
             max_connections: 100   # use the source node's value
