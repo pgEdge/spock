@@ -13,24 +13,24 @@ Before you begin, ensure you have the following prerequisites:
 
 The installation process follows these steps:
 
-1. [Preparing Each Node](#prepare-each-node).
-2. [Adding the pgEdge Repository](#add-the-pgedge-repository).
-3. [Requesting and Installing a Certificate](#request-and-install-a-certificate).
-4. [Installing Postgres and Spock](#install-postgres-and-spock), or
-   [Installing from Source](#install-from-source-alternative-path).
-5. [Configuring PostgreSQL for Spock Replication](#configure-postgresql-for-spock-replication).
-6. [Creating the Spock Extension](#create-the-spock-extension).
-7. [Creating Nodes and Configuring Replication](#create-nodes-and-configure-replication),
+1. [Preparing Each Node](#preparing-each-node).
+2. [Adding the pgEdge Repository](#adding-the-pgedge-repository).
+3. [Requesting and Installing a Certificate](#requesting-and-installing-a-certificate).
+4. [Installing Postgres and Spock](#installing-postgres-and-spock), or
+   [Installing from Source](#installing-from-source-alternative-path).
+5. [Configuring PostgreSQL for Spock Replication](#configuring-postgresql-for-spock-replication).
+6. [Creating the Spock Extension](#creating-the-spock-extension).
+7. [Creating Nodes and Configuring Replication](#creating-nodes-and-configuring-replication),
    including automatic DDL replication.
-8. [Verifying the Cluster](#verify-the-cluster).
-9. [Testing Replication](#test-replication).
+8. [Verifying the Cluster](#verifying-the-cluster).
+9. [Testing Replication](#testing-replication).
 
-## Install pgEdge Enterprise Postgres (Recommended Path)
+## <a name="install-pgedge-enterprise-postgres-recommended-path"></a>Installing pgEdge Enterprise Postgres (Recommended Path)
 
 This section describes how to install pgEdge Enterprise Postgres with
 Spock on each node from the pgEdge repository.
 
-### Prepare Each Node
+### Preparing Each Node
 
 Before you configure the repository, make sure that the node has no
 community Postgres packages installed. If the PostgreSQL Global Development
@@ -55,7 +55,7 @@ sudo apt-get update
 sudo apt-get install -y curl gnupg2 lsb-release
 ```
 
-### Add the pgEdge Repository
+### Adding the pgEdge Repository
 
 !!! hint
 
@@ -81,7 +81,7 @@ curl -fsSL -o /tmp/pgedge-release.deb https://downloads.pgedge.com/repodeb/pgedg
 sudo dpkg -i /tmp/pgedge-release.deb && rm -f /tmp/pgedge-release.deb
 ```
 
-### Request and Install a Certificate
+### Requesting and Installing a Certificate
 
 On each node, the following command creates the node's private key and a
 certificate request, `client.csr`, in `/etc/pki/pgedge` on Enterprise Linux or
@@ -116,7 +116,7 @@ To confirm that the certificate is installed, use the following command:
 sudo pgedge-subscription-manager status
 ```
 
-### Install Postgres and Spock
+### Installing Postgres and Spock
 
 After the repository is enabled, install your preferred PostgreSQL version.
 The examples use PostgreSQL 18. If you switch to 15, 16, 17, or 19, update
@@ -191,7 +191,7 @@ ACE, Snowflake sequences, LOLOR, and pgBackRest, are separate packages: install
 them individually, or install the `pgedge-enterprise-all_18` package
 (`pgedge-enterprise-all-18` on Ubuntu and Debian) to get every component.
 
-## Install from Source (Alternative Path)
+## Installing from Source (Alternative Path)
 
 If you prefer to build Spock from source instead of using pgEdge Enterprise
 Postgres, follow these steps.
@@ -252,7 +252,7 @@ Repeat the installation process on both nodes.
 After building from source, use [initdb](https://www.postgresql.org/docs/18/app-initdb.html)
 to initialize a PostgreSQL cluster on each node.
 
-## Configure PostgreSQL for Spock Replication
+## Configuring PostgreSQL for Spock Replication
 
 On each node, edit the `postgresql.conf` file and add the required
 parameters to the end of the file.
@@ -342,7 +342,7 @@ changes (no restart required):
 SELECT pg_reload_conf();
 ```
 
-## Create the Spock Extension
+## Creating the Spock Extension
 
 On each node, connect to PostgreSQL and create the Spock extension.
 
@@ -366,7 +366,7 @@ CREATE EXTENSION
     Do not create, modify, or delete objects in the `spock` schema
     directly. Use Spock functions and procedures to manage replication.
 
-## Create Nodes and Configure Replication
+## Creating Nodes and Configuring Replication
 
 Next, you will set up bidirectional replication between your two nodes.
 For this guide, the nodes are named `n1` and `n2`.
@@ -465,7 +465,7 @@ These settings enable the following features:
     primary keys are added to the default set, and tables without primary
     keys are added to the default_insert_only set.
 
-## Verify the Cluster
+## Verifying the Cluster
 
 On each node, use the following commands to verify that nodes are properly
 configured. The examples use psql's expanded display; turn it on with `\x`
@@ -522,7 +522,7 @@ forward_origins   |
 
 The `status` field should display `replicating`.
 
-## Test Replication
+## Testing Replication
 
 Perform a simple replication test using the following steps.
 
@@ -603,7 +603,7 @@ solutions.
 - If a subscription stays `initializing` or `down` and the provider's log shows
   `library "spock_output" may not be used as an output plugin`, add
   `spock_output` to `output_plugin_libraries` on every node; see
-  [Configure PostgreSQL for Spock Replication](#configure-postgresql-for-spock-replication).
+  [Configuring PostgreSQL for Spock Replication](#configuring-postgresql-for-spock-replication).
 - If replication doesn't start, check the `pg_hba.conf` entries and make sure
   the nodes can connect to each other.
 - If a subscription is stuck initializing, verify that
