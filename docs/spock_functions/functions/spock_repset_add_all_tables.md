@@ -9,7 +9,9 @@ synchronize_data boolean)
 
 ### RETURNS
 
-  - true if all tables were successfully added to the replication set.
+  - true when the call completes. The function skips unlogged and
+     temporary tables and system relations in the named schemas, so `true`
+     doesn't mean that every table was added.
 
   - The function raises an error instead of returning false if the call has
     invalid parameters or the operation fails.

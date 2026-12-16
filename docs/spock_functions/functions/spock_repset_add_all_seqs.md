@@ -9,7 +9,9 @@ synchronize_data boolean)
 
 ### RETURNS
 
-  - true if all sequences were successfully added to the replication set.
+  - true when the call completes. The function skips unlogged and
+     temporary sequences and system relations in the named schemas, so `true`
+     doesn't mean that every sequence was added.
 
   - ERROR if the call has invalid parameters, insufficient privileges, or
     the operation fails.
