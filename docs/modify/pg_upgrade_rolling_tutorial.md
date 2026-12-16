@@ -166,12 +166,12 @@ our example. Finish all steps for one node before starting the next.
     ```
 
     A table sync still running when you disable its subscription ends
-    marked failed (`f`), and that table stops replicating. If that
-    happened, resync the table after step 21 re-enables the
-    subscriptions:
+    marked failed (`sync_status = 'f'`), and that table stops replicating.
+    A table already marked `f` doesn't clear by waiting, so resync it
+    before you continue, then rerun the query until it returns no rows:
 
     ```sql
-    -- On n1, for each table marked f
+    -- On n1, for each table with sync_status = 'f'
     SELECT spock.sub_resync_table('sub_n3_n1', '<table>', true);
     ```
 
@@ -525,12 +525,8 @@ our example. Finish all steps for one node before starting the next.
     rebuilds `pg_hba.conf` from that list when it adopts the node in
     step 13 and on every reload, dropping lines added by hand. Add this
     line, and any other new line, to `postgresql.pg_hba` in both
-    members' configurations instead. If Patroni is already running,
-    reload it to apply the change:
-
-    ```bash
-    patronictl -c /path/to/n1_patroni.yml reload n1-cluster --force
-    ```
+    members' configurations instead; Patroni applies them when it adopts
+    the upgraded node in step 13.
 
     A standby gets `pg_hba.conf` entries only through its base backup.
     If you add a line to `n1` after `n1_standby` is built, add it on
@@ -557,7 +553,15 @@ our example. Finish all steps for one node before starting the next.
     and the cluster stays uninitialized. The `on_role_change` callback
     and the `psql -U postgres` commands in steps 16 and 17 connect
     through the local socket, so the superuser also needs a `local`
-    entry. Reload `n1` after adding the entries, as above.
+    entry. Use `peer` if the commands run as an operating system user of
+    the same name; otherwise use password authentication and put the
+    password in that user's `.pgpass` file. For example:
+
+    ```
+    local all postgres scram-sha-256
+    ```
+
+    Reload `n1` after adding the entries, as above.
 
     **Optional:** set a password on that superuser only if one is not
     already set:
@@ -965,6 +969,20 @@ on every node, as in [Upgrading Spock](../upgrading_spock.md):
 ALTER SYSTEM SET spock.enable_ddl_replication = on;
 SELECT pg_reload_conf();
 ```
+
+`ALTER SYSTEM` isn't copied to physical standbys, so a promoted standby would
+still have DDL replication off. For each Patroni pair, set the value in the
+cluster configuration as well, so that both members keep it; repeat for
+`n2-cluster` and `n3-cluster`:
+
+```bash
+patronictl -c /path/to/n1_patroni.yml edit-config n1-cluster --force \
+  -p spock.enable_ddl_replication=on
+```
+
+On a standby that isn't under Patroni, run the same `ALTER SYSTEM` command
+and reload. Confirm the value on each primary and standby with
+`SHOW spock.enable_ddl_replication;`.
 
 ## Verifying the Rollout
 
