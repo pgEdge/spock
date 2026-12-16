@@ -307,7 +307,8 @@ steps below set up the native path; see
 for the built-in worker. Both approaches below need a replication
 role, a known superuser password, and a `pg_hba.conf` entry
 permitting both to connect; set these up once, on the replacement
-node, before choosing a path:
+node, before choosing a path. If you already created `replicator` when you
+created the users above, skip the `CREATE ROLE` command:
 
 ```bash
 psql -p 5442 -c \
