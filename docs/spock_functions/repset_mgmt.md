@@ -185,7 +185,8 @@ Parameters:
     `spock.sub_resync_table()` truncates the subscriber table with `CASCADE`,
     which also empties every table that references it, directly or through a
     chain of foreign keys, and Spock doesn't resynchronize those tables; rows
-    that exist only on the subscriber are also lost; see
+    that exist only on the subscriber are also lost, so copy any you need to
+    keep before you resynchronize; see
     [spock.sub_resync_table](functions/spock_sub_resync_table.md).
 
 ### spock.repset_add_all_tables
