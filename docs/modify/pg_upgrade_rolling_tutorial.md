@@ -184,7 +184,25 @@ our example. Finish all steps for one node before starting the next.
 
 3. Disable `n1`'s own subscriptions, so it stops applying, and wait
    until `SELECT * FROM spock.sub_show_status();` on `n1` shows every
-   one as `disabled`:
+   one as `disabled`. First, wait until every table has finished its
+   initial sync; run this query until it returns no rows:
+
+    ```sql
+    -- On n1
+    SELECT * FROM spock.local_sync_status WHERE sync_status <> 'r';
+    ```
+
+    A table sync still running when you disable its subscription ends
+    marked failed (`f`), and that table stops replicating. If that
+    happened, resync the table after step 21 re-enables the
+    subscriptions:
+
+    ```sql
+    -- On n1, for each table marked f
+    SELECT spock.sub_resync_table('sub_n3_n1', '<table>', true);
+    ```
+
+    Then disable the subscriptions:
 
     ```sql
     -- On n1, once per subscription
@@ -319,15 +337,10 @@ our example. Finish all steps for one node before starting the next.
     now, before step 6: `pg_upgrade --check` reads `wal_level`,
     `max_replication_slots` and `output_plugin_libraries` from the new
     cluster, and fails if they cannot hold the old cluster's logical
-    slots when the old cluster is PostgreSQL 17 or later. Copy
-    `pg_hba.conf` as-is, since authentication rules do not change with
-    the PostgreSQL version:
+    slots when the old cluster is PostgreSQL 17 or later. Step 6
+    copies `pg_hba.conf` after the upgrade.
 
-    ```bash
-    cp /path/to/data/n1/pg_hba.conf /path/to/data/n1_new/pg_hba.conf
-    ```
-
-    Then add the Spock settings to the new data directory's
+    Add the Spock settings to the new data directory's
     `postgresql.conf`, using the old node's values where they are
     larger. `max_replication_slots` must be at least the number of
     logical slots on the old node:
@@ -393,6 +406,27 @@ our example. Finish all steps for one node before starting the next.
       --new-bindir /path/to/pg18/bin \
       --link
     ```
+
+    If either command fails, stop here and don't start the new cluster
+    until you resolve the error.
+
+    Once the upgrade succeeds, copy `pg_hba.conf` as-is, since
+    authentication rules do not change with the PostgreSQL version. If
+    it uses `map=`, also copy `pg_ident.conf`, as the second command
+    does:
+
+    ```bash
+    cp /path/to/data/n1/pg_hba.conf /path/to/data/n1_new/pg_hba.conf
+    cp /path/to/data/n1/pg_ident.conf /path/to/data/n1_new/pg_ident.conf
+    ```
+
+    Don't copy them before the upgrade. `pg_upgrade` connects to the
+    new cluster as its install user, which has no password, so if the
+    old rules require a password for local connections, `pg_upgrade`
+    fails with
+    `FATAL:  password authentication failed for user "postgres"`, and
+    the server log shows
+    `DETAIL:  User "postgres" has no password assigned.`
 
 7. Port any other settings the node needs from the old
    `postgresql.conf` (memory, logging, connection limits and similar)
@@ -501,7 +535,7 @@ our example. Finish all steps for one node before starting the next.
     `hot_standby_feedback` to be `on`. Keep the rest of the existing
     configuration.
 
-    `pg_upgrade` preserves roles and their passwords, and step 5 above
+    `pg_upgrade` preserves roles and their passwords, and step 6 above
     already copied `pg_hba.conf` forward, so a `replicator` role and its
     `replication` entry from an existing standby still work for
     streaming. Slot synchronization also connects as `replicator` to the
@@ -526,6 +560,37 @@ our example. Finish all steps for one node before starting the next.
 
     The `replicator` role needs no grants beyond `CONNECT` on the
     database, which `PUBLIC` has by default.
+
+    If `n1`'s Patroni configuration sets `postgresql.pg_hba`, Patroni
+    rebuilds `pg_hba.conf` from that list when it adopts the node in
+    step 13 and on every reload, dropping lines added by hand. Add this
+    line, and any other new line, to `postgresql.pg_hba` in both
+    members' configurations instead. If Patroni is already running,
+    reload it to apply the change:
+
+    ```bash
+    patronictl -c /path/to/n1_patroni.yml reload n1-cluster --force
+    ```
+
+    A standby gets `pg_hba.conf` entries only through its base backup.
+    If you add a line to `n1` after `n1_standby` is built, add it on
+    `n1_standby` too.
+
+    Patroni connects over TCP to the `postgresql.listen` address as the
+    superuser that `authentication.superuser` names, to the `postgres`
+    database, so `n1`'s `pg_hba.conf` needs an entry for it, with the
+    same method as the file's other entries; for example:
+
+    ```
+    host all postgres 127.0.0.1/32 scram-sha-256
+    ```
+
+    Without it, Patroni exits with
+    `no pg_hba.conf entry for host "127.0.0.1", user "postgres", database "postgres"`,
+    and the cluster stays uninitialized. The `on_role_change` callback
+    and the `psql -U` commands in steps 16 and 17 connect through the
+    local socket, so the superuser also needs a `local` entry. Reload
+    `n1` after adding the entries, as above.
 
     **Optional:** set a password on the superuser that the
     `authentication.superuser` block below names (`postgres` in this
