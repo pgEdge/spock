@@ -204,10 +204,10 @@ Parameters:
 
 - `set_name` is the name of an existing replication set.
 - `schema_names` is an array of names of existing schemas from which tables
-  should be added.
-- `synchronize_data` instructs Spock to synchronize the data of each newly
-  added table on all nodes which are subscribed to the given replication
-  set when set to `true`; the default is `false`.
+  should be added. - `synchronize_data` instructs Spock to synchronize the data
+  of each newly added table, other than partitions, on all nodes which are
+  subscribed to the given replication set when set to `true`; the default is
+  `false`.
 
 ### spock.repset_remove_table
 

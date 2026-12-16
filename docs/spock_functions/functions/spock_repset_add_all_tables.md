@@ -26,9 +26,9 @@ are added; tables created afterward must be added separately using
 spock.repset_add_table().
 
 The synchronize_data parameter controls whether existing table data is
-immediately synchronized to subscribers. When set to true, a full table copy
-is initiated for each table on all subscribers subscribed to the replication
-set.
+immediately synchronized to subscribers. When set to true, Spock queues a
+copy of each table that the call adds, other than partitions, for the
+subscribers of the set; tables already in the set aren't copied again.
 
 This function writes metadata into the Spock catalogs to track which tables
 are part of the replication set.
