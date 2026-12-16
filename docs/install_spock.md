@@ -101,7 +101,9 @@ sudo make install PG_CONFIG=$(command -v pg_config)
 After installing Postgres on each node that will host a spock instance, use
 [initdb](https://www.postgresql.org/docs/18/app-initdb.html) to initialize
 a Postgres cluster. After initializing the cluster, you can connect with
-psql, and query the server for file locations and cluster details:
+psql, and query the server for file locations and cluster details. For a
+source build, run `psql -U postgres -p 5432` without `sudo`, because `sudo`
+resets `PATH` and can't find the source build's `psql`:
 
 ```sql
 $ sudo -u postgres psql -U postgres -p 5432
@@ -158,8 +160,9 @@ Note on replication origin states:
   headroom (similar sizing to `max_replication_slots`).
 
 After modifying the Postgres parameters, restart the Postgres server. For a
-source build, use `pg_ctl -D /path/to/data restart`; for a packaged
-installation, use your OS-specific command:
+source build, run `pg_ctl -D /path/to/data restart` as the user that owns
+the data directory; for a packaged installation, use your OS-specific
+command:
 
 ```bash
 $ sudo systemctl restart postgresql-18

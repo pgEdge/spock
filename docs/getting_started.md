@@ -126,16 +126,31 @@ them individually, or install the `pgedge-enterprise-all_18` package
 If you prefer to build Spock from source instead of using pgEdge Enterprise
 Postgres, follow these steps.
 
-1. Download PostgreSQL source code from the [Postgres project](https://www.postgresql.org/ftp/source/)
+1. Install `git`, `patch`, the PostgreSQL build tools (`bison`, `flex`, and
+    `pkg-config`), and the jansson development package, which Spock's
+    `spockctrl` utility needs. On Enterprise Linux, `jansson-devel` is in the
+    CRB repository, so the following command enables it for the install:
+
+    ```bash
+    sudo dnf install -y --enablerepo=crb jansson-devel bison flex patch git
+    ```
+
+    On Ubuntu and Debian, use the following command:
+
+    ```bash
+    sudo apt-get install -y libjansson-dev pkg-config bison flex patch git
+    ```
+
+2. Download PostgreSQL source code from the [Postgres project](https://www.postgresql.org/ftp/source/)
     and navigate to the source directory.
 
-2. Clone the Spock repository with the following command:
+3. Clone the Spock repository with the following command:
 
     ```bash
     git clone --branch v5_STABLE https://github.com/pgEdge/spock.git
     ```
 
-3. Apply every patch for your PostgreSQL major version from
+4. Apply every patch for your PostgreSQL major version from
     `spock/patches/<version>`, in order. In the following example, the command
     applies the PostgreSQL 18 patches:
 
@@ -143,28 +158,14 @@ Postgres, follow these steps.
     for p in spock/patches/18/*.diff; do patch -p1 < "$p"; done
     ```
 
-4. Configure, build, and install PostgreSQL as described in the
+5. Configure, build, and install PostgreSQL as described in the
     [Postgres documentation](https://www.postgresql.org/docs/current/installation.html).
 
-5. Add the directory that contains the `pg_config` file to your PATH with
+6. Add the directory that contains the `pg_config` file to your PATH with
     this command:
 
     ```bash
     export PATH=/path/to/pg/bin:$PATH
-    ```
-
-6. Install the jansson development package, which Spock's `spockctrl`
-    utility needs. On Enterprise Linux, `jansson-devel` is in the CRB
-    repository, so the following command enables it for the install:
-
-    ```bash
-    sudo dnf install -y --enablerepo=crb jansson-devel
-    ```
-
-    On Ubuntu and Debian, use the following command:
-
-    ```bash
-    sudo apt-get install -y libjansson-dev
     ```
 
 7. Build and install Spock with the following commands:
@@ -225,8 +226,10 @@ output_plugin_libraries = 'pgoutput, test_decoding, spock_output'
       subscriptions plus headroom.
 
 After modifying `postgresql.conf`, restart PostgreSQL using your
-OS-specific command. The following `systemctl` commands restart and verify
-the PostgreSQL service on a Linux host:
+OS-specific command. For a source build, run
+`pg_ctl -D /path/to/data restart` as the user that owns the data directory.
+For a package installation, the following `systemctl` commands restart and
+verify the PostgreSQL service on a Linux host:
 
 ```bash
 sudo systemctl restart postgresql-18
@@ -278,6 +281,9 @@ In the following example, the `psql` command connects to PostgreSQL:
 ```bash
 sudo -u postgres psql -U postgres -p 5432
 ```
+
+For a source build, run `psql -U postgres -p 5432` without `sudo`, because
+`sudo` resets `PATH` and can't find the source build's `psql`.
 
 In the following example, the `CREATE EXTENSION` command creates the
 Spock extension:
@@ -498,11 +504,11 @@ Perform a simple replication test using the following steps.
     ```
 
 3. Before you insert on n2, check that n2 has received the sequence; the
-    following query on n2 should return a value greater than 1. If it doesn't,
-    wait a few seconds and run it again:
+    following query on n2 should return `t` in the `is_called` column. If it
+    returns `f`, wait a few seconds and run it again:
 
     ```sql
-    SELECT last_value FROM test_id_seq;
+    SELECT last_value, is_called FROM test_id_seq;
     ```
 
     Then, on n2, insert a new row with the following command:

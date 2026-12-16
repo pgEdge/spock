@@ -34,7 +34,10 @@ ALTER SYSTEM SET spock.enable_ddl_replication = off;
 SELECT pg_reload_conf();
 ```
 
-Use `ALTER SYSTEM` again to turn DDL replication back on after the upgrade.
+If DDL replication is on in your session, the command prints
+`WARNING: This DDL statement will not be replicated.`; the warning is
+expected, because `ALTER SYSTEM` changes only the node it runs on. Use
+`ALTER SYSTEM` again to turn DDL replication back on after the upgrade.
 A value set with `ALTER SYSTEM` is stored in `postgresql.auto.conf` and
 overrides `postgresql.conf`, so changing `postgresql.conf` alone wouldn't
 turn it back on.
@@ -45,7 +48,7 @@ turn it back on.
 ## Stopping the Postgres Server
 
 Before upgrading the Spock binary, stop the Postmaster on the server that
-you're working on:
+you're working on. Run `pg_ctl` as the user that owns the data directory:
 
 ```bash
 pg_ctl -D /path/to/data1 stop -m fast
@@ -121,7 +124,7 @@ line to invoke the commands that follow.
 Connect to the database with psql:
 
 ```bash
-psql -d database_name -p port_number
+psql -U postgres -d database_name -p port_number
 ```
 
 Verify the Spock version that is in use:
