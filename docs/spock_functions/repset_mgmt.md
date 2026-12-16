@@ -86,8 +86,8 @@ columns are specified, all columns will be replicated.
 
 ## Removing a Table from a Replication Set
 
-To drop a replication set with Spock, connect to the server with psql and
-invoke the `spock.repset_remove_table` command:
+To remove a table from a replication set, connect to the server with psql
+and invoke the `spock.repset_remove_table` command:
 
 ```sql
 SELECT spock.repset_remove_table(set_name, relation)

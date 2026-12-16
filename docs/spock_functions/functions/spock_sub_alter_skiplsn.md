@@ -18,8 +18,10 @@ function to get past a transaction that the subscription cannot apply.
 When the subscription receives the transaction that commits at that LSN,
 Spock skips all of its changes, logs that it skipped the transaction, and
 clears the setting. If the next transaction that Spock applies commits at a
-different LSN, Spock clears the setting and logs a warning instead, so use
-the exact commit LSN of the transaction to skip.
+different LSN, Spock clears the setting and applies the transaction, so use
+the exact commit LSN of the transaction to skip. Spock logs a
+`skip-LSN ... cleared` warning in both cases; after a successful skip, the
+warning's detail line can still report that the LSN didn't match.
 
 Spock does not replay or repair the skipped changes on this node.
 

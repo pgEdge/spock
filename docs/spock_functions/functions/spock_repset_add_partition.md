@@ -1,6 +1,6 @@
 ## NAME
 
-`spock.repset-add-partition ()`
+`spock.repset_add_partition()`
 
 ### SYNOPSIS
 

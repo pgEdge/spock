@@ -53,8 +53,8 @@ provider_dsn
 
 replication_sets
 
-    An array of replication set names to subscribe to. Accepted values
-    are default, default_insert_only, ddl_sql.
+    An array of replication set names to subscribe to. Each set must exist
+    on the provider. The default is `{default,default_insert_only,ddl_sql}`.
 
 synchronize_structure
 
