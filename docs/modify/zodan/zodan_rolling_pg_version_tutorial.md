@@ -205,6 +205,7 @@ number of subscriptions required:
 
 ```ini
 port = 5442
+listen_addresses = '127.0.0.1'
 wal_level = logical
 max_worker_processes = 20
 max_replication_slots = 10
@@ -228,6 +229,12 @@ conflict resolution settings, so the replacement behaves the same.
 Without `wal_level = logical`, `add_node` cannot create the slots it
 needs on the replacement, and it does not stop: it reports the failure
 only as a notice, and only when called with `verb := true`.
+With the default `listen_addresses` of `localhost`, the node also listens on
+the IPv6 address `::1`, which the `127.0.0.1/32` entries in `pg_hba.conf` below
+don't cover. Patroni's first connection can then reach `::1`, and Patroni exits
+with `Exceeded retry deadline`. Setting `listen_addresses = '127.0.0.1'`
+avoids that. If other hosts connect to the node, also list the address they
+connect to.
 
 Start Postgres on the replacement node's port, then connect with
 `psql` to confirm the settings took effect:
@@ -252,6 +259,23 @@ psql -p 5442 -c "GRANT ALL ON DATABASE inventory TO pgedge;"
 `add_node` connects as `pgedge` to create slots and origins and to restore
 object ownership, so `pgedge` must be a superuser on the replacement node, as it
 is on the source node.
+
+The version check, the `add_node` node DSNs, and `dblink` connect as `pgedge`
+over TCP. Copy the source node's `pg_hba.conf` entries for `pgedge` to
+`/path/to/data/n1b/pg_hba.conf`, or add an entry with the same method as the
+file's other entries, such as the following:
+
+```
+host inventory pgedge 127.0.0.1/32 md5
+```
+
+Without it, those connections fail with
+`no pg_hba.conf entry for host "127.0.0.1", user "pgedge", database "inventory"`.
+Reload the replacement node to apply the entry:
+
+```bash
+psql -p 5442 -c "SELECT pg_reload_conf();"
+```
 
 Install the Spock extension built against the target PostgreSQL
 version:
@@ -305,8 +329,10 @@ use that name in place of `inventory`. With only the `replication`
 entry, streaming works but no slot syncs, and the standby log shows
 `no pg_hba.conf entry for host "127.0.0.1", user "replicator", database "inventory"`.
 The `replicator` role needs no grants beyond `CONNECT` on the database,
-which `PUBLIC` has by default. Reload the replacement node to apply the
-entries:
+which `PUBLIC` has by default. A standby gets `pg_hba.conf` entries only
+through its base backup, so if you add a line to the replacement node after
+its standby is built, add it on the standby too. Reload the replacement node
+to apply the entries:
 
 ```bash
 psql -p 5442 -c "SELECT pg_reload_conf();"
@@ -1093,8 +1119,10 @@ the query before you treat the slot as missing.
   standby only if it shows `synced = f` there. Dropping a slot with
   `synced = t` fails with `ERROR:  cannot drop replication slot` and
   `DETAIL:  This replication slot is being synchronized from the primary server.`,
-  so drop it on the primary instead. Slot synchronization removes the
-  standby's copy within about 30 seconds; check that it's gone. Then,
+  or, while the slot sync worker holds the slot, with
+  `replication slot "..." is active for PID <pid>`, so drop it on the primary
+  instead. Slot synchronization removes the standby's copy within about 30
+  seconds; check that it's gone. Then,
   connected to the
   `postgres` database on the replacement node (PostgreSQL can't drop the
   database a session is connected to), run `DROP DATABASE inventory WITH
