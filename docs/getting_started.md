@@ -23,11 +23,7 @@ The installation process follows these steps.
 ## Install pgEdge Enterprise Postgres (Recommended Path)
 
 This section describes how to install pgEdge Enterprise Postgres with
-Spock on each node from the pgEdge repository. To download from the pgEdge
-repository, you must have a
-[client certificate](https://docs.pgedge.com/enterprise/#obtaining-and-installing-a-repository-certificate);
-each node must register for its own certificate before it can install
-packages.
+Spock on each node from the pgEdge repository.
 
 ### Prepare Each Node
 
@@ -56,6 +52,13 @@ sudo apt-get install -y curl gnupg2 lsb-release
 
 ### Add the pgEdge Repository
 
+!!! hint
+
+    To download from the pgEdge repository, you must have a
+    [client certificate](https://docs.pgedge.com/enterprise/#obtaining-and-installing-a-repository-certificate);
+    each node must register for its own certificate before it can install
+    packages.
+
 On each node, install the pgEdge repository package. The package also
 installs `pgedge-subscription-manager`, and it leaves the repository
 disabled until you install a certificate.
@@ -76,7 +79,8 @@ sudo dpkg -i /tmp/pgedge-release.deb && rm -f /tmp/pgedge-release.deb
 ### Request and Install a Certificate
 
 On each node, the following command creates the node's private key and a
-certificate request in the `client.csr` file:
+certificate request, `client.csr`, in `/etc/pki/pgedge` on Enterprise Linux or
+`/etc/pgedge` on Ubuntu and Debian:
 
 ```bash
 sudo pgedge-subscription-manager register-system
@@ -174,58 +178,69 @@ postgres=# SHOW hba_file;
 (1 row)
 ```
 
-The pgEdge Enterprise Postgres installation automatically includes the
-following components:
+On Ubuntu and Debian, the data directory is `/var/lib/postgresql/18/main`, and
+`postgresql.conf` and `pg_hba.conf` are in `/etc/postgresql/18/main/`.
 
-- The latest minor version of your chosen Postgres version.
-- The Spock extension (pre-installed, ready to enable).
-- Spock functions and procedures.
-- ACE consistency monitoring.
-- Snowflake sequences.
-- pgBackRest for simplified backup and restore.
-- LOLOR large object support.
-- Management tools for active-active distributed clusters.
+These packages install PostgreSQL and Spock. Other pgEdge components, such as
+ACE, Snowflake sequences, LOLOR, and pgBackRest, are separate packages: install
+them individually, or install the `pgedge-enterprise-all_18` package
+(`pgedge-enterprise-all-18` on Ubuntu and Debian) to get every component.
 
 ## Install from Source (Alternative Path)
 
-If you need to build Spock from source instead of using pgEdge Enterprise
+If you prefer to build Spock from source instead of using pgEdge Enterprise
 Postgres, follow these steps.
 
 1. Download PostgreSQL source code from the [Postgres project](https://www.postgresql.org/ftp/source/)
-   and navigate to the source directory.
+    and navigate to the source directory.
 
 2. Clone the Spock repository with the following command:
 
-   ```bash
-   git clone --branch v5_STABLE https://github.com/pgEdge/spock.git
-   ```
+    ```bash
+    git clone --branch v5_STABLE https://github.com/pgEdge/spock.git
+    ```
 
-3. Apply the version-specific patches with the following command:
+3. Apply every patch for your PostgreSQL major version from
+    `spock/patches/<version>`, in order. In the following example, the command
+    applies the PostgreSQL 18 patches:
 
-   ```bash
-   patch -p1 < spock/patches/version/patch_name
-   ```
+    ```bash
+    for p in spock/patches/18/*.diff; do patch -p1 < "$p"; done
+    ```
 
 4. Configure, build, and install PostgreSQL as described in the
-   [Postgres documentation](https://www.postgresql.org/docs/current/installation.html).
+    [Postgres documentation](https://www.postgresql.org/docs/current/installation.html).
 
 5. Add the directory that contains the `pg_config` file to your PATH with
-   this command:
+    this command:
 
-   ```bash
-   export PATH=/path/to/pg/bin:$PATH
-   ```
+    ```bash
+    export PATH=/path/to/pg/bin:$PATH
+    ```
 
-6. Install the [jansson library](https://jansson.readthedocs.io/en/1.1/gettingstarted.html)
-   (required for Spock).
+6. Install the jansson development package, which Spock's `spockctrl`
+    utility needs. On Enterprise Linux, use the following command:
+
+    ```bash
+    sudo dnf install -y jansson-devel
+    ```
+
+    On Ubuntu and Debian, use the following command:
+
+    ```bash
+    sudo apt-get install -y libjansson-dev
+    ```
 
 7. Build and install Spock with the following commands:
 
-   ```bash
-   cd spock
-   make
-   make install
-   ```
+    ```bash
+    cd spock
+    make
+    make install
+    ```
+
+    If PostgreSQL is installed in a system directory, run `make install` with
+    `sudo`.
 
 Repeat the installation process on both nodes.
 
@@ -254,10 +269,11 @@ output_plugin_libraries = 'pgoutput, test_decoding, spock_output'
 
 !!! note
 
-    Set `output_plugin_libraries` only if your server has that parameter — it
-    was added by a 2026 security fix and, without `spock_output` listed there,
-    logical decoding fails with `library "spock_output" may not be used as an
-    output plugin`. The check runs every time decoding starts, so it stops
+    Set `output_plugin_libraries` only if your server has that parameter - it
+    was added to versions 15.19, 16.15, 17.11, 18.6, and later minor releases,
+    and to PostgreSQL 19, by a 2026 security fix and, without `spock_output`,
+    logical decoding fails, returning: `library "spock_output" may not be used
+    as an output plugin`. The check runs every time decoding starts, so it stops
     established clusters after a minor-version upgrade too, and it applies to
     every node. On older releases the parameter does not exist and setting it
     stops the server from starting. See
@@ -325,21 +341,24 @@ SELECT pg_reload_conf();
 
 On each node, connect to PostgreSQL and create the Spock extension.
 
+In the following example, the `psql` command connects to PostgreSQL:
+
+```bash
+sudo -u postgres psql -U postgres -p 5432
+```
+
 In the following example, the `CREATE EXTENSION` command creates the
 Spock extension:
 
 ```sql
-sudo -u postgres psql -U postgres -p 5432
-
 postgres=# CREATE EXTENSION spock;
 CREATE EXTENSION
-postgres=#
 ```
 
 !!! warning
 
     Spock uses the `spock` schema to provide replication functionality.
-    Do not delete, create, or modify files in the `spock` schema
+    Do not create, modify, or delete objects in the `spock` schema
     directly. Use Spock functions and procedures to manage replication.
 
 ## Create Nodes and Configure Replication
@@ -354,21 +373,21 @@ replication set.
 
 1. Create the node definition with the following command:
 
-   ```sql
-   SELECT spock.node_create(
-       node_name := 'n1',
-       dsn := 'host=<n1_ip_address> port=<n1_port> dbname=<db_name>'
-   );
-   ```
+    ```sql
+    SELECT spock.node_create(
+        node_name := 'n1',
+        dsn := 'host=<n1_ip_address> port=<n1_port> dbname=<db_name>'
+    );
+    ```
 
 2. Add tables to the default replication set with this command:
 
-   ```sql
-   SELECT spock.repset_add_all_tables('default', ARRAY['public']);
-   ```
+    ```sql
+    SELECT spock.repset_add_all_tables('default', ARRAY['public']);
+    ```
 
-   If you are working in a schema other than `public`, adjust the schema
-   name accordingly.
+    If you are working in a schema other than `public`, adjust the schema
+    name accordingly.
 
 ### On Node 2 (n2)
 
@@ -377,29 +396,29 @@ the subscription.
 
 1. Create the node definition with the following command:
 
-   ```sql
-   SELECT spock.node_create(
-       node_name := 'n2',
-       dsn := 'host=<n2_ip_address> port=<n2_port> dbname=<db_name>'
-   );
-   ```
+    ```sql
+    SELECT spock.node_create(
+        node_name := 'n2',
+        dsn := 'host=<n2_ip_address> port=<n2_port> dbname=<db_name>'
+    );
+    ```
 
 2. Add tables to the default replication set with this command:
 
-   ```sql
-   SELECT spock.repset_add_all_tables('default', ARRAY['public']);
-   ```
+    ```sql
+    SELECT spock.repset_add_all_tables('default', ARRAY['public']);
+    ```
 
 3. Create the subscription from n2 to n1 with these commands:
 
-   ```sql
-   SELECT spock.sub_create(
-       subscription_name := 'sub_n2_n1',
-       provider_dsn := 'host=<n1_ip_address> port=<n1_port> dbname=<db_name>'
-   );
+    ```sql
+    SELECT spock.sub_create(
+        subscription_name := 'sub_n2_n1',
+        provider_dsn := 'host=<n1_ip_address> port=<n1_port> dbname=<db_name>'
+    );
 
-   SELECT spock.sub_wait_for_sync('sub_n2_n1');
-   ```
+    SELECT spock.sub_wait_for_sync('sub_n2_n1');
+    ```
 
 ### On Node 1 (n1)
 
@@ -428,18 +447,24 @@ ALTER SYSTEM SET spock.include_ddl_repset = on;
 SELECT pg_reload_conf();
 ```
 
+Each node prints `WARNING: This DDL statement will not be replicated.` for the
+second `ALTER SYSTEM` command. The warning is expected; `ALTER SYSTEM` changes
+only the node it runs on, and the first command has already turned on DDL
+replication.
+
 These settings enable the following features:
 
 - Automatic replication of DDL statements through the default replication
-  set.
+    set.
 - Automatic addition of new tables to replication sets; tables with
-  primary keys are added to the default set, and tables without primary
-  keys are added to the default_insert_only set.
+    primary keys are added to the default set, and tables without primary
+    keys are added to the default_insert_only set.
 
 ## Verify the Cluster
 
-On each node, use the following command to verify that nodes are properly
-configured.
+On each node, use the following commands to verify that nodes are properly
+configured. The examples use psql's expanded display; turn it on with `\x`
+before you run them.
 
 In the following example, the `SELECT` command displays the configured
 nodes:
@@ -464,7 +489,6 @@ node_name | n1
 location  |
 country   |
 info      |
-
 ```
 
 Then, use the following command to verify that subscriptions are active
@@ -480,13 +504,13 @@ SELECT * FROM spock.sub_show_status();
 Expected output:
 
 ```
- postgres=# SELECT * FROM spock.sub_show_status();
--[ RECORD 1 ]-----+--------------------------------------------------------------------
-subscription_name | sub_n1
+postgres=# SELECT * FROM spock.sub_show_status();
+-[ RECORD 1 ]-----+--------------------------------------------
+subscription_name | sub_n1_n2
 status            | replicating
 provider_node     | n2
-provider_dsn      | host=192.168.105.11 dbname=postgres user=postgres password=password
-slot_name         | spk_postgres_n2_sub_n1
+provider_dsn      | host=192.168.105.11 port=5432 dbname=postgres
+slot_name         | spk_postgres_n2_sub_n1_n2
 replication_sets  | {default,default_insert_only,ddl_sql}
 forward_origins   |
 ```
@@ -499,16 +523,6 @@ Perform a simple replication test using the following steps.
 
 !!! note
 
-    Automatic DDL replication adds the `test` table to a replication set,
-    but it doesn't add the sequence that `SERIAL` creates. If you don't
-    replicate the sequence, the sequence on n2 starts at 1, and the insert
-    in step 3 fails with a duplicate key error. To replicate the sequence,
-    run the following command on n1 after step 1:
-
-    ```sql
-    SELECT spock.repset_add_seq('default', 'test_id_seq', true);
-    ```
-
     Spock replicates sequence values in batches, so the `id` that n2
     assigns can be higher than the expected output shows. Instead of a
     replicated sequence, you can use a
@@ -516,90 +530,90 @@ Perform a simple replication test using the following steps.
 
 1. On n1, create a test table with the following commands:
 
-   ```sql
-   CREATE TABLE test (
-       id SERIAL PRIMARY KEY,
-       message TEXT
-   );
+    ```sql
+    CREATE TABLE test (
+        id SERIAL PRIMARY KEY,
+        message TEXT
+    );
 
-   INSERT INTO test (message) VALUES ('Hello from n1');
-   ```
+    INSERT INTO test (message) VALUES ('Hello from n1');
+    ```
+
+    Then add the table's sequence to the replication set, so both nodes
+    assign unique keys. Automatic DDL replication adds the `test` table to a
+    replication set, but not the sequence that `SERIAL` creates; without this
+    command, the insert in step 3 fails with a duplicate key error:
+
+    ```sql
+    SELECT spock.repset_add_seq('default', 'test_id_seq', true);
+    ```
 
 2. On n2, verify the table exists and contains the data with this query:
 
-   ```sql
-   SELECT * FROM test;
-   ```
+    ```sql
+    SELECT * FROM test;
+    ```
 
-   Expected output:
+    Expected output:
 
-   ```
-   postgres=# SELECT * FROM test;
-   -[ RECORD 1 ]------
-   id      | 1
-   message | Hello from n1
-   ```
+    ```
+    postgres=# SELECT * FROM test;
+    -[ RECORD 1 ]------
+    id      | 1
+    message | Hello from n1
+    ```
 
 3. On n2, insert a new row with the following command:
 
-   ```sql
-   INSERT INTO test (message) VALUES ('Hello from n2');
-   ```
+    ```sql
+    INSERT INTO test (message) VALUES ('Hello from n2');
+    ```
 
 4. On n1, verify both rows are present with this query:
 
-   ```sql
-   SELECT * FROM test;
-   ```
+    ```sql
+    SELECT * FROM test;
+    ```
 
-   Expected output:
+    Expected output:
 
-   ```
-   postgres=# SELECT * FROM test;
-   -[ RECORD 1 ]------
-   id      | 1
-   message | Hello from n1
-   -[ RECORD 2 ]------
-   id      | 2
-   message | Hello from n2
-   ```
+    ```
+    postgres=# SELECT * FROM test;
+    -[ RECORD 1 ]------
+    id      | 1
+    message | Hello from n1
+    -[ RECORD 2 ]------
+    id      | 2
+    message | Hello from n2
+    ```
 
 You should see both messages on both nodes, confirming bidirectional
 replication is working.
-
-## Next Steps
-
-Your two-node Spock cluster is now operational.
-
-- The [Configuring Spock](configuring.md) document describes conflict
-  resolution settings and advanced configuration options.
-- The [Spock Functions Reference](spock_functions/index.md) document
-  provides detailed information about monitoring functions and replication
-  management.
-- The [Managing DDL Replication](managing/spock_autoddl.md) document
-  explains how to control automatic DDL replication behavior.
 
 ## Troubleshooting
 
 If you encounter issues, review the following common problems and
 solutions.
 
-1. Replication not starting: Check `pg_hba.conf` entries and ensure nodes
-   can connect to each other.
-
-2. Subscription stuck in initializing: Verify that `max_replication_slots`
-   and `max_wal_senders` are sufficient.
-
-3. DDL not replicating: Confirm automatic DDL replication settings are
-   enabled on both nodes.
-
-4. Check logs: Review PostgreSQL logs for detailed error messages.
+- If a subscription stays `initializing` or `down` and the provider's log shows
+  `library "spock_output" may not be used as an output plugin`, add
+  `spock_output` to `output_plugin_libraries` on every node; see
+  [Configure PostgreSQL for Spock Replication](#configure-postgresql-for-spock-replication).
+- If replication doesn't start, check the `pg_hba.conf` entries and make sure
+  the nodes can connect to each other.
+- If a subscription is stuck initializing, verify that
+  `max_replication_slots` and `max_wal_senders` are set to sufficient values.
+- If DDL isn't replicating, confirm that the automatic DDL replication
+  settings are enabled on both nodes.
+- If an error isn't clear, review the PostgreSQL logs for detailed error
+  messages.
 
 For more information, see the following resources:
 
-- The [Spock Functions Reference](spock_functions/index.md) document
-  provides detailed function documentation.
-- The [Advanced Configuration Options](configuring.md) document describes
-  additional configuration parameters.
-- The [Managing DDL Replication](managing/spock_autoddl.md) document
-  explains DDL replication features.
+- The [Using Advanced Configuration Options](configuring.md)
+  document describes conflict resolution settings and other configuration
+  parameters.
+- The [Function List](spock_functions/index.md) document describes the Spock
+  functions for monitoring and managing replication.
+- The [Using Automatic DDL Replication](managing/spock_autoddl.md) document
+  explains how to control automatic DDL replication.
