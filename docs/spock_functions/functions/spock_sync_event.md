@@ -16,9 +16,6 @@ synchronization event as `pg_lsn`.
 ### DESCRIPTION
 
 The `spock.sync_event()` function creates a synchronization event in the
-replication stream and returns its Log Sequence Number (LSN).
-
-The `spock.sync_event()` function creates a synchronization event in the
 replication stream and returns its LSN.
 
 This function inserts a special synchronization marker into the logical
@@ -41,14 +38,18 @@ This function modifies the replication stream by inserting a sync marker.
 
 ### ARGUMENTS
 
-- `transactional` (optional, default `false`) - When `false`, the sync
-  event marker is emitted immediately into the WAL stream, independent of
-  the calling transaction. When `true`, the marker is bound to the calling
-  transaction and is only visible to subscribers if the transaction
-  commits. If the transaction rolls back, `spock.wait_for_sync_event()`
+- `transactional` (optional, default `false`) - When `false`, the sync event
+  marker is emitted immediately into the WAL stream, independent of the calling
+  transaction. When `true`, the marker is bound to the calling transaction and
+  is only visible to subscribers if the transaction commits. With `true`,
+  `spock.wait_for_sync_event()` can return `true` before the marked transaction
+  commits, because any other transaction that commits later on that provider
+  also moves the subscriber past the marker's LSN. While the transaction is
+  open, other calls to `spock.sync_event()` on that node wait until it commits
+  or rolls back. If the transaction rolls back, `spock.wait_for_sync_event()`
   still returns `true` for that LSN once the subscriber applies a later
-  transaction from the provider; until then it returns `false` when its
-  timeout expires.
+  transaction or non-transactional marker from the provider; until then it
+  returns `false` when its timeout expires.
 
 ### EXAMPLE
 

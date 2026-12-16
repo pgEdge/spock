@@ -25,7 +25,7 @@ use the `spock.repset_create` command:
 
 ```sql
 SELECT spock.repset_create(replication_set_name, replicate_insert,
-    replicate_update, replicate_delete, replicate_truncate)
+    replicate_update, replicate_delete, replicate_truncate);
 ```
 
 Parameters include:
@@ -58,9 +58,8 @@ To add a table to a replication set with Spock, connect to the server with
 psql and invoke the `spock.repset_add_table` command:
 
 ```sql
-SELECT spock.repset_add_table(set_name name, relation regclass,
-    synchronize_data boolean DEFAULT false, columns text[] DEFAULT NULL,
-    row_filter text DEFAULT NULL, include_partitions boolean DEFAULT true)
+SELECT spock.repset_add_table(set_name, relation, synchronize_data,
+    columns, row_filter, include_partitions);
 ```
 
 Parameters include:
@@ -194,8 +193,7 @@ To remove a table from a replication set with Spock, connect to the server
 with psql and invoke the `spock.repset_remove_table` command:
 
 ```sql
-SELECT spock.repset_remove_table(set_name name, relation regclass,
-    include_partitions boolean DEFAULT true)
+SELECT spock.repset_remove_table(set_name, relation, include_partitions);
 ```
 
 Parameters include:
@@ -288,9 +286,14 @@ Parameters:
 !!! warning
     Use caution when synchronizing data with a valid row filter. Using
     `synchronize_data=true` with a valid `row_filter` is usually a one-time
-    operation for a table. Executing it again with a modified `row_filter`
-    won't synchronize data to subscriber. You may need to call
-    `spock.sub_resync_table()` to fix it.
+    operation for a table. To change the filter, remove the table from the
+    set, add it again with the new `row_filter`, and then run
+    `spock.sub_resync_table()` on each subscriber; calling
+    `spock.repset_add_table()` again fails with a duplicate key error. By
+    default, `spock.sub_resync_table()` truncates the table with
+    `TRUNCATE ... CASCADE`, which also empties every table that references
+    it through a foreign key, directly or through a chain of foreign keys,
+    and Spock doesn't resynchronize those tables.
 
 ### spock.repset_add_all_tables
 

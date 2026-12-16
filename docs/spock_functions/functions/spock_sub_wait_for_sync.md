@@ -10,9 +10,6 @@ spock.sub_wait_for_sync(subscription_name name)
 
 ### DESCRIPTION
 
-The `spock.sub_wait_for_sync()` function waits until a specified subscription
-has completed its initial schema and data synchronization.
-
 The `spock.sub_wait_for_sync()` function waits until the specified subscription
 has completed its initial schema and data synchronization, and any pending
 table resynchronizations have finished.

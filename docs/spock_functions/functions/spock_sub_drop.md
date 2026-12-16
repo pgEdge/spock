@@ -20,7 +20,10 @@ Disconnects and removes a subscription from the cluster.
 
 This function terminates the replication connection for the specified
 subscription and removes all associated metadata from the Spock catalogs. It
-does not affect data that has already been replicated to the subscriber.
+does not affect data that has already been replicated to the subscriber. On a
+subscriber, the function also drops the subscription's slot on the provider; if
+the provider can't be reached, it logs a WARNING and you drop the slot
+manually.
 
 If ifexists is set to false (default), an error is raised when the specified
 subscription does not exist. If ifexists is true, the function returns

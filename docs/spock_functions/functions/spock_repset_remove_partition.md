@@ -35,8 +35,9 @@ Removing a partition from replication does not drop the partition table
 itself - it only removes the partition from the replication sets. The
 partition remains in the database and can still be accessed locally.
 
-If you name one partition that is not a member of a replication set of the
-parent table, the function raises an error.
+If you name one partition, it must belong to every replication set that
+contains the parent; otherwise the function raises an error and removes
+nothing.
 
 This function modifies the Spock catalogs but does not modify any user data
 or PostgreSQL server configuration.

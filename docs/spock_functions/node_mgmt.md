@@ -20,7 +20,7 @@ To create a node with Spock, connect to the server with psql and use the
 `spock.node_create` command:
 
 ```sql
-SELECT spock.node_create(node_name, dsn)
+SELECT spock.node_create(node_name, dsn);
 ```
 
 Parameters include:
@@ -52,7 +52,7 @@ To drop a node with Spock, connect to the server with psql, and use the
 `spock.node_drop` command:
 
 ```sql
-SELECT spock.node_drop(node_name, ifexists)
+SELECT spock.node_drop(node_name, ifexists);
 ```
 
 Parameters include:

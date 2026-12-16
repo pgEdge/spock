@@ -5,7 +5,7 @@ The following user functions are available via the Spock extension:
 | Command  | Description |
 |----------|-------------|
 | **Node Management Functions** | You can add and remove nodes dynamically using Spock interfaces.|
-| spock.node_info | Returns information about the node on which the function is invoked. |
+| [spock.node_info](functions/spock_node_info.md) | Returns information about the node on which the function is invoked. |
 | [spock.node_create](functions/spock_node_create.md) | Define a node for spock. |
 | [spock.node_drop](functions/spock_node_drop.md) | Remove a spock node. |
 | [node_add_interface](functions/spock_node_add_interface.md) | Add a new node interface. |
@@ -21,11 +21,11 @@ The following user functions are available via the Spock extension:
 | [spock.repset_add_table](functions/spock_repset_add_table.md) | Add table(s) to replication set. |
 | [spock.repset_add_all_tables](functions/spock_repset_add_all_tables.md) | Add all existing table(s) to the replication set. |
 | [spock.repset_remove_table](functions/spock_repset_remove_table.md) | Remove table from replication set. |
-| spock.repset_show_table | |
+| [spock.repset_show_table](functions/spock_repset_show_table.md) | |
 | [spock.repset_add_seq](functions/spock_repset_add_seq.md) | Adds a sequence to a replication set. |
 | [spock.repset_add_all_seqs](functions/spock_repset_add_all_seqs.md) | Adds all sequences from the specified schemas to a replication set. |
 | [spock.repset_remove_seq](functions/spock_repset_remove_seq.md) | Remove a sequence from a replication set. |
-| spock.sync_seq | Synchronize the specified sequence. |
+| [spock.sync_seq](functions/spock_sync_seq.md) | Synchronize the specified sequence. |
 | **Subscription Management Functions** | |
 | [spock.sub_create](functions/spock_sub_create.md) | Create a subscription. |
 | [spock.sub_drop](functions/spock_sub_drop.md) | Delete a subscription. |
@@ -37,15 +37,15 @@ The following user functions are available via the Spock extension:
 | [spock.sub_show_table](functions/spock_sub_show_table.md) | Show subscription tables. |
 | [spock.sub_alter_interface](functions/spock_sub_alter_interface.md) | Modify an interface to a subscription. |
 | [spock.sub_wait_for_sync](functions/spock_sub_wait_for_sync.md) | Pause until the subscription is synchronized. |
-| spock.sub_alter_skiplsn | Skip the remote transaction that commits at the specified LSN. |
-| spock.sub_alter_sync | Synchronize all missing tables. |
+| [spock.sub_alter_skiplsn](functions/spock_sub_alter_skiplsn.md) | Skip the remote transaction that commits at the specified LSN. |
+| [spock.sub_alter_sync](functions/spock_sub_alter_sync.md) | Synchronize all missing tables. |
 | [spock.sub_alter_options](functions/spock_sub_alter_options.md) | Change one or more subscription options in a single atomic operation. |
-| spock.sub_resync_table | Synchronize a specific table. |
+| [spock.sub_resync_table](functions/spock_sub_resync_table.md) | Synchronize a specific table. |
 | **Miscellaneous Management Functions** | |
 | [spock.table_wait_for_sync](functions/spock_table_wait_for_sync.md) | Pause until a table finishes synchronizing. |
 | [spock.replicate_ddl](functions/spock_replicate_ddl.md) | Execute DDL locally and queue it for replication. |
-| spock_version | Returns the Spock version in a major/minor version form, such as `6.0.0`. |
-| spock_version_num | Returns the Spock version in a single numeric form, such as `60000`. |
+| [spock.spock_version](functions/spock_version.md) | Returns the Spock version in a major/minor version form, such as `6.0.0`. |
+| [spock.spock_version_num](functions/spock_version_num.md) | Returns the Spock version in a single numeric form, such as `60000`. |
 | spock.get_channel_stats | Returns tuple traffic statistics. |
 | spock.get_apply_stats | Returns the activity counters of every subscription; the source of the `spock.subscription_stats` view. |
 | spock.get_events | Returns the recent events of the node; the source of the `spock.events` view. |
@@ -55,19 +55,19 @@ The following user functions are available via the Spock extension:
 | spock.get_slot_groups | Returns the slot groups with attached walsenders. |
 | spock.get_subscription_stats | Returns the conflict counters of a subscription (PostgreSQL 18 and later). |
 | spock.get_worker_status | Returns every spock worker slot; the source of the `spock.worker_status` view. |
-| spock.get_country | Returns the country code if explicitly set; returns `??` if not set. |
+| [spock.get_country](functions/spock_get_country.md) | Returns the country code if explicitly set; returns `??` if not set. |
 | spock.lag_tracker | A view (not a function) that lists each origin and receiver node pair, with commit_lsn, commit_timestamp, and replication lag for each. |
 | spock.repair_mode | Used to manage the state of replication - If set to `true`, stops replicating statements, including DDL; when `false`, resumes replication. |
-| spock.replicate_ddl | Replicate a specific statement. |
+| [spock.replicate_ddl](functions/spock_replicate_ddl.md) | Replicate a specific statement. |
 | spock.redact_dsn | Returns a connection string with its password hidden. |
 | spock.reset_channel_stats | Reset the channel statistics. |
 | spock.reset_events | Clears the event history shown by `spock.events`. |
 | spock.reset_subscription_stats | Resets the activity and conflict counters of one subscription, or of all subscriptions. |
 | spock.report_section | Renders the rows of a query as an aligned text table or as one block per row. |
 | spock.node_report | Returns the whole node as a text report: versions, settings and every monitoring view. |
-| spock_max_proto_version | The highest Spock native protocol supported by the current binary/build. |
-| spock_min_proto_version | The lowest build for which this Spock binary is backward compatible. |
+| [spock.spock_max_proto_version](functions/spock_max_proto_version.md) | The highest Spock native protocol supported by the current binary/build. |
+| [spock.spock_min_proto_version](functions/spock_min_proto_version.md) | The lowest build for which this Spock binary is backward compatible. |
 | spock.table_data_filtered | Scans the specified table and returns rows that match the row filter from the specified replication set(s).  Row filters are added to a replication set when adding a table with `repset_add_table`. |
 | spock.terminate_active_transactions | Terminates all active transactions. |
-| spock.wait_slot_confirm_lsn | Wait for the `confirmed_flush_lsn` of the specified slot, or all logical slots if none given. |
-| spock.xact_commit_timestamp_origin | Returns the commit timestamp and origin of the specified transaction. |
+| [spock.wait_slot_confirm_lsn](functions/spock_wait_slot_confirm_lsn.md) | Wait for the `confirmed_flush_lsn` of the specified slot, or all logical slots if none given. |
+| [spock.xact_commit_timestamp_origin](functions/spock_xact_commit_timestamp_origin.md) | Returns the commit timestamp and origin of the specified transaction. |

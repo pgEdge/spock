@@ -56,16 +56,16 @@ relation, so a skipped partition means changes to the rows stored in that
 partition are not replicated, even when the parent is a member.
 
 The synchronize_data parameter controls whether existing table data is
-immediately synchronized to subscribers. When set to true, a full table copy
-is initiated for each table on all subscribers subscribed to the replication
-set.
+immediately synchronized to subscribers. When set to true, Spock queues a copy
+of each table that the call adds, other than partitions, for the subscribers
+of the set; tables already in the set aren't copied again.
 
 This function writes metadata into the Spock catalogs to track which tables
 are part of the replication set.
 
 Spock doesn't check for superuser privileges in this function. Any role with
 `USAGE` on schema `spock` can call it; by default, only superusers have that
-privilege.
+privilege. The caller also needs `USAGE` on each schema in `schema_names`.
 
 ### ARGUMENTS
 
