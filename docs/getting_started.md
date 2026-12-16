@@ -11,18 +11,19 @@ Before you begin, ensure you have the following prerequisites:
 
 ## Overview
 
-The installation process follows these steps.
+The installation process follows these steps:
 
-1. Preparing each node and adding the pgEdge repository.
-2. Registering each node for a repository client certificate and installing
-   the certificate.
-3. Installing pgEdge Enterprise Postgres with Spock, or building Spock from
-   source.
-4. Configuring PostgreSQL parameters for logical replication.
-5. Creating the Spock extension on both nodes.
-6. Setting up node definitions and bidirectional subscriptions.
-7. Enabling automatic DDL replication across the cluster.
-8. Testing the cluster to verify bidirectional replication works correctly.
+1. [Preparing Each Node](#prepare-each-node).
+2. [Adding the pgEdge Repository](#add-the-pgedge-repository).
+3. [Requesting and Installing a Certificate](#request-and-install-a-certificate).
+4. [Installing Postgres and Spock](#install-postgres-and-spock), or
+   [Installing from Source](#install-from-source-alternative-path).
+5. [Configuring PostgreSQL for Spock Replication](#configure-postgresql-for-spock-replication).
+6. [Creating the Spock Extension](#create-the-spock-extension).
+7. [Creating Nodes and Configuring Replication](#create-nodes-and-configure-replication),
+   including automatic DDL replication.
+8. [Verifying the Cluster](#verify-the-cluster).
+9. [Testing Replication](#test-replication).
 
 ## Install pgEdge Enterprise Postgres (Recommended Path)
 
