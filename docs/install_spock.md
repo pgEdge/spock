@@ -141,7 +141,7 @@ track_commit_timestamp = on
 output_plugin_libraries = 'pgoutput, test_decoding, spock_output'
 ```
 
-Set `output_plugin_libraries` only if your server has that parameter. The
+Set `output_plugin_libraries` only if your server supports that parameter. The
 parameter was added to versions 15.19, 16.15, 17.11, 18.6, 19.0 (and later
 minor releases) by a 2026 security fix. Without `spock_output`, logical
 decoding fails, returning: `library "spock_output" may not be used as an output
