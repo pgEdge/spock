@@ -43,13 +43,13 @@ This function modifies the replication stream by inserting a sync marker.
   transaction. When `true`, the marker is bound to the calling transaction and
   is only visible to subscribers if the transaction commits. With `true`,
   `spock.wait_for_sync_event()` can return `true` before the marked transaction
-  commits, because any other transaction that commits later on that provider
-  also moves the subscriber past the marker's LSN. While the transaction is
-  open, other calls to `spock.sync_event()` on that node wait until it commits
-  or rolls back. If the transaction rolls back, `spock.wait_for_sync_event()`
-  still returns `true` for that LSN once the subscriber applies a later
-  transaction or non-transactional marker from the provider; until then it
-  returns `false` when its timeout expires.
+  commits, because any other transaction that changes data and commits later on
+  that provider also moves the subscriber past the marker's LSN. While the
+  transaction is open, other calls to `spock.sync_event()` on that node wait
+  until it commits or rolls back. If the transaction rolls back,
+  `spock.wait_for_sync_event()` still returns `true` for that LSN once the
+  subscriber applies a later transaction or non-transactional marker from the
+  provider; until then it returns `false` when its timeout expires.
 
 ### EXAMPLE
 

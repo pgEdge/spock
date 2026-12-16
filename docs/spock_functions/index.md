@@ -70,7 +70,7 @@ The following user functions are available via the Spock extension:
 | spock.table_data_filtered | Scans the specified table and returns rows that match the row filter from the specified replication set(s).  Row filters are added to a replication set when adding a table with `repset_add_table`. |
 | spock.terminate_active_transactions | Terminates all active transactions. |
 | [spock.cleanup_resolutions](functions/spock_cleanup_resolutions.md) | Deletes old rows from the `spock.resolutions` table. |
-| [spock.gen_slot_name](functions/spock_gen_slot_name.md) | Generates the replication slot name Spock uses for a subscription. |
+| [spock.spock_gen_slot_name](functions/spock_gen_slot_name.md) | Generates the replication slot name Spock uses for a subscription. |
 | [spock.sync_event](functions/spock_sync_event.md) | Creates a synchronization event in the replication stream and returns its LSN. |
 | [spock.wait_slot_confirm_lsn](functions/spock_wait_slot_confirm_lsn.md) | Wait for the `confirmed_flush_lsn` of the specified slot, or all logical slots if none given. |
 | [spock.xact_commit_timestamp_origin](functions/spock_xact_commit_timestamp_origin.md) | Returns the commit timestamp and origin of the specified transaction. |
