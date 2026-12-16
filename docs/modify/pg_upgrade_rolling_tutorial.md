@@ -168,11 +168,24 @@ our example. Finish all steps for one node before starting the next.
     A table sync still running when you disable its subscription ends
     marked failed (`sync_status = 'f'`), and that table stops replicating.
     A table already marked `f` doesn't clear by waiting, so resync it
-    before you continue, then rerun the query until it returns no rows:
+    before you continue. In the following example, the query lists each
+    failed table with its subscription:
 
     ```sql
-    -- On n1, for each table with sync_status = 'f'
-    SELECT spock.sub_resync_table('sub_n3_n1', '<table>', true);
+    -- On n1
+    SELECT s.sub_name, l.sync_nspname, l.sync_relname
+    FROM spock.local_sync_status l
+    JOIN spock.subscription s ON s.sub_id = l.sync_subid
+    WHERE l.sync_status = 'f';
+    ```
+
+    Pause writes on the other nodes while you resync; under write load the
+    resync can stall. Resync each listed table with its subscription, then
+    rerun the first query until it returns no rows:
+
+    ```sql
+    -- On n1, once per row the previous query returned
+    SELECT spock.sub_resync_table('<sub_name>', '<schema>.<table>', true);
     ```
 
     Then disable the subscriptions:
@@ -610,7 +623,7 @@ our example. Finish all steps for one node before starting the next.
           parameters:
             wal_level: logical
             track_commit_timestamp: on
-            max_worker_processes: 20
+            max_worker_processes: 20   # at least 20; use the source node's value if larger
             max_replication_slots: 10
             max_wal_senders: 10
             max_connections: 100   # use the source node's value
@@ -636,10 +649,9 @@ our example. Finish all steps for one node before starting the next.
     the other three that the source node changed, with its values.
     `ignore_slots` stops Patroni from dropping Spock's slots. If Patroni is
     already running, apply the same settings with
-    `patronictl -c /path/to/n1_patroni.yml edit-config n1-cluster --force -p wal_level=logical -p track_commit_timestamp=on -p max_worker_processes=20 -p max_connections=<source-node-value> -s 'ignore_slots=[{type: logical, plugin: spock_output}]'`,
+    `patronictl -c /path/to/n1_patroni.yml edit-config n1-cluster --force -p wal_level=logical -p track_commit_timestamp=on -p max_worker_processes=<source-node-value> -p max_connections=<source-node-value> -s 'ignore_slots=[{type: logical, plugin: spock_output}]'`,
     including any `ignore_slots` entries the cluster already has.
-    `max_worker_processes=20` is an example; use the source node's value
-    when it is larger.
+    Set `max_worker_processes` to the source node's value; 20 is the minimum.
     When both members run on one host, give each its own `pgpass` file, as
     above; otherwise they overwrite the shared default file.
 
@@ -726,7 +738,7 @@ our example. Finish all steps for one node before starting the next.
           parameters:
             wal_level: logical
             track_commit_timestamp: on
-            max_worker_processes: 20
+            max_worker_processes: 20   # at least 20; use the source node's value if larger
             max_replication_slots: 10
             max_wal_senders: 10
             max_connections: 100   # use the source node's value
@@ -983,6 +995,16 @@ patronictl -c /path/to/n1_patroni.yml edit-config n1-cluster --force \
 On a standby that isn't under Patroni, run the same `ALTER SYSTEM` command
 and reload. Confirm the value on each primary and standby with
 `SHOW spock.enable_ddl_replication;`.
+
+If a Patroni standby still shows `off`, its base backup copied an
+`ALTER SYSTEM` value from the primary's `postgresql.auto.conf`, which
+overrides the cluster configuration. Reset it on that standby, then check
+again:
+
+```sql
+ALTER SYSTEM RESET spock.enable_ddl_replication;
+SELECT pg_reload_conf();
+```
 
 ## Verifying the Rollout
 
