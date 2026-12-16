@@ -526,7 +526,7 @@ next.
           parameters:
             wal_level: logical
             track_commit_timestamp: on
-            max_worker_processes: 20
+            max_worker_processes: 20   # at least 20; use the source node's value if larger
             max_replication_slots: 10
             max_wal_senders: 10
     ```
@@ -549,7 +549,7 @@ next.
     ```bash
     patronictl -c /path/to/n1b_patroni.yml edit-config n1b-cluster --force \
       -p wal_level=logical -p track_commit_timestamp=on \
-      -p max_worker_processes=20 \
+      -p max_worker_processes=<source-node-value> \
       -s 'ignore_slots=[{type: logical, plugin: spock_output}]'
     ```
 
@@ -629,7 +629,7 @@ next.
           parameters:
             wal_level: logical
             track_commit_timestamp: on
-            max_worker_processes: 20
+            max_worker_processes: 20   # at least 20; use the source node's value if larger
             max_replication_slots: 10
             max_wal_senders: 10
     ```
