@@ -226,10 +226,8 @@ output_plugin_libraries = 'pgoutput, test_decoding, spock_output'
       subscriptions plus headroom.
 
 After modifying `postgresql.conf`, restart PostgreSQL using your
-OS-specific command.
-
-In the following example, the `systemctl` commands restart and verify
-the PostgreSQL service:
+OS-specific command. The following `systemctl` commands restart and verify
+the PostgreSQL service on a Linux host:
 
 ```bash
 sudo systemctl restart postgresql-18
