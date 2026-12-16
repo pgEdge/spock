@@ -180,8 +180,8 @@ our example. Finish all steps for one node before starting the next.
     ```
 
     Pause writes on the other nodes while you resync; under write load the
-    resync can stall. Resync each listed table with its subscription, then
-    rerun the first query until it returns no rows:
+    resync can stall. Resync each listed table with its subscription, rerun
+    the first query until it returns no rows, and then resume the writes:
 
     ```sql
     -- On n1, once per row the previous query returned
