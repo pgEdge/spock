@@ -26,15 +26,16 @@ execution are added; sequences created afterward must be added separately
 using spock.repset_add_seq().
 
 The synchronize_data parameter controls whether sequence values are
-immediately synchronized across nodes. When set to true, the current value of
-each sequence is propagated to subscribers.
+immediately synchronized across nodes. When set to true, Spock sends the
+current value of each sequence that the call adds; sequences already in the
+set are skipped.
 
 This function writes metadata into the Spock catalogs to track which
 sequences are part of the replication set.
 
 Spock doesn't check for superuser privileges in this function. Any role with
 `USAGE` on schema `spock` can call it; by default, only superusers have that
-privilege.
+privilege. The caller also needs `USAGE` on each schema in `schema_names`.
 
 **Warning:** If you're deploying a multi-master replication scenario, we
 recommend that you not add sequences to a replication set. Instead, use

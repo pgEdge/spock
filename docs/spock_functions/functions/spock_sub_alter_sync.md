@@ -11,10 +11,11 @@ RETURNS boolean
 
 ### DESCRIPTION
 
-The `spock.sub_alter_sync()` function synchronizes all unsynchronized tables
-in all sets in a single operation. The function copies and synchronizes
-tables one by one. The function does not wait for completion before returning
-to the caller; use `spock.sub_wait_for_sync()` to wait for completion.
+The `spock.sub_alter_sync()` function synchronizes all unsynchronized tables in
+all sets in a single operation. The function copies and synchronizes tables one
+by one. The function does not wait for completion before returning to the
+caller; use `spock.sub_wait_for_sync()` to wait for completion. The function
+doesn't apply the subscription's `skip_schema` list.
 
 ### ARGUMENTS
 
@@ -29,8 +30,9 @@ The function accepts the following arguments:
 !!! warning
 
     When `truncate` is `true`, Spock truncates each table with
-    `TRUNCATE ... CASCADE`. This also empties every table that has a foreign
-    key referencing it.
+    `TRUNCATE ... CASCADE`. This also empties every table that references it
+    through a foreign key, directly or through a chain of foreign keys, and
+    Spock doesn't resynchronize those tables.
 
 ### EXAMPLE
 

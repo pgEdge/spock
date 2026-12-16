@@ -76,12 +76,12 @@ postgres=# SELECT spock.repset_add_table('demo_repset', 'public.accounts');
 (1 row)
 ```
 
-The following command adds a table named public.accounts to the demo_repset
+The following command adds a table named public.orders to the demo_repset
 replication set, and synchronizes existing data:
 
 ```sql
 postgres=# SELECT spock.repset_add_table('demo_repset',
-    'public.accounts',
+    'public.orders',
     synchronize_data := true);
  repset_add_table
 ------------------
@@ -90,12 +90,12 @@ postgres=# SELECT spock.repset_add_table('demo_repset',
 ```
 
 The following command adds only specific columns (id and balance) from the
-public.accounts table to the demo_repset replication set, and filters the
+public.payments table to the demo_repset replication set, and filters the
 rows:
 
 ```sql
 postgres=# SELECT spock.repset_add_table('demo_repset',
-    'public.accounts',
+    'public.payments',
     columns := ARRAY['id','balance'],
     row_filter := 'balance > 0');
  repset_add_table
@@ -104,8 +104,13 @@ postgres=# SELECT spock.repset_add_table('demo_repset',
 (1 row)
 ```
 
-**WARNING: Use caution when synchronizing data with a valid row filter.**
-Using `synchronize_data=true` with a valid `row_filter` is usually a
-one-time operation for a table. Executing it again with a modified
-`row_filter` won't synchronize data to the subscriber. You may need to call
-`spock.sub_resync_table()` to fix it.
+**WARNING: Use caution when synchronizing data with a valid row filter.** Using
+`synchronize_data=true` with a valid `row_filter` is usually a one-time
+operation for a table. To change the filter, remove the table from the set, add
+it again with the new `row_filter`, and then run `spock.sub_resync_table()` on
+each subscriber; calling `spock.repset_add_table()` again fails with a
+duplicate key error. By default, `spock.sub_resync_table()` truncates the
+subscriber table with `CASCADE`, which also empties every table that
+references it, directly or through a chain of foreign keys, and Spock doesn't
+resynchronize those tables; see
+[spock.sub_resync_table](spock_sub_resync_table.md).

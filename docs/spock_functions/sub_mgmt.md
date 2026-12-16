@@ -30,7 +30,7 @@ connect to the server with psql and invoke the `spock.sub_create` command:
 ```sql
 SELECT spock.sub_create(subscription_name, provider_dsn, replication_sets,
     synchronize_structure, synchronize_data, forward_origins, apply_delay,
-    force_text_transfer, enabled, skip_schema)
+    force_text_transfer, enabled, skip_schema);
 ```
 
 Parameters include:
@@ -81,7 +81,7 @@ To drop a subscription with Spock, connect to the server with psql and invoke
 the `spock.sub_drop` command:
 
 ```sql
-SELECT spock.sub_drop(subscription_name, ifexists)
+SELECT spock.sub_drop(subscription_name, ifexists);
 ```
 
 Parameters include:
@@ -295,8 +295,9 @@ Parameters:
 !!! warning
 
     When `truncate` is `true`, Spock truncates each table with
-    `TRUNCATE ... CASCADE`. This also empties every table that has a foreign
-    key referencing it.
+    `TRUNCATE ... CASCADE`. This also empties every table that references it
+    through a foreign key, directly or through a chain of foreign keys, and
+    Spock doesn't resynchronize those tables.
 
 ### spock.sub_resync_table
 
@@ -313,9 +314,11 @@ row; see [spock.sub_resync_table](functions/spock_sub_resync_table.md).
     When `truncate` is `true` (the default), this function truncates the
     table immediately, and only then begins synchronizing it, so the table
     is empty while it's being synchronized. Spock truncates the table with
-    `TRUNCATE ... CASCADE`. This also empties every table that has a foreign
-    key referencing this table. Check for referencing tables before you
-    resynchronize, or set `truncate` to `false`.
+    `TRUNCATE ... CASCADE`. This also empties every table that references it
+    through a foreign key, directly or through a chain of foreign keys, and
+    Spock doesn't resynchronize those tables. Check the full chain of
+    referencing tables before you resynchronize, or set `truncate` to
+    `false`.
 
     The command does not wait for completion before returning to the caller.
     To wait for completion, use `spock.table_wait_for_sync`.
@@ -357,9 +360,9 @@ ignored.
 
 ### spock.wait_slot_confirm_lsn
 
-Use `spock.wait_slot_confirm_lsn` to wait until all replication slots on the
-current node have replayed up to the xlog insert position at time of call on
-all providers.
+Use `spock.wait_slot_confirm_lsn` to wait until every logical replication
+slot of the instance has confirmed the session's last commit, or the current
+WAL insert position if the session hasn't committed.
 
 `SELECT spock.wait_slot_confirm_lsn(NULL, NULL)`
 

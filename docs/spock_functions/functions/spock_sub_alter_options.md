@@ -51,8 +51,9 @@ The function accepts the following arguments:
   interval string (e.g. "2 seconds", "500ms", "0") that sets how long the apply
   worker waits before applying each transaction. The value must be a string;
   passing a bare number raises an error. skip_schema A JSON array of schema
-  names to exclude from structure and data synchronization; the apply worker
-  doesn't use this list. Pass an empty array ([]) to clear the exclusion list.
+  names to exclude from the initial structure and data synchronization; the
+  apply worker doesn't use this list, and `spock.sub_alter_sync()` doesn't
+  apply it. Pass an empty array ([]) to clear the exclusion list.
 
 ### EXAMPLE
 

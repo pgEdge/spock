@@ -75,10 +75,15 @@ The function accepts the following arguments:
   subscription cannot synchronize structure or data, and Spock does not create
   its replication slot on the provider. Create the slot before you enable the
   subscription; see spock.sub_enable for details.
-- `skip_schema` - An array of schema names to exclude from structure and data
-  synchronization. Default is '{}' (no schemas skipped).
+- `skip_schema` - An array of schema names to exclude from the initial
+  structure and data synchronization; `spock.sub_alter_sync()` doesn't apply
+  it. Default is '{}' (no schemas skipped).
 
 ### EXAMPLE
+
+The following examples show two ways to create a subscription named
+`sub_n2_n1`; run only one of them. The first example uses the default
+replication sets and options:
 
 ```sql
 postgres=# SELECT spock.sub_create('sub_n2_n1',
@@ -87,7 +92,12 @@ postgres=# SELECT spock.sub_create('sub_n2_n1',
 ------------
           2
 (1 row)
+```
 
+The second example names the replication set and copies the provider's
+structure and data:
+
+```sql
 postgres=# SELECT spock.sub_create('sub_n2_n1',
     'host=10.0.0.10 port=5432 dbname=postgres',
     replication_sets := '{default}',
