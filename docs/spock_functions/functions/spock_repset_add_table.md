@@ -77,6 +77,9 @@ include_partitions
 
 ### EXAMPLE
 
+Each example assumes that `public.accounts` isn't yet a member of
+`demo_repset`; adding a table that's already a member raises an error.
+
 The following command adds a table named public.accounts to the demo_repset 
 replication set with full replication:
 
@@ -112,6 +115,8 @@ rows:
 
 **WARNING: Use caution when synchronizing data with a valid row filter.**
 Using `synchronize_data=true` with a valid `row_filter` is usually a
-one_time operation for a table. Executing it again with a modified
-`row_filter` won't synchronize data to subscriber. You may need to call
-`spock.sub_resync_table()` to fix it.
+one-time operation for a table. To change the filter, remove the table with
+`spock.repset_remove_table()`, add it again with the new `row_filter`, and
+then call `spock.sub_resync_table()` on each subscriber. By default,
+`spock.sub_resync_table()` truncates the subscriber table with `CASCADE`;
+see [spock.sub_resync_table](spock_sub_resync_table.md).

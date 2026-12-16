@@ -28,9 +28,10 @@ The function accepts the following arguments:
 
 !!! warning
 
-    When `truncate` is `true`, Spock truncates each table with
-    `TRUNCATE ... CASCADE`. This also empties every table that has a foreign
-    key referencing it.
+    When `truncate` is `true`, Spock truncates each table with `TRUNCATE ...
+    CASCADE`. This also empties every table that references it through a
+    foreign key, directly or through a chain of foreign keys, and Spock doesn't
+    resynchronize those tables.
 
 ## Example
 

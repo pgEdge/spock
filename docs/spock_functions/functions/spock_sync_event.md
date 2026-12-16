@@ -41,14 +41,18 @@ This function modifies the replication stream by inserting a sync marker.
 The function accepts the following argument:
 
 - `transactional` - If `false` (the default), Spock writes the marker
-  immediately, outside the calling transaction, so the marker persists even
-  if the transaction rolls back. If `true`, Spock writes the marker when the
-  calling transaction commits, in order with the transaction's changes, so
-  waiting for the marker also waits for those changes; if the transaction
-  rolls back, Spock discards the marker. `spock.wait_for_sync_event` then
-  returns `true` only after the subscriber applies a later transaction from
-  that provider, or returns `false` when its timeout expires. This argument
-  was added in Spock 5.0.7.
+  immediately, outside the calling transaction, so the marker persists even if
+  the transaction rolls back. If `true`, Spock writes the marker when the
+  calling transaction commits, in order with the transaction's changes.
+  `spock.wait_for_sync_event` can still return `true` before that transaction
+  commits, because any other transaction that commits later on that provider
+  also moves the subscriber past the marker's LSN. While the transaction is
+  open, other calls to `spock.sync_event` on that node wait until it commits or
+  rolls back. If the transaction rolls back, Spock discards the marker;
+  `spock.wait_for_sync_event` then returns `true` after the subscriber applies
+  a later transaction or non-transactional marker from that provider, or
+  returns `false` when its timeout expires. This argument was added in Spock
+  5.0.7.
 
 ## Example
 

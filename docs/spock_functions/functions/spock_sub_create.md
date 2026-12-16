@@ -95,12 +95,19 @@ skip_schema
 
 ### EXAMPLE
 
+The following examples show two ways to create a subscription named
+`sub_n2_n1`; run only one of them. The first example uses the default
+replication sets and options:
+
     postgres=# SELECT spock.sub_create('sub_n2_n1',
         'host=127.0.0.1 port=5432 dbname=postgres');
      sub_create
     ------------
      1248781941
     (1 row)
+
+The second example names the replication set and copies the provider's
+structure and data:
 
     postgres=# SELECT spock.sub_create('sub_n2_n1',
         'host=10.0.0.10 port=5432 dbname=postgres',

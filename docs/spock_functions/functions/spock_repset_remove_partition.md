@@ -33,8 +33,9 @@ itself - it only removes the partition from the replication sets. The
 partition remains in the database and can still be accessed locally.
 
 The function returns 0 if the parent table isn't partitioned or isn't in any
-replication set. If you name a single partition that isn't a member of a
-replication set, the function raises an error.
+replication set. If you name a single partition, it must be a member of
+every replication set that contains the parent; otherwise the function
+raises an error and removes nothing.
 
 This function modifies the Spock catalogs but does not modify any user data
 or PostgreSQL server configuration.

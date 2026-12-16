@@ -19,15 +19,17 @@ The function accepts the following arguments:
 - `subscription_name` - The name of an existing subscription.
 - `relation` - The name of an existing table, optionally schema qualified.
 - `truncate` - When `true` (the default), Spock truncates the table before
-  copying it. If you set `truncate` to `false`, conflicts between existing
-  rows and newly arriving rows may cause errors.
+  copying it. If you set `truncate` to `false`, the copy fails when the
+  subscriber already has a row with the same key; Spock still marks the
+  table as synchronized, so check the log.
 
 !!! warning
 
     Spock truncates the table with `TRUNCATE ... CASCADE`. This also empties
-    every table that has a foreign key referencing this table. Check for
-    referencing tables before you resynchronize, or set `truncate` to
-    `false`.
+    every table that references it through a foreign key, directly or through a
+    chain of foreign keys, and Spock doesn't resynchronize those tables. Check
+    the full chain of referencing tables before you resynchronize, or set
+    `truncate` to `false`.
 
 ## Example
 

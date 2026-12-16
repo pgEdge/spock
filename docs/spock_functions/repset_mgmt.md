@@ -46,7 +46,7 @@ Use the four remaining parameters to specify the content type to replicate:
 For example, the following command:
 
 ```sql
-SELECT spock.repset_create('accts', true, true, true, false)
+SELECT spock.repset_create('accts', true, true, true, false);
 ```
 
 Adds a replication set named `accts` that replicates all statements except
@@ -78,7 +78,7 @@ Parameters include:
 For example, the following command:
 
 ```sql
-SELECT spock.repset_add_table('accts', 'payables')
+SELECT spock.repset_add_table('accts', 'payables');
 ```
 
 Adds a table named `payables` to a replication set named `accts`. Since no
@@ -101,7 +101,7 @@ Parameters include:
 For example, the following command:
 
 ```sql
-SELECT spock.repset_remove_table('accts', 'payables')
+SELECT spock.repset_remove_table('accts', 'payables');
 ```
 
 Removes a table named `payables` from a replication set named `accts`.
@@ -179,9 +179,12 @@ Parameters:
 !!! warning
     Use caution when synchronizing data with a valid row filter. Using
     `synchronize_data=true` with a valid `row_filter` is usually a one-time
-    operation for a table. Executing it again with a modified `row_filter`
-    won't synchronize data to subscriber. You may need to call
-    `spock.sub_resync_table()` to fix it.
+    operation for a table. To change the filter, remove the table with
+    `spock.repset_remove_table()`, add it again with the new `row_filter`,
+    and then call `spock.sub_resync_table()` on each subscriber. By
+    default, `spock.sub_resync_table()` truncates the subscriber table with
+    `CASCADE`; see
+    [spock.sub_resync_table](functions/spock_sub_resync_table.md).
 
 ### spock.repset_add_all_tables
 
@@ -199,9 +202,9 @@ Parameters:
 - `set_name` is the name of an existing replication set.
 - `schema_names` is an array of names of existing schemas from which tables
   should be added.
-- `synchronize_data` instructs Spock to synchronize the table data on all
-  nodes which are subscribed to the given replication set when set to
-  `true`; the default is `false`.
+- `synchronize_data` instructs Spock to synchronize the data of each newly
+  added table on all nodes which are subscribed to the given replication
+  set when set to `true`; the default is `false`.
 
 ### spock.repset_remove_table
 
@@ -247,8 +250,8 @@ Parameters:
 - `set_name` is the name of an existing replication set.
 - `schema_names` is an array of names of existing schemas from which tables
   should be added.
-- `synchronize_data` specify `true` to synchronize the sequence value
-  immediately; the default is `false`.
+- `synchronize_data` specify `true` to synchronize the value of each newly
+  added sequence; the default is `false`.
 
 ### spock.repset_remove_seq
 

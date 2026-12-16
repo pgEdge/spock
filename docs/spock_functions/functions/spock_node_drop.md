@@ -31,7 +31,10 @@ instead of raising an error.
 This command modifies Spock catalog tables. Spock doesn't check for
 superuser privileges when you run this command; access is controlled by
 privileges on schema `spock`. By default, only superusers and the role that
-created the extension can use that schema.
+created the extension can use that schema. When you drop the local node,
+Spock also drops the node's replication slots, which requires the
+`REPLICATION` attribute; if that fails, Spock reports that the slots are
+still active.
 
 ### ARGUMENTS
 

@@ -57,14 +57,15 @@ Parameters include:
   `false`.
 - `enabled` specifies if the subscription starts when it is created; the
   default is `true`.
-- `skip_schema` is an array of schema names to exclude from structure and
-  data synchronization; the default is `{}`.
+- `skip_schema` is an array of schema names to exclude from the initial
+  structure and data synchronization; `spock.sub_alter_sync` doesn't apply
+  it. The default is `{}`.
 
 For example, the following command:
 
 ```sql
 SELECT spock.sub_create('accts',
-    'host=178.12.15.12 user=carol dbname=accounting', ARRAY['payables'])
+    'host=178.12.15.12 user=carol dbname=accounting', ARRAY['payables']);
 ```
 
 Creates a subscription named `accts` that connects to the `accounting`
@@ -90,7 +91,7 @@ Parameters include:
 For example, the following command:
 
 ```sql
-SELECT spock.sub_drop('accts', true)
+SELECT spock.sub_drop('accts', true);
 ```
 
 Drops a subscription named `accts`; if the subscription does not exist, an
@@ -137,8 +138,9 @@ Parameters:
   is `false`.
 - `enabled` specifies if the subscription starts when it is created; the
   default is `true`.
-- `skip_schema` is an array of schema names to exclude from structure and
-  data synchronization; the default is `{}`.
+- `skip_schema` is an array of schema names to exclude from the initial
+  structure and data synchronization; `spock.sub_alter_sync` doesn't apply
+  it. The default is `{}`.
 
 The `subscription_name` is used as `application_name` by the replication
 connection. This means that it's visible in the `pg_stat_replication`
@@ -243,9 +245,10 @@ Parameters:
 
 !!! warning
 
-    When `truncate` is `true`, Spock truncates each table with
-    `TRUNCATE ... CASCADE`. This also empties every table that has a foreign
-    key referencing it.
+    When `truncate` is `true`, Spock truncates each table with `TRUNCATE ...
+    CASCADE`. This also empties every table that references it through a
+    foreign key, directly or through a chain of foreign keys, and Spock doesn't
+    resynchronize those tables.
 
 ### spock.sub_resync_table
 
@@ -255,13 +258,15 @@ Use `spock.sub_resync_table` to resynchronize an existing table.
 
 !!! warning
 
-    When `truncate` is `true` (the default), this function truncates the
-    table immediately, and only then begins
-    synchronizing it, so the table is empty while it's being synchronized.
-    Spock truncates the table with `TRUNCATE ... CASCADE`. This also empties
-    every table that has a foreign key referencing this table. Check for
-    referencing tables before you resynchronize, or set `truncate` to
-    `false`.
+    When `truncate` is `true` (the default), this function truncates the table
+    immediately, and only then begins synchronizing it, so the table is empty
+    while it's being synchronized. Spock truncates the table with `TRUNCATE ...
+    CASCADE`. This also empties every table that references it through a
+    foreign key, directly or through a chain of foreign keys, and Spock doesn't
+    resynchronize those tables. Check the full chain of referencing tables
+    before you resynchronize, or set `truncate` to `false`; the copy then fails
+    if the subscriber already has rows with the same keys, and Spock still
+    marks the table as synchronized, so check the log.
 
     The command does not wait for completion before returning to the caller.
     To wait for completion, use `spock.table_wait_for_sync`.
@@ -314,7 +319,8 @@ When both arguments are `NULL`, the function returns when every slot's
 `confirmed_flush_lsn` passes the end of the last transaction that the
 current session committed or, if the session hasn't committed one, the WAL
 insert position at the time of the call. The function has no timeout, and
-waits forever if the named slot doesn't exist.
+waits forever if the named slot doesn't exist or the server has no logical
+slots; set `statement_timeout` to limit the wait.
 
 Options include:
 
