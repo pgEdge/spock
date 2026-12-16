@@ -154,10 +154,11 @@ Postgres, follow these steps.
     ```
 
 6. Install the jansson development package, which Spock's `spockctrl`
-    utility needs. On Enterprise Linux, use the following command:
+    utility needs. On Enterprise Linux, `jansson-devel` is in the CRB
+    repository, so the following command enables it for the install:
 
     ```bash
-    sudo dnf install -y jansson-devel
+    sudo dnf install -y --enablerepo=crb jansson-devel
     ```
 
     On Ubuntu and Debian, use the following command:
@@ -171,16 +172,20 @@ Postgres, follow these steps.
     ```bash
     cd spock
     make
-    make install
+    sudo make install PG_CONFIG=$(command -v pg_config)
     ```
 
-    If PostgreSQL is installed in a system directory, run `make install` with
-    `sudo`.
+    If PostgreSQL is installed in a directory you can write to, you can run
+    `make install` without `sudo`. With `sudo`, pass `PG_CONFIG`, because
+    `sudo` resets `PATH`.
 
 Repeat the installation process on both nodes.
 
 After building from source, use [initdb](https://www.postgresql.org/docs/18/app-initdb.html)
-to initialize a PostgreSQL cluster on each node.
+to initialize a PostgreSQL cluster on each node. The operating system user
+that runs `initdb` becomes the cluster's superuser. The examples in this
+guide connect as `postgres`, so run `initdb` as the `postgres` user, or use
+your user's name in place of `postgres` in the `psql -U` commands.
 
 ## Configuring PostgreSQL for Spock Replication
 
@@ -374,10 +379,9 @@ ALTER SYSTEM SET spock.include_ddl_repset = on;
 SELECT pg_reload_conf();
 ```
 
-Each node prints `WARNING: This DDL statement will not be replicated.` for the
-second `ALTER SYSTEM` command. The warning is expected; `ALTER SYSTEM` changes
-only the node it runs on, and the first command has already turned on DDL
-replication.
+If DDL replication is already on in your session, each `ALTER SYSTEM`
+command prints `WARNING: This DDL statement will not be replicated.` The
+warning is expected; `ALTER SYSTEM` changes only the node it runs on.
 
 These settings enable the following features:
 
@@ -493,7 +497,15 @@ Perform a simple replication test using the following steps.
     message | Hello from n1
     ```
 
-3. On n2, insert a new row with the following command:
+3. Before you insert on n2, check that n2 has received the sequence; the
+    following query on n2 should return a value greater than 1. If it doesn't,
+    wait a few seconds and run it again:
+
+    ```sql
+    SELECT last_value FROM test_id_seq;
+    ```
+
+    Then, on n2, insert a new row with the following command:
 
     ```sql
     INSERT INTO test (message) VALUES ('Hello from n2');

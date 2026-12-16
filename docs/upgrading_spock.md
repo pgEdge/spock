@@ -34,17 +34,10 @@ ALTER SYSTEM SET spock.enable_ddl_replication = off;
 SELECT pg_reload_conf();
 ```
 
-Or, set the following parameter in `postgresql.conf` on each node:
-
-```
-spock.enable_ddl_replication = off
-```
-
-Then, reload the configuration:
-
-```sql
-SELECT pg_reload_conf();
-```
+Use `ALTER SYSTEM` again to turn DDL replication back on after the upgrade.
+A value set with `ALTER SYSTEM` is stored in `postgresql.auto.conf` and
+overrides `postgresql.conf`, so changing `postgresql.conf` alone wouldn't
+turn it back on.
 
 !!! warning
     This step is essential if old and new versions are incompatible.
@@ -164,17 +157,6 @@ psql and enable DDL replication:
 
 ```sql
 ALTER SYSTEM SET spock.enable_ddl_replication = on;
-```
-
-Or you can modify the parameter in the `postgresql.conf` file:
-
-```
-spock.enable_ddl_replication = on
-```
-
-Reload the configuration:
-
-```sql
 SELECT pg_reload_conf();
 ```
 
@@ -192,7 +174,8 @@ FROM pg_stat_replication;
 
 You should confirm that:
 
-- all nodes report the same Spock version.
+- every node reports the new Spock version (for example, `5.0.15`) in the
+  `extversion` query above.
 - replication lag is minimal or zero.
 - no errors appear in PostgreSQL or Spock logs.
 
