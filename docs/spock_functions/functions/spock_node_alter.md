@@ -97,4 +97,5 @@ An invalid tiebreaker is rejected and changes nothing:
 ```sql
 n1=# SELECT spock.node_alter(p_info_patch => '{"tiebreaker": "42"}'::jsonb);
 ERROR:  invalid "tiebreaker" value "42": must be a JSON number, not a string or null
+CONTEXT:  PL/pgSQL function spock.node_alter(text,text,jsonb) line 17 at RAISE
 ```

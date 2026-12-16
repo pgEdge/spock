@@ -65,20 +65,44 @@ This function does not modify any configuration.
 To display the status of all subscriptions, run:
 
 ```sql
-SELECT * FROM spock.sub_show_status();
+postgres=# SELECT * FROM spock.sub_show_status();
+-[ RECORD 1 ]-----+-------------------------------------------------------
+subscription_name | sub_n1_n2
+status            | replicating
+provider_node     | n2
+provider_dsn      | host=127.0.0.1 port=5433 dbname=postgres user=postgres
+slot_name         | spk_postgres_n2_sub_n1_n2
+replication_sets  | {default,default_insert_only,ddl_sql}
+forward_origins   |
+-[ RECORD 2 ]-----+-------------------------------------------------------
+subscription_name | sub_n2
+status            | disabled
+provider_node     | n2
+provider_dsn      | host=127.0.0.1 port=5433 dbname=postgres user=postgres
+slot_name         | spk_postgres_n2_sub_n2
+replication_sets  | {default,default_insert_only,ddl_sql}
+forward_origins   |
+-[ RECORD 3 ]-----+-------------------------------------------------------
+subscription_name | sub_n1_to_n2
+status            | disabled
+provider_node     | n2
+provider_dsn      | host=127.0.0.1 port=5433 dbname=postgres user=postgres
+slot_name         | spk_postgres_n2_sub_n1_to_n2
+replication_sets  | {default,default_insert_only,ddl_sql}
+forward_origins   |
 ```
 
 In the following example, the `spock.sub_show_status()` function displays the
 status of a subscription named `sub_n1_n2`:
 
 ```sql
-SELECT * FROM spock.sub_show_status('sub_n1_n2');
--[ RECORD 1 ]-----+--------------------------------------------------------------------
+postgres=# SELECT * FROM spock.sub_show_status('sub_n1_n2');
+-[ RECORD 1 ]-----+-------------------------------------------------------
 subscription_name | sub_n1_n2
 status            | replicating
 provider_node     | n2
-provider_dsn      | host=192.168.105.11 dbname=postgres user=postgres
-slot_name         | spk_postgres_n2_sub_n1
-replication_sets  | {default,default_insert_only,ddl_sql,audit_only}
+provider_dsn      | host=127.0.0.1 port=5433 dbname=postgres user=postgres
+slot_name         | spk_postgres_n2_sub_n1_n2
+replication_sets  | {default,default_insert_only,ddl_sql}
 forward_origins   |
 ```

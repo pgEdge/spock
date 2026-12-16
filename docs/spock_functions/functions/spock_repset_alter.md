@@ -74,7 +74,7 @@ audit_only replication_set:
 postgres=# SELECT spock.repset_alter('audit_only',
     replicate_delete := false,
     replicate_truncate := false);
-repset_alter
+ repset_alter
 --------------
    3744767607
 (1 row)

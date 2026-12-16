@@ -65,7 +65,7 @@ table:
 postgres=# SELECT * FROM spock.repset_show_table('public.invoices',
     ARRAY['default', 'ddl_sql']);
 -[ RECORD 1 ]--+-----------------------------------------
-relid          | 17241
+relid          | 17473
 nspname        | public
 relname        | invoices
 att_list       | {order_id,customer_id,order_date,amount}

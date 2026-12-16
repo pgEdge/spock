@@ -25,7 +25,7 @@ In the following example, the `spock.sub_disable()` function disables a
 subscription named `sub_n1_n2`:
 
 ```sql
-SELECT spock.sub_disable('sub_n1_n2');
+postgres=# SELECT spock.sub_disable('sub_n1_n2');
  sub_disable
 -------------
  t

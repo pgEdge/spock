@@ -26,7 +26,7 @@ In the following example, the `spock.sub_remove_repset()` function removes a
 replication set named `test` from a subscription named `sub_n1_n2`:
 
 ```sql
-select spock.sub_remove_repset('sub_n1_n2', 'test');
+postgres=# SELECT spock.sub_remove_repset('sub_n1_n2', 'test');
  sub_remove_repset
 -------------------
  t

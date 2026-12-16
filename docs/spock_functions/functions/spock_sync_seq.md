@@ -37,7 +37,7 @@ In the following example, the `spock.sync_seq()` function synchronizes a
 sequence named `public.sales_order_no_seq`:
 
 ```sql
-SELECT spock.sync_seq('public.sales_order_no_seq');
+postgres=# SELECT spock.sync_seq('public.sales_order_no_seq');
  sync_seq
 ----------
  t

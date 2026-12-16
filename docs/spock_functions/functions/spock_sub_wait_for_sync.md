@@ -50,7 +50,7 @@ In the following example, the `spock.sub_wait_for_sync()` function waits for a
 subscription named `sub_n2_n1` to complete synchronization:
 
 ```sql
-SELECT spock.sub_wait_for_sync('sub_n2_n1');
+postgres=# SELECT spock.sub_wait_for_sync('sub_n2_n1');
 -[ RECORD 1 ]-----+-
 sub_wait_for_sync |
 ```

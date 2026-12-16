@@ -54,7 +54,7 @@ interface named private_net:
 
 ```sql
 postgres=# SELECT spock.sub_alter_interface('sub_n2_n1', 'private_net');
-sub_alter_interface
+ sub_alter_interface
 ---------------------
  t
 (1 row)

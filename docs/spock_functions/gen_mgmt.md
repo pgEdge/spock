@@ -17,15 +17,14 @@ Use `spock.get_country` to retrieve the country code configured for the node.
 
 `spock.get_country()`
 
-Returns the `spock.country` property that was set during node creation. You
-can modify the property after configuration; modification requires a server
-restart to apply the change.
+Returns the value of the `spock.country` configuration parameter, or `??`
+if it isn't set; the `country` argument of `spock.node_create` doesn't set
+it. You can change the parameter in the server configuration and apply the
+change with a configuration reload; a server restart isn't required.
 
-This function retrieves the value of the spock.country configuration
-parameter for the current session. The country code is typically used in
-multi-region or geo-distributed replication topologies to identify the
-geographic location of nodes and apply region-specific routing or filtering
-rules.
+The country code is typically used in multi-region or geo-distributed
+replication topologies to identify the geographic location of nodes and
+apply region-specific routing or filtering rules.
 
 This function takes no arguments.
 
@@ -92,7 +91,7 @@ This function takes no arguments.
 
 Use `spock_version` to retrieve the version string of the Spock extension.
 
-`spock_version()`
+`spock.spock_version()`
 
 Returns the version number of the Spock extension.
 
@@ -109,7 +108,7 @@ string. The version string typically follows semantic versioning format
 Use `spock_version_num` to retrieve the version number of Spock as an
 integer. 
 
-`spock_version_num()`
+`spock.spock_version_num()`
 
 Returns the version number of the Spock extension as an integer.
 

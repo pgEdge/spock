@@ -31,7 +31,7 @@ synchronization status of a table named `test` for a subscription named
 `sub_n2`:
 
 ```sql
-SELECT * FROM spock.sub_show_table('sub_n2', 'test');
+postgres=# SELECT * FROM spock.sub_show_table('sub_n2', 'test');
 -[ RECORD 1 ]----
 nspname | public
 relname | test

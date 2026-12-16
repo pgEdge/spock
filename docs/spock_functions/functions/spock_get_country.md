@@ -20,10 +20,9 @@ configuration reload (for example, `SELECT pg_reload_conf()`); a server
 restart is not required.
 
 This function retrieves the value of the spock.country configuration
-parameter for the current session. The country code is typically used in
-multi-region or geo-distributed replication topologies to identify the
-geographic location of nodes and apply region-specific routing or filtering
-rules.
+parameter. The country code is typically used in multi-region or
+geo-distributed replication topologies to identify the geographic location
+of nodes and apply region-specific routing or filtering rules.
 
 This function does not modify any data.
 

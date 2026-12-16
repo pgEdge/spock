@@ -5,7 +5,7 @@
 ### SYNOPSIS
 
 ```sql
-`spock.sub_alter_skiplsn (subscription_name name, lsn pg_lsn) RETURNS boolean`
+spock.sub_alter_skiplsn (subscription_name name, lsn pg_lsn) RETURNS boolean
 ```
 
 ### RETURNS
@@ -20,8 +20,10 @@ function to get past a transaction that the subscription cannot apply.
 When the subscription receives the transaction that commits at that LSN,
 Spock skips all of its changes, logs that it skipped the transaction, and
 clears the setting. If the next transaction that Spock applies commits at a
-different LSN, Spock clears the setting and logs a warning instead, so use
-the exact commit LSN of the transaction to skip.
+different LSN, Spock applies it and clears the setting without skipping
+anything, so use the exact commit LSN of the transaction to skip. In both
+cases, Spock logs a `skip-LSN of subscription ... cleared` warning; its
+detail line says whether the transaction's LSN matched the setting.
 
 To find the commit LSN of a transaction that failed, query the
 `commit_lsn` column of `spock.get_pending_exceptions()`.
@@ -42,4 +44,10 @@ lsn
 
 ### EXAMPLE
 
-`SELECT spock.sub_alter_skiplsn('sub_n1_to_n2', '0/16B6A50');`
+```sql
+postgres=# SELECT spock.sub_alter_skiplsn('sub_n1_to_n2', '0/16B6A50');
+ sub_alter_skiplsn
+-------------------
+ t
+(1 row)
+```

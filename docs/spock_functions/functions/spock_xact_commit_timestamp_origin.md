@@ -51,5 +51,9 @@ The function accepts the following arguments:
 ### EXAMPLE
 
 ```sql
-SELECT * FROM spock.xact_commit_timestamp_origin('12345'::xid);
+postgres=# SELECT * FROM spock.xact_commit_timestamp_origin('12345'::xid);
+           timestamp           | roident
+-------------------------------+---------
+ 2026-12-16 15:35:40.852353+00 |       0
+(1 row)
 ```

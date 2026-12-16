@@ -5,7 +5,7 @@
 ### SYNOPSIS
 
 ```sql
-`spock.spock_version ()`
+spock.spock_version ()
 ```
 
 ### DESCRIPTION
