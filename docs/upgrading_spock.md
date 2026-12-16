@@ -24,11 +24,10 @@ A detailed description of each step in the upgrade process is provided below.
 ## Disabling Auto-DDL
 
 Before stopping a node, disable DDL replication to prevent schema changes
-during the upgrade. First, check the current value with
-`SHOW spock.enable_ddl_replication;`; the default is `off`. If it is already
-`off`, skip this step, and don't enable it in the final step. `ALTER SYSTEM`
-can't run inside a function, so you can't pass it to
-`spock.replicate_ddl()`. Connect to each node and run:
+during the upgrade. First, check the current value with `SHOW
+spock.enable_ddl_replication;`; the default is `off`. `ALTER SYSTEM` can't run
+inside a function, so you can't pass it to `spock.replicate_ddl()`. Connect to
+each node and run:
 
 ```sql
 ALTER SYSTEM SET spock.enable_ddl_replication = off;
