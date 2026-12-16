@@ -179,12 +179,29 @@ our example. Finish all steps for one node before starting the next.
     WHERE l.sync_status = 'f';
     ```
 
-    Pause writes on the other nodes while you resync; under write load the
-    resync can stall. Resync each listed table with its subscription, rerun
-    the first query until it returns no rows, and then resume the writes:
+    Before you resync, pause writes on every node and wait until the nodes
+    have caught up with each other. For each other node (n2, then n3), run
+    `SELECT spock.sync_event();` on it, and then pass the LSN it returns to
+    `CALL spock.wait_for_sync_event(NULL, '<that node>'::name,
+    '<lsn>'::pg_lsn, 600);` on every node except that one, including n1;
+    each call must return `t`. The copy comes from a single provider, so a
+    change that n1 has already applied from one node, but that the provider
+    hasn't received yet, would be lost from n1. Writes during the resync can
+    also stall it.
+
+    With `true`, the resync truncates the table on n1 with
+    `TRUNCATE ... CASCADE`, which also empties every table on n1 that
+    references it through a foreign key, directly or through a chain of
+    foreign keys. Spock doesn't copy those tables again, so add each of them
+    to the resync as well. Resync a table before the tables that reference
+    it; a table resynced before a table it references is emptied again by
+    that table's truncate, and it still shows `r`. Resync each listed table,
+    and each table that references it, with the subscription the query
+    listed for the failed table. Then rerun the first query in this step
+    (`sync_status <> 'r'`) until it returns no rows, and resume the writes:
 
     ```sql
-    -- On n1, once per row the previous query returned
+    -- On n1, once per table to resync, referenced tables first
     SELECT spock.sub_resync_table('<sub_name>', '<schema>.<table>', true);
     ```
 
