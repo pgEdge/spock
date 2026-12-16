@@ -94,7 +94,9 @@ the next node.
       again. If it still shows `off`, a value set elsewhere overrides
       the cluster configuration. Remove
       `spock.use_native_failover_slots` from the member's local Patroni
-      configuration (`postgresql.parameters` in its YAML), or clear an
+      configuration (`postgresql.parameters` in its YAML) and reload it
+      with `patronictl -c <config> reload <scope> <member> --force`,
+      because a restart alone doesn't reread the YAML, or clear an
       `ALTER SYSTEM` value with
       `ALTER SYSTEM RESET spock.use_native_failover_slots;`, then
       restart the member and check again.
@@ -712,8 +714,11 @@ our example. Finish all steps for one node before starting the next.
     restart `n1` again. If it still shows `off`, a value set elsewhere
     overrides the cluster configuration. Set
     `spock.use_native_failover_slots` to `on`, or remove it, under
-    `postgresql.parameters` in `n1`'s local Patroni configuration, or
-    clear an `ALTER SYSTEM` value with
+    `postgresql.parameters` in `n1`'s local Patroni configuration and
+    reload it with
+    `patronictl -c /path/to/n1_patroni.yml reload n1-cluster n1 --force`,
+    because a restart alone doesn't reread the YAML, or clear an
+    `ALTER SYSTEM` value with
     `ALTER SYSTEM RESET spock.use_native_failover_slots;`, then restart
     `n1` and check again.
 
