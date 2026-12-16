@@ -236,7 +236,7 @@ sudo systemctl status postgresql-18
 
 Verify the service is active and running.
 
-On each node, modify the [`pg_hba.conf`](https://www.postgresql.org/docs/18/auth-pg-hba-conf.html)
+Then, on each node, modify the [`pg_hba.conf`](https://www.postgresql.org/docs/18/auth-pg-hba-conf.html)
 file to allow connections between the nodes.
 
 Add entries for both regular and replication connections. Replace
