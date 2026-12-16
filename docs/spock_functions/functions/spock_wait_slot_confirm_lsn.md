@@ -39,7 +39,8 @@ depending on replication lag and network conditions.
 slotname
 
     The name of the replication slot to monitor. If slotname is NULL, the
-    function waits for every replication slot on the server.
+    function waits for every replication slot on the server; if the server
+    has no replication slots, the function waits forever.
 
 target
 

@@ -41,8 +41,8 @@ The following user functions are available via the Spock extension:
 | **Miscellaneous Management Functions** | |
 | [spock.table_wait_for_sync](functions/spock_table_wait_for_sync.md) | Pause until a table finishes synchronizing.
 | [spock.replicate_ddl](functions/spock_replicate_ddl.md) | Enable DDL replication.
-| spock.spock_version | Returns the Spock version in a major/minor version form: `4.0.10`.
-| spock.spock_version_num | Returns the Spock version in a single numeric form: `40010`.
+| spock.spock_version | Returns the Spock version in a major/minor version form; for example, `5.1.0`.
+| spock.spock_version_num | Returns the Spock version in a single numeric form; for example, `50100`.
 | spock.get_channel_stats | Returns tuple traffic statistics.
 | spock.get_country | Returns the country code if explicitly set; returns `??` if not set.
 | spock.lag_tracker | A view, not a function; query it with `SELECT * FROM spock.lag_tracker` to list the last received LSN, commit timestamp, and replication lag for each origin and receiver node.

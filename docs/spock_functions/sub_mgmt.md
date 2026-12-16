@@ -255,7 +255,8 @@ Use `spock.sub_resync_table` to resynchronize an existing table.
 
 !!! warning
 
-    This function truncates the table immediately, and only then begins
+    When `truncate` is `true` (the default), this function truncates the
+    table immediately, and only then begins
     synchronizing it, so the table is empty while it's being synchronized.
     Spock truncates the table with `TRUNCATE ... CASCADE`. This also empties
     every table that has a foreign key referencing this table. Check for

@@ -12,7 +12,8 @@ spock.sub_add_repset (subscription_name name, replication_set name)
 
   - false if the subscription already includes the replication set.
 
-  - ERROR if the subscription does not exist or the operation fails.
+  - ERROR if the subscription does not exist. The function doesn't check
+    that the replication set exists.
 
 ### DESCRIPTION
 
