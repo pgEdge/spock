@@ -39,9 +39,9 @@ depending on replication lag and network conditions.
 slotname
 
     The name of the replication slot to monitor. If slotname is NULL, the
-    function waits for every logical replication slot on the server and
-    ignores physical slots; if the server has no logical slots, the function
-    waits forever.
+    function waits for every logical replication slot on the server and ignores
+    physical slots and slots that haven't confirmed a position yet; if the
+    server has no logical slots, the function waits forever.
 
 target
 

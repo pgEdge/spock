@@ -264,9 +264,11 @@ Use `spock.sub_resync_table` to resynchronize an existing table.
     CASCADE`. This also empties every table that references it through a
     foreign key, directly or through a chain of foreign keys, and Spock doesn't
     resynchronize those tables. Check the full chain of referencing tables
-    before you resynchronize, or set `truncate` to `false`; the copy then fails
-    if the subscriber already has rows with the same keys, and Spock still
-    marks the table as synchronized, so check the log.
+    before you resynchronize. Rows that exist only on the subscriber are lost.
+    With `truncate` set to `false`, Spock keeps those rows, so the table can
+    still differ from the provider, and the copy fails if the subscriber
+    already has rows with the same keys, and Spock still marks the table as
+    synchronized, so check the log.
 
     The command does not wait for completion before returning to the caller.
     To wait for completion, use `spock.table_wait_for_sync`, after the

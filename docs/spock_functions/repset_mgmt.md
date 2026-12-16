@@ -180,12 +180,12 @@ Parameters:
     Use caution when synchronizing data with a valid row filter. Using
     `synchronize_data=true` with a valid `row_filter` is usually a one-time
     operation for a table. To change the filter, remove the table with
-    `spock.repset_remove_table()`, add it again with the new `row_filter`,
-    and then call `spock.sub_resync_table()` on each subscriber. By
-    default, `spock.sub_resync_table()` truncates the subscriber table with
-    `CASCADE`, which also empties every table that references it, directly
-    or through a chain of foreign keys, and Spock doesn't resynchronize
-    those tables; see
+    `spock.repset_remove_table()`, add it again with the new `row_filter`, and
+    then call `spock.sub_resync_table()` on each subscriber. By default,
+    `spock.sub_resync_table()` truncates the subscriber table with `CASCADE`,
+    which also empties every table that references it, directly or through a
+    chain of foreign keys, and Spock doesn't resynchronize those tables; rows
+    that exist only on the subscriber are also lost; see
     [spock.sub_resync_table](functions/spock_sub_resync_table.md).
 
 ### spock.repset_add_all_tables
