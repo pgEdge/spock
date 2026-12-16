@@ -204,15 +204,15 @@ output_plugin_libraries = 'pgoutput, test_decoding, spock_output'
 
 !!! note
 
-    Set `output_plugin_libraries` only if your server has that parameter - it
-    was added to versions 15.19, 16.15, 17.11, 18.6, and later minor releases,
-    and to PostgreSQL 19, by a 2026 security fix and, without `spock_output`,
-    logical decoding fails, returning: `library "spock_output" may not be used
-    as an output plugin`. The check runs every time decoding starts, so it stops
+    Set `output_plugin_libraries` only if your server has that parameter. The
+    parameter was added to versions 15.19, 16.15, 17.11, 18.6, 19.0 (and later
+    minor releases) by a 2026 security fix. Without `spock_output`, logical
+    decoding fails, returning: `library "spock_output" may not be used as an
+    output plugin`. The check runs every time decoding starts, so it stops
     established clusters after a minor-version upgrade too, and it applies to
     every node. On older releases the parameter does not exist and setting it
-    stops the server from starting. See
-    [Configuring Spock](configuring.md) for how to check.
+    stops the server from starting. See [Configuring Spock](configuring.md) for
+    how to check.
 
 !!! note
 
