@@ -8,7 +8,7 @@ The following user functions are available via the Spock extension:
 | [spock.node_info](functions/spock_node_info.md) | Returns information about the node on which the function is invoked.
 | [spock.node_create](functions/spock_node_create.md) | Define a node for spock.
 | [spock.node_drop](functions/spock_node_drop.md) | Remove a spock node.
-| [node_add_interface](functions/spock_node_add_interface.md) | Add a new node interface.
+| [spock.node_add_interface](functions/spock_node_add_interface.md) | Add a new node interface.
 | [spock.node_drop_interface](functions/spock_node_drop_interface.md) | Delete a node interface.
 | **Replication Set Management Functions** | Replication sets provide a mechanism to control which tables in the database will be replicated and which actions on those tables will be replicated.  Each replicated set can specify individually if `INSERTs`, `UPDATEs`, `DELETEs` and `TRUNCATEs` on the set are replicated. Each table can be in multiple replication sets, and each subscriber can subscribe to multiple replication sets. The resulting set of tables and actions replicated is the union of the sets the table is in. Spock installation creates three replication sets: `default`, `default_insert_only` and `ddl_sql`. The `default` replication set is defined to replicate all changes to tables in it. The `default_insert_only` replication set only replicates `INSERT` statements, and is meant for use by tables that don't have primary key. The `ddl_sql` replication set is defined to replicate schema changes specified by `spock.replicate_ddl`.|
 | [spock.repset_create](functions/spock_repset_create.md) | Define a replication set.
@@ -53,5 +53,7 @@ The following user functions are available via the Spock extension:
 | [spock.spock_min_proto_version](functions/spock_min_proto_version.md) | The lowest build for which this Spock binary is backward compatible.
 | spock.table_data_filtered | Scans the specified table and returns rows that match the row filter from the specified replication set(s).  Row filters are added to a replication set when adding a table with `repset_add_table`.
 | spock.terminate_active_transactions | Terminates all active transactions.
+| [spock.gen_slot_name](functions/spock_gen_slot_name.md) | Generates the replication slot name Spock uses for a subscription. |
+| [spock.sync_event](functions/spock_sync_event.md) | Creates a synchronization event in the replication stream and returns its LSN. |
 | [spock.wait_slot_confirm_lsn](functions/spock_wait_slot_confirm_lsn.md) | Wait for the `confirmed_flush_lsn` of the specified slot, or all logical slots if none given.
 | [spock.xact_commit_timestamp_origin](functions/spock_xact_commit_timestamp_origin.md) | Returns the commit timestamp and origin of the specified transaction.
