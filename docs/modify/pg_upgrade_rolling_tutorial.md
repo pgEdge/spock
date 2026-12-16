@@ -192,16 +192,6 @@ our example. Finish all steps for one node before starting the next.
     SELECT * FROM spock.local_sync_status WHERE sync_status <> 'r';
     ```
 
-    A table sync still running when you disable its subscription ends
-    marked failed (`f`), and that table stops replicating. If that
-    happened, resync the table after step 21 re-enables the
-    subscriptions:
-
-    ```sql
-    -- On n1, for each table marked f
-    SELECT spock.sub_resync_table('sub_n3_n1', '<table>', true);
-    ```
-
     Then disable the subscriptions:
 
     ```sql
@@ -1025,6 +1015,20 @@ on every node, as in [Upgrading Spock](../upgrading_spock.md):
 ALTER SYSTEM SET spock.enable_ddl_replication = on;
 SELECT pg_reload_conf();
 ```
+
+`ALTER SYSTEM` isn't copied to physical standbys, so a promoted standby would
+still have DDL replication off. For each Patroni pair, set the value in the
+cluster configuration as well, so that both members keep it; repeat for
+`n2-cluster` and `n3-cluster`:
+
+```bash
+patronictl -c /path/to/n1_patroni.yml edit-config n1-cluster --force \
+  -p spock.enable_ddl_replication=on
+```
+
+On a standby that isn't under Patroni, run the same `ALTER SYSTEM` command
+and reload. Confirm the value on each primary and standby with
+`SHOW spock.enable_ddl_replication;`.
 
 ## Verifying the Rollout
 
