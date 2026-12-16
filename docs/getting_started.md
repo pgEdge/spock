@@ -13,108 +13,38 @@ Before you begin, ensure you have the following prerequisites:
 
 The installation process follows these steps:
 
-1. [Preparing Each Node](#preparing-each-node).
-2. [Adding the pgEdge Repository](#adding-the-pgedge-repository).
-3. [Requesting and Installing a Certificate](#requesting-and-installing-a-certificate).
-4. [Installing Postgres and Spock](#installing-postgres-and-spock), or
+1. [Configuring the pgEdge Repository](#configuring-the-pgedge-repository).
+2. [Installing Postgres and Spock](#installing-postgres-and-spock), or
    [Installing from Source](#installing-from-source-alternative-path).
-5. [Configuring PostgreSQL for Spock Replication](#configuring-postgresql-for-spock-replication).
-6. [Creating the Spock Extension](#creating-the-spock-extension).
-7. [Creating Nodes and Configuring Replication](#creating-nodes-and-configuring-replication),
+3. [Configuring PostgreSQL for Spock Replication](#configuring-postgresql-for-spock-replication).
+4. [Creating the Spock Extension](#creating-the-spock-extension).
+5. [Creating Nodes and Configuring Replication](#creating-nodes-and-configuring-replication),
    including automatic DDL replication.
-8. [Verifying the Cluster](#verifying-the-cluster).
-9. [Testing Replication](#testing-replication).
+6. [Verifying the Cluster](#verifying-the-cluster).
+7. [Testing Replication](#testing-replication).
 
 ## <a name="install-pgedge-enterprise-postgres-recommended-path"></a>Installing pgEdge Enterprise Postgres (Recommended Path)
 
 This section describes how to install pgEdge Enterprise Postgres with
 Spock on each node from the pgEdge repository.
 
-### Preparing Each Node
+### Configuring the pgEdge Repository
 
-Before you configure the repository, make sure that the node has no
-community Postgres packages installed. If the PostgreSQL Global Development
-Group (PGDG) repository is configured, disable it; PGDG packages share file
-paths with pgEdge packages.
+Spock's packages come from the pgEdge package repository. Access to the
+repository requires a
+[client certificate](https://docs.pgedge.com/enterprise/#obtaining-and-installing-a-repository-certificate)
+from pgEdge, and each node registers for its own certificate. Configure the
+repository and install the certificate on each node by following the steps
+in the pgEdge Enterprise Postgres documentation:
 
-On Enterprise Linux, also enable the EPEL and CodeReady Builder (CRB)
-repositories. The commands differ for each distribution; see
-[Configuring the Repository](https://docs.pgedge.com/enterprise/el/configure-repo/)
-in the pgEdge Enterprise Postgres documentation. For example, on Rocky Linux
-or AlmaLinux:
+- For RHEL, Oracle Linux, AlmaLinux, and Rocky Linux, see
+  [Configuring the Repository on Enterprise Linux](https://docs.pgedge.com/enterprise/el/configure-repo/).
+- For Debian and Ubuntu, see
+  [Configuring the Repository on Debian and Ubuntu](https://docs.pgedge.com/enterprise/debian/configure-repo/).
 
-```bash
-sudo dnf install -y epel-release
-sudo dnf config-manager --set-enabled crb
-```
-
-On Ubuntu or Debian, install the prerequisites:
-
-```bash
-sudo apt-get update
-sudo apt-get install -y curl gnupg2 lsb-release
-```
-
-### Adding the pgEdge Repository
-
-!!! hint
-
-    To download from the pgEdge repository, you must have a
-    [client certificate](https://docs.pgedge.com/enterprise/#obtaining-and-installing-a-repository-certificate);
-    each node must register for its own certificate before it can install
-    packages.
-
-On each node, install the pgEdge repository package. The package also
-installs `pgedge-subscription-manager`, and it leaves the repository
-disabled until you install a certificate.
-
-For RHEL/Rocky Linux/AlmaLinux:
-
-```bash
-sudo dnf install -y https://downloads.pgedge.com/reporpm/pgedge-release-latest.noarch.rpm
-```
-
-For Ubuntu/Debian:
-
-```bash
-curl -fsSL -o /tmp/pgedge-release.deb https://downloads.pgedge.com/repodeb/pgedge-release_latest_all.deb
-sudo dpkg -i /tmp/pgedge-release.deb && rm -f /tmp/pgedge-release.deb
-```
-
-### Requesting and Installing a Certificate
-
-On each node, the following command creates the node's private key and a
-certificate request, `client.csr`, in `/etc/pki/pgedge` on Enterprise Linux or
-`/etc/pgedge` on Ubuntu and Debian:
-
-```bash
-sudo pgedge-subscription-manager register-system
-```
-
-Email only the `client.csr` file to pgEdge support at
-[support@pgedge.com](mailto:support@pgedge.com), never the private key. Include:
-
-- your organization's name and customer ID.
-- whether you need a trial (30 days) or a subscription.
-- how long the node needs access.
-
-Each node needs its own certificate. To request several in one email, rename
-each request to identify its node, such as `n1-client.csr`. pgEdge replies
-with a `client.crt` file for each request.
-
-Copy each node's `client.crt` to that node. Then, the following command
-checks that the certificate matches the node's key, installs the
-certificate, and enables the pgEdge repository:
-
-```bash
-sudo pgedge-subscription-manager install /path/to/client.crt
-```
-
-To confirm that the certificate is installed, use the following command:
-
-```bash
-sudo pgedge-subscription-manager status
-```
+The documentation details the platform requirements, disabling the PGDG
+repository, installing the repository package, and requesting and installing
+the certificate.
 
 ### Installing Postgres and Spock
 
