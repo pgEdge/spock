@@ -311,14 +311,15 @@ row; see [spock.sub_resync_table](functions/spock_sub_resync_table.md).
 
 !!! warning
 
-    When `truncate` is `true` (the default), this function truncates the
-    table immediately, and only then begins synchronizing it, so the table
-    is empty while it's being synchronized. Spock truncates the table with
-    `TRUNCATE ... CASCADE`. This also empties every table that references it
-    through a foreign key, directly or through a chain of foreign keys, and
-    Spock doesn't resynchronize those tables. Check the full chain of
-    referencing tables before you resynchronize, or set `truncate` to
-    `false`.
+    When `truncate` is `true` (the default), this function truncates the table
+    immediately, and only then begins synchronizing it, so the table is empty
+    while it's being synchronized. Spock truncates the table with `TRUNCATE ...
+    CASCADE`. This also empties every table that references it through a
+    foreign key, directly or through a chain of foreign keys, and Spock doesn't
+    resynchronize those tables. Check the full chain of referencing tables
+    before you resynchronize. Rows that exist only on the subscriber are lost.
+    With `truncate` set to `false`, Spock keeps those rows, so the table can
+    still differ from the provider.
 
     The command does not wait for completion before returning to the caller.
     To wait for completion, use `spock.table_wait_for_sync`, after the
