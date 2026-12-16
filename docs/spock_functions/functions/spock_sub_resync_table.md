@@ -29,8 +29,9 @@ The function accepts the following arguments:
     every table that references it through a foreign key, directly or through a
     chain of foreign keys, and Spock doesn't resynchronize those tables. Check
     the full chain of referencing tables before you resynchronize. Rows that
-    exist only on the subscriber are lost. With `truncate` set to `false`,
-    Spock keeps those rows, so the table can still differ from the provider.
+    exist only on the subscriber are lost, so copy any you need to keep before
+    you resynchronize. With `truncate` set to `false`, Spock keeps those rows,
+    so the table can still differ from the provider.
 
 ## Example
 
