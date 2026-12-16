@@ -11,7 +11,9 @@ synchronize_data boolean)
 
 ### RETURNS
 
-- true when the call completes, including when some tables are skipped.
+- true when the call completes. The function skips unlogged and
+   temporary tables and system relations in the named schemas, so `true`
+   doesn't mean that every table was added.
 
 - ERROR if the call has invalid parameters, insufficient privileges, or
   the operation fails.
