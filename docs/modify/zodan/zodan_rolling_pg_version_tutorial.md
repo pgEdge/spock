@@ -1006,6 +1006,11 @@ patronictl -c /path/to/n1b_patroni.yml edit-config n1b-cluster --force \
   -p spock.enable_ddl_replication=on
 ```
 
+DDL replication replicates schema changes, but a table created after you turn
+it back on joins a replication set only when `spock.include_ddl_repset` is
+`on` (the default is `off`). Otherwise, the table's rows don't replicate until
+you add it to a replication set with `spock.repset_add_table()`.
+
 ## Verifying the Rollout
 
 After replacing each node, confirm the whole cluster runs the
