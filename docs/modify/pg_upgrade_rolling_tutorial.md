@@ -1030,6 +1030,16 @@ On a standby that isn't under Patroni, run the same `ALTER SYSTEM` command
 and reload. Confirm the value on each primary and standby with
 `SHOW spock.enable_ddl_replication;`.
 
+If a Patroni standby still shows `off`, its base backup copied an
+`ALTER SYSTEM` value from the primary's `postgresql.auto.conf`, which
+overrides the cluster configuration. Reset it on that standby, then check
+again:
+
+```sql
+ALTER SYSTEM RESET spock.enable_ddl_replication;
+SELECT pg_reload_conf();
+```
+
 ## Verifying the Rollout
 
 When every node has been upgraded, confirm the whole cluster runs the
