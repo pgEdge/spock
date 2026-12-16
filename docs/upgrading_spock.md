@@ -48,7 +48,8 @@ turn it back on.
 ## Stopping the Postgres Server
 
 Before upgrading the Spock binary, stop the Postmaster on the server that
-you're working on. Run `pg_ctl` as the user that owns the data directory:
+you're working on. Run `pg_ctl` as the user that owns the data directory;
+with `sudo`, give its full path, because `sudo` resets `PATH`:
 
 ```bash
 pg_ctl -D /path/to/data1 stop -m fast
