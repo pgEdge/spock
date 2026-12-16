@@ -47,7 +47,8 @@ The function accepts the following argument:
   waiting for the marker also waits for those changes; if the transaction
   rolls back, Spock discards the marker. `spock.wait_for_sync_event` then
   returns `true` only after the subscriber applies a later transaction from
-  that provider, or returns `false` when its timeout expires. This argument was added in Spock 5.0.7.
+  that provider, or returns `false` when its timeout expires. This argument
+  was added in Spock 5.0.7.
 
 ## Example
 
