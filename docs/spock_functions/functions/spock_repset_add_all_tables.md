@@ -33,7 +33,8 @@ are part of the replication set.
 
 Spock doesn't check for superuser privileges when you run this command;
 access is controlled by privileges on schema `spock`. By default, only
-superusers and the role that created the extension can use that schema.
+superusers and the role that created the extension can use that schema. You
+also need `USAGE` on each schema in `schema_names`.
 
 ### ARGUMENTS
 
