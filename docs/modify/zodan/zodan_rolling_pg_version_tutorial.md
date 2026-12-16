@@ -258,6 +258,8 @@ node's roles with `\du` in `psql` on the source node:
 psql -p 5442 -c "CREATE DATABASE inventory;"
 psql -p 5442 -c "CREATE USER pgedge WITH SUPERUSER PASSWORD '<pgedge-password>';"
 psql -p 5442 -c "GRANT ALL ON DATABASE inventory TO pgedge;"
+# Create every other role the source node has, for example:
+# psql -p 5442 -c "CREATE ROLE replicator WITH REPLICATION LOGIN PASSWORD '<replicator-password>';"
 ```
 
 `add_node` connects as `pgedge` to create slots and origins and to restore
@@ -1125,13 +1127,14 @@ the query before you treat the slot as missing.
   being synchronized from the primary server.`, or, while the slot sync worker
   holds the slot, with `replication slot "..." is active for PID <pid>`, so
   drop it on the primary instead. Slot synchronization removes the standby's
-  copy within about 30 seconds; check that it's gone. Then, connected to the
-  `postgres` database on the replacement node (PostgreSQL can't drop the
-  database a session is connected to), run `DROP DATABASE inventory WITH
-  (FORCE);` and `CREATE DATABASE inventory;`, because `add_node` refuses a
-  database that already holds the tables an earlier attempt restored. Connect
-  to `inventory`, run `CREATE EXTENSION spock;` and `CREATE EXTENSION dblink;`,
-  load `zodan.sql` again, and then retry the add.
+  copy within about 30 seconds; check that it's gone. Then, connected over the
+  local socket to the `postgres` database on the replacement node (for example,
+  `psql -p 5442 -d postgres`, with no `-h`) (PostgreSQL can't drop the database
+  a session is connected to), run `DROP DATABASE inventory WITH (FORCE);` and
+  `CREATE DATABASE inventory;`, because `add_node` refuses a database that
+  already holds the tables an earlier attempt restored. Connect to `inventory`,
+  run `CREATE EXTENSION spock;` and `CREATE EXTENSION dblink;`, load
+  `zodan.sql` again, and then retry the add.
 
 - **`add_node` fails after printing `Presenting final cluster state`, with an
   error such as `Subscription sub_n1b_n2 entered terminal state down while
