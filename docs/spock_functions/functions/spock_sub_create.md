@@ -95,11 +95,19 @@ skip_schema
 
 ### EXAMPLE
 
-    SELECT spock.sub_create('sub_n2_n1',
+    postgres=# SELECT spock.sub_create('sub_n2_n1',
         'host=127.0.0.1 port=5432 dbname=postgres');
+     sub_create
+    ------------
+     1248781941
+    (1 row)
 
-    SELECT spock.sub_create('sub_n2_n1',
+    postgres=# SELECT spock.sub_create('sub_n2_n1',
         'host=10.0.0.10 port=5432 dbname=postgres',
         replication_sets := '{default}',
         synchronize_structure := true,
         synchronize_data := true);
+     sub_create
+    ------------
+     1248781941
+    (1 row)
