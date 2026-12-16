@@ -4,11 +4,15 @@ spock.sub_drop()
 
 ### SYNOPSIS
 
+```sql
 spock.sub_drop (subscription_name name, ifexists boolean)
+```
 
 ### RETURNS
 
-The OID of the dropped subscription.
+A boolean value, although the function is declared to return `oid`: true
+if the subscription was dropped, or false if the subscription did not exist
+and ifexists is true.
 
 ### DESCRIPTION
 
@@ -24,21 +28,22 @@ successfully without error.
 
 Returns NULL if any argument is NULL.
 
-This command must be executed by a superuser.
+Spock doesn't check for superuser privileges in this function. Any role with
+`USAGE` on schema `spock` can call it; by default, only superusers have that
+privilege.
 
 ### ARGUMENTS
 
-subscription_name
+The function accepts the following arguments:
 
-    The name of the existing subscription to remove.
-
-ifexists
-
-    If true, do not raise an error when the subscription does not exist.
-    Default is false.
+- `subscription_name` - The name of the existing subscription to remove.
+- `ifexists` - If true, do not raise an error when the subscription does not
+  exist. Default is false.
 
 ### EXAMPLE
 
-    SELECT spock.sub_drop('sub_n2_n1');
+```sql
+SELECT spock.sub_drop('sub_n2_n1');
 
-    SELECT spock.sub_drop('sub_n2_n1', true);
+SELECT spock.sub_drop('sub_n2_n1', true);
+```

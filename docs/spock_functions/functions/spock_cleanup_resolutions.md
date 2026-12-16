@@ -1,15 +1,17 @@
-# spock.cleanup_resolutions
+## NAME
 
-The `spock.cleanup_resolutions()` function manually deletes old rows from the
-`spock.resolutions` table.
+`spock.cleanup_resolutions()`
 
-## Synopsis
+### SYNOPSIS
 
 ```sql
 spock.cleanup_resolutions(days integer DEFAULT NULL) RETURNS bigint
 ```
 
-## Description
+### DESCRIPTION
+
+The `spock.cleanup_resolutions()` function manually deletes old rows from the
+`spock.resolutions` table.
 
 Deletes rows from `spock.resolutions` whose `log_time` is older than the
 retention window. Returns the number of rows deleted.
@@ -24,7 +26,7 @@ When `days` is provided it takes precedence over
 (automatic cleanup disabled). If `days` is omitted, the GUC value is used;
 if the GUC is also `0`, the function returns `0` without deleting anything.
 
-## Arguments
+### ARGUMENTS
 
 The function accepts the following argument:
 
@@ -33,7 +35,7 @@ The function accepts the following argument:
   automatic cleanup is disabled (`resolutions_retention_days = 0`). Default
   is `NULL` (use the GUC value).
 
-## Example
+### EXAMPLE
 
 Delete rows older than the configured retention window:
 
@@ -47,6 +49,6 @@ Delete rows older than 60 days, regardless of the GUC setting:
 SELECT spock.cleanup_resolutions(60);
 ```
 
-## See Also
+### SEE ALSO
 
 `spock.resolutions_retention_days`

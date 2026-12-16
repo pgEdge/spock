@@ -4,7 +4,9 @@ spock_max_proto_version()
 
 ### SYNOPSIS
 
+```sql
 spock_max_proto_version()
+```
 
 ### RETURNS
 
@@ -29,8 +31,8 @@ different Spock releases.
 The protocol version is returned as an integer value. Higher numbers
 indicate newer protocol versions with additional features.
 
-This is a read-only query function that does not modify data. This function is
-defined in the public schema.
+This is a read-only query function that does not modify data. This function
+is in the `spock` schema.
 
 ### ARGUMENTS
 
@@ -39,11 +41,12 @@ This function takes no arguments.
 ### EXAMPLE
 
 The following command shows that the current version of Spock uses protocol
-version 4:
+version 5:
 
-    postgres=# SELECT spock_max_proto_version();
-     spock_max_proto_version
-    -------------------------
-                           4
-    (1 row)
-
+```sql
+postgres=# SELECT spock.spock_max_proto_version();
+ spock_max_proto_version
+-------------------------
+                       5
+(1 row)
+```

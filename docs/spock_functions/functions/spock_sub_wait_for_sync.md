@@ -1,15 +1,17 @@
-# spock.sub_wait_for_sync
+## NAME
 
-The `spock.sub_wait_for_sync()` function waits until a specified subscription
-has completed its initial schema and data synchronization.
+`spock.sub_wait_for_sync()`
 
-## Synopsis
+### SYNOPSIS
 
 ```sql
 spock.sub_wait_for_sync(subscription_name name)
 ```
 
-## Description
+### DESCRIPTION
+
+The `spock.sub_wait_for_sync()` function waits until a specified subscription
+has completed its initial schema and data synchronization.
 
 The `spock.sub_wait_for_sync()` function waits until the specified subscription
 has completed its initial schema and data synchronization, and any pending
@@ -30,14 +32,19 @@ The function will continue waiting indefinitely until synchronization completes,
 so callers should ensure the subscription is actively processing and that there
 are no blocking issues preventing sync completion.
 
-## Arguments
+The function raises an error if it runs in a transaction that uses the
+REPEATABLE READ or SERIALIZABLE isolation level, if the subscription is
+dropped while the function waits, or if the synchronization of a table that
+is set to stop on error fails.
+
+### ARGUMENTS
 
 The function accepts the following argument:
 
 - `subscription_name` - The name of the subscription to monitor for sync
   completion.
 
-## Example
+### EXAMPLE
 
 In the following example, the `spock.sub_wait_for_sync()` function waits for a
 subscription named `sub_n2_n1` to complete synchronization:

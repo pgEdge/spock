@@ -1,15 +1,17 @@
-# spock.sync_seq
+## NAME
 
-The `spock.sync_seq()` function synchronizes the current state of a sequence
-to all subscribers.
+`spock.sync_seq()`
 
-## Synopsis
+### SYNOPSIS
 
 ```sql
 spock.sync_seq(relation regclass) RETURNS boolean
 ```
 
-## Description
+### DESCRIPTION
+
+The `spock.sync_seq()` function synchronizes the current state of a sequence to
+all subscribers.
 
 Captures the current value of a sequence on the provider node and pushes it
 into the replication stream so that subscribers can update their local copy to
@@ -22,14 +24,14 @@ apply the update when they replicate that transaction.
 Replication set filtering applies — only subscribers whose subscriptions
 include the replication set containing this sequence will receive the update.
 
-## Arguments
+### ARGUMENTS
 
 The function accepts the following argument:
 
 - `relation` - The name of the sequence to synchronize, optionally
   schema-qualified.
 
-## Example
+### EXAMPLE
 
 In the following example, the `spock.sync_seq()` function synchronizes a
 sequence named `public.sales_order_no_seq`:

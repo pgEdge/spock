@@ -4,8 +4,10 @@ spock.spock_gen_slot_name()
 
 ### SYNOPSIS
 
+```sql
 spock.spock_gen_slot_name(dbname name, provider_node name,
 subscription name)
+```
 
 ### RETURNS
 
@@ -26,25 +28,21 @@ Spock will generate for a given subscription configuration.
 
 ### ARGUMENTS
 
-dbname
+The function accepts the following arguments:
 
-    The name of the database.
-
-provider_node
-
-    The name of the provider node.
-
-subscription
-
-    The name of the subscription.
+- `dbname` - The name of the database.
+- `provider_node` - The name of the provider node.
+- `subscription` - The name of the subscription.
 
 ### EXAMPLE
 
 The following example executes the function; the database name is postgres,
 the node name is n1, and the subscription name is sub_n2n1:
 
-    postgres=# SELECT spock.spock_gen_slot_name('postgres', 'n1', 'sub_n2n1');
-       spock_gen_slot_name
-    --------------------------
-     spk_postgres_n1_sub_n2n1
-    (1 row)
+```sql
+postgres=# SELECT spock.spock_gen_slot_name('postgres', 'n1', 'sub_n2n1');
+   spock_gen_slot_name
+--------------------------
+ spk_postgres_n1_sub_n2n1
+(1 row)
+```

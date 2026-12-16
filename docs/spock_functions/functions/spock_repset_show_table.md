@@ -4,22 +4,24 @@ spock.repset_show_table()
 
 ### SYNOPSIS
 
+```sql
 spock.repset_show_table (relation regclass, repsets text[])
+```
 
 ### RETURNS
 
 A record containing detailed information about how a table is configured
 for replication:
 
-  - relid is the OID of the table relation.
-  - nspname is the schema name of the table.
-  - relname is the table name.
-  - att_list is an array of column names included in replication.
-  - has_row_filter is true if a row filter is applied to the table.
-  - relkind is the relation kind ('r' for regular table, 'p' for
-    partitioned table).
-  - relispartition is true if the table is a partition of a partitioned
-    table.
+- relid is the OID of the table relation.
+- nspname is the schema name of the table.
+- relname is the table name.
+- att_list is an array of column names included in replication.
+- has_row_filter is true if a row filter is applied to the table.
+- relkind is the relation kind ('r' for regular table, 'p' for
+  partitioned table).
+- relispartition is true if the table is a partition of a partitioned
+  table.
 
 ### DESCRIPTION
 
@@ -48,27 +50,26 @@ This is a read-only query function that does not modify any data.
 
 ### ARGUMENTS
 
-relation
+The function accepts the following arguments:
 
-    The table to query information about.
-
-repsets
-
-    An array of replication set names to check the table's
-    configuration within.
+- `relation` - The table to query information about.
+- `repsets` - An array of replication set names to check the table's
+  configuration within.
 
 ### EXAMPLE
 
 The following command shows detailed information about the public.invoices
 table:
 
-    postgres=# SELECT * FROM spock.repset_show_table('public.invoices',
-        ARRAY['default', 'ddl_sql']);
-    -[ RECORD 1 ]--+-----------------------------------------
-    relid          | 17241
-    nspname        | public
-    relname        | invoices
-    att_list       | {order_id,customer_id,order_date,amount}
-    has_row_filter | f
-    relkind        | r
-    relispartition | f
+```sql
+postgres=# SELECT * FROM spock.repset_show_table('public.invoices',
+    ARRAY['default', 'ddl_sql']);
+-[ RECORD 1 ]--+-----------------------------------------
+relid          | 17241
+nspname        | public
+relname        | invoices
+att_list       | {order_id,customer_id,order_date,amount}
+has_row_filter | f
+relkind        | r
+relispartition | f
+```

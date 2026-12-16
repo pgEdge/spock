@@ -4,7 +4,9 @@ spock_min_proto_version()
 
 ### SYNOPSIS
 
+```sql
 spock_min_proto_version()
+```
 
 ### RETURNS
 
@@ -31,8 +33,8 @@ The protocol version is returned as an integer value. This minimum version
 ensures backward compatibility with older Spock releases while still
 allowing the use of newer protocol features when both nodes support them.
 
-This is a read-only query function that does not modify data. This function is 
-defined in the public schema.
+This is a read-only query function that does not modify data. This function is
+in the `spock` schema.
 
 ### ARGUMENTS
 
@@ -41,10 +43,12 @@ This function takes no arguments.
 ### EXAMPLE
 
 The following command shows that the version of Spock in use is using protocol
-version 3:
+version 4:
 
-    postgres=# SELECT spock_min_proto_version();
-     spock_min_proto_version
-    -------------------------
-                           3
-    (1 row)
+```sql
+postgres=# SELECT spock.spock_min_proto_version();
+ spock_min_proto_version
+-------------------------
+                       4
+(1 row)
+```

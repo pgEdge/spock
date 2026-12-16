@@ -1,15 +1,14 @@
-# spock.sub_show_status
+## NAME
 
-The `spock.sub_show_status()` function displays the status and basic
-information about a subscription.
+`spock.sub_show_status()`
 
-## Synopsis
+### SYNOPSIS
 
 ```sql
 spock.sub_show_status(subscription_name name DEFAULT NULL)
 ```
 
-## Returns
+### RETURNS
 
 A set of rows describing the current state of one or more
 subscriptions. Each row contains:
@@ -17,12 +16,13 @@ subscriptions. Each row contains:
 - the name of the subscription.
 - the current replication status.
 - the name of the provider node.
-- the connection string used to reach the provider.
+- the connection string used to reach the provider, as stored; the function
+  doesn't redact a password in the connection string.
 - the name of the logical replication slot used by the subscription.
 - the replication sets associated with the subscription.
 - the origins that are forwarded by this subscription.
 
-## Status Values
+### Status Values
 
 The following table describes each possible value for the `status`
 column:
@@ -35,7 +35,10 @@ column:
 | `down` | The subscription is enabled but the apply worker is not running; the worker may not have started yet or may have exited unexpectedly. |
 | `unknown` | The apply worker is running but no synchronization status record was found; this is a transient state that typically resolves quickly. |
 
-## Description
+### DESCRIPTION
+
+The `spock.sub_show_status()` function displays the status and basic
+information about a subscription.
 
 `spock.sub_show_status()` displays detailed runtime information about
 Spock subscriptions on the current node.
@@ -51,13 +54,13 @@ current state of logical replication workers.
 
 This function does not modify any configuration.
 
-## Arguments
+### ARGUMENTS
 
 - `subscription_name` - The optional name of an existing subscription. If no
   name is provided, the function shows the status for all subscriptions on the
   local node.
 
-## Example
+### EXAMPLE
 
 To display the status of all subscriptions, run:
 
@@ -74,7 +77,7 @@ SELECT * FROM spock.sub_show_status('sub_n1_n2');
 subscription_name | sub_n1_n2
 status            | replicating
 provider_node     | n2
-provider_dsn      | host=192.168.105.11 dbname=postgres user=postgres password=<redacted>
+provider_dsn      | host=192.168.105.11 dbname=postgres user=postgres
 slot_name         | spk_postgres_n2_sub_n1
 replication_sets  | {default,default_insert_only,ddl_sql,audit_only}
 forward_origins   |
