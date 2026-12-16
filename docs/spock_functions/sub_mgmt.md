@@ -56,9 +56,11 @@ Parameters include:
   `false`.
 - `enabled` controls whether the subscription is started immediately after
   creation. The default is `true`.
-- `skip_schema` is an array of schema names whose changes should be ignored
-  by the apply worker. The default is `{}` (an empty array, meaning no
-  schemas are skipped).
+- `skip_schema` is an array of schema names to exclude from the initial
+  structure and data synchronization. The apply worker doesn't use this list;
+  changes to tables in these schemas still replicate if the tables are in a
+  subscribed replication set. The default is `{}` (an empty array, meaning
+  no schemas are skipped).
 
 For example, the following command:
 
@@ -166,12 +168,13 @@ Parameters:
   is `false`.
 - `enabled` controls whether the subscription is started immediately after
   creation. The default is `true`.
-- `skip_schema` is an array of schema names whose changes should be ignored
-  by the apply worker. The default is `{}`.
+- `skip_schema` is an array of schema names to exclude from the initial
+  structure and data synchronization. The apply worker doesn't use this list.
+  The default is `{}`.
 
-The `subscription_name` is used as `application_name` by the replication
-connection. This means that it's visible in the `pg_stat_replication`
-monitoring view.
+The subscription's replication slot name is used as `application_name` by
+the replication connection. This means that it's visible in the
+`pg_stat_replication` monitoring view.
 
 !!! warning
 
@@ -244,9 +247,10 @@ Use `spock.sub_enable` to enable a disabled subscription.
 
 Parameters:
 - `subscription_name` is the name of the existing subscription.
-- `immediate` tells Spock when to start the subscription. If set to `true`,
-  the subscription is started immediately; if set to `false` (the default),
-  it will only be started at the end of the current transaction.
+- `immediate` - if set to `true`, the function raises an error when it is
+  called inside a transaction block; it doesn't start the subscription any
+  sooner. In either case (the default is `false`), the subscription starts
+  after the current transaction commits.
 
 This fails if another subscription on this node already has forwarding
 active; see [Origin Forwarding](#origin-forwarding) above.
@@ -288,23 +292,33 @@ Parameters:
 - `truncate` tells Spock if it should truncate tables before copying. If
   `true`, tables will be truncated before copy; the default is `false`.
 
+!!! warning
+
+    When `truncate` is `true`, Spock truncates each table with
+    `TRUNCATE ... CASCADE`. This also empties every table that has a foreign
+    key referencing it.
+
 ### spock.sub_resync_table
 
 Use `spock.sub_resync_table` to resynchronize an existing table.
 
-`spock.sub_resync_table(subscription_name name, relation regclass)`
-
-The table may not be the target of any foreign key constraints.
+`spock.sub_resync_table(subscription_name name, relation regclass, truncate boolean DEFAULT true)`
 
 After scheduling the resynchronization, the function raises a `WARNING` if
 the cached `spock.node` row of the provider differs from the provider's own
 row; see [spock.sub_resync_table](functions/spock_sub_resync_table.md).
 
 !!! warning
-    This function will truncate the table immediately, and only then begin
-    synchronising it, so it will be empty while being synced. The command does
-    not wait for completion before returning to the caller; use
-    `spock.table_wait_for_sync` to wait for completion.
+
+    This function truncates the table immediately, and only then begins
+    synchronizing it, so the table is empty while it's being synchronized.
+    Spock truncates the table with `TRUNCATE ... CASCADE`. This also empties
+    every table that has a foreign key referencing this table. Check for
+    referencing tables before you resynchronize, or set `truncate` to
+    `false`.
+
+    The command does not wait for completion before returning to the caller.
+    To wait for completion, use `spock.table_wait_for_sync`.
 
 Parameters:
 

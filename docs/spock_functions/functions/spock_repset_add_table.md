@@ -4,6 +4,7 @@
 
 ### SYNOPSIS
 
+```sql
 spock.repset_add_table (
     set_name name,
     relation regclass,
@@ -12,13 +13,14 @@ spock.repset_add_table (
     row_filter text,
     include_partitions boolean
 )
+```
 
 ### RETURNS
 
-    - true if the table was successfully added to the replication set.
-    - Raises an ERROR if the table is already a member of the replication
-      set, or if the call has invalid parameters or insufficient
-      privileges.
+- true if the table was successfully added to the replication set.
+- Raises an ERROR if the table is already a member of the replication
+  set, or if the call has invalid parameters or insufficient
+  privileges.
 
 ### DESCRIPTION
 
@@ -27,9 +29,9 @@ Adds a specific table to an existing Spock replication set.
 This function allows fine-grained control over what data is replicated by
 optionally specifying:
 
-    - A subset of columns to replicate.
-    - A row filter to restrict which rows are replicated.
-    - Whether partitions of a partitioned table should also be included.
+- A subset of columns to replicate.
+- A row filter to restrict which rows are replicated.
+- Whether partitions of a partitioned table should also be included.
 
 If synchronize_data is set to true, existing table data is copied to all
 subscribers that are subscribed to this replication set. Otherwise, only
@@ -41,61 +43,54 @@ child partitions are automatically included in the replication set.
 This function writes metadata into the Spock catalogs and does not modify
 PostgreSQL configuration.
 
-This command must be executed by a superuser.
+Spock doesn't check for superuser privileges in this function. Any role with
+`USAGE` on schema `spock` can call it; by default, only superusers have that
+privilege.
 
 ### ARGUMENTS
 
-set_name
+The function accepts the following arguments:
 
-    The name of an existing replication set.
-
-relation
-
-    The table to add, specified as a regclass (for example,
-    'public.mytable').
-
-synchronize_data
-
-    If true, existing table data is synchronized to all
-    subscribers. Default is false.
-
-columns
-
-    An optional list of column names to replicate. If NULL,
-    all columns are replicated.
-
-row_filter
-
-    An optional SQL WHERE clause used to filter which rows
-    are replicated.
-
-include_partitions
-
-    If true and the table is partitioned, all partitions are
-    included automatically. Default is true.
+- `set_name` - The name of an existing replication set.
+- `relation` - The table to add, specified as a regclass (for example,
+  'public.mytable').
+- `synchronize_data` - If true, existing table data is synchronized to all
+  subscribers. Default is false.
+- `columns` - An optional list of column names to replicate. If NULL, all
+  columns are replicated.
+- `row_filter` - An optional SQL WHERE clause used to filter which rows are
+  replicated.
+- `include_partitions` - If true and the table is partitioned, all partitions
+  are included automatically. Default is true.
 
 ### EXAMPLE
 
-The following command adds a table named public.accounts to the demo_repset 
+The following command adds a table named public.accounts to the demo_repset
 replication set with full replication:
 
-    SELECT spock.repset_add_table('demo_repset', 'public.accounts');
+```sql
+SELECT spock.repset_add_table('demo_repset', 'public.accounts');
+```
 
-The following command adds a table named public.accounts to the demo_repset 
+The following command adds a table named public.accounts to the demo_repset
 replication set, and synchronizes existing data:
 
-    SELECT spock.repset_add_table('demo_repset',
-        'public.accounts',
-        synchronize_data := true);
+```sql
+SELECT spock.repset_add_table('demo_repset',
+    'public.accounts',
+    synchronize_data := true);
+```
 
 The following command adds only specific columns (id and balance) from the
 public.accounts table to the demo_repset replication set, and filters the
 rows:
 
-    SELECT spock.repset_add_table('demo_repset',
-        'public.accounts',
-        columns := ARRAY['id','balance'],
-        row_filter := 'balance > 0');
+```sql
+SELECT spock.repset_add_table('demo_repset',
+    'public.accounts',
+    columns := ARRAY['id','balance'],
+    row_filter := 'balance > 0');
+```
 
 **WARNING: Use caution when synchronizing data with a valid row filter.**
 Using `synchronize_data=true` with a valid `row_filter` is usually a

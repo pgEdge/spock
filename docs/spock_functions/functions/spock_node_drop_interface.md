@@ -4,15 +4,17 @@ spock.node_drop_interface()
 
 ### SYNOPSIS
 
+```sql
 spock.node_drop_interface (node_name name, interface_name name)
+```
 
 ### RETURNS
 
-  - true if the interface was dropped successfully.
+- true if the interface was dropped successfully.
 
-  - Raises an ERROR if the interface does not exist, the call has
-    invalid parameters or insufficient privileges, or the interface
-    cannot be removed.
+- Raises an ERROR if the interface does not exist, the call has
+  invalid parameters or insufficient privileges, or the interface
+  cannot be removed.
 
 ### DESCRIPTION
 
@@ -29,24 +31,25 @@ on this interface before attempting to remove it.
 This function writes metadata into the Spock catalogs but does not modify
 PostgreSQL server configuration or networking settings.
 
-This command must be executed by a superuser.
+Spock doesn't check for superuser privileges in this function. Any role with
+`USAGE` on schema `spock` can call it; by default, only superusers have that
+privilege.
 
 ### ARGUMENTS
 
-node_name
+The function accepts the following arguments:
 
-    The name of an existing Spock node.
-
-interface_name
-
-    The name of the interface to remove from the node.
+- `node_name` - The name of an existing Spock node.
+- `interface_name` - The name of the interface to remove from the node.
 
 ### EXAMPLE
 
 The following example drops an interface named 'private_net':
 
-    inventory=# SELECT spock.node_drop_interface('n3', 'private_net');
-     node_drop_interface
-    ---------------------
-     t
-    (1 row)
+```sql
+inventory=# SELECT spock.node_drop_interface('n3', 'private_net');
+ node_drop_interface
+---------------------
+ t
+(1 row)
+```

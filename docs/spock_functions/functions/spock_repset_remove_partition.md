@@ -4,11 +4,16 @@ spock.repset_remove_partition()
 
 ### SYNOPSIS
 
+```sql
 spock.repset_remove_partition (parent regclass, partition regclass)
+```
 
 ### RETURNS
 
-The number of partitions removed from replication sets as an integer.
+An integer that counts each partition once for each replication set of the
+parent table that the function processed. When the partition parameter is
+NULL, the count includes partitions that were not members of the set. The
+function returns 0 if the parent table is not a partitioned table.
 
 ### DESCRIPTION
 
@@ -38,17 +43,16 @@ or PostgreSQL server configuration.
 
 ### ARGUMENTS
 
-parent
+The function accepts the following arguments:
 
-    The parent partitioned table whose partition(s) should be removed
-    from replication.
-
-partition
-
-    The specific partition to remove from replication. If NULL, all
-    partitions of the parent table are removed. Defaults to NULL.
+- `parent` - The parent partitioned table whose partition(s) should be removed
+  from replication.
+- `partition` - The specific partition to remove from replication. If NULL, all
+  partitions of the parent table are removed. Defaults to NULL.
 
 ### EXAMPLE
 
-    SELECT spock.repset_remove_partition('public.mytable',
-    'public.mytable_202012');
+```sql
+SELECT spock.repset_remove_partition('public.mytable',
+'public.mytable_202012');
+```

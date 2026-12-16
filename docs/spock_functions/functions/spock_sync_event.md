@@ -1,29 +1,32 @@
-# spock.sync_event
+## NAME
 
-The `spock.sync_event()` function creates a synchronization event in the
-replication stream and returns its Log Sequence Number (LSN).
+`spock.sync_event()`
 
-## Synopsis
+### SYNOPSIS
 
 ```sql
 spock.sync_event(transactional boolean DEFAULT false)
 ```
 
-## Returns
+### RETURNS
 
 The function returns the Log Sequence Number (LSN) of the created
 synchronization event as `pg_lsn`.
 
-## Description
+### DESCRIPTION
+
+The `spock.sync_event()` function creates a synchronization event in the
+replication stream and returns its Log Sequence Number (LSN).
 
 The `spock.sync_event()` function creates a synchronization event in the
 replication stream and returns its LSN.
 
 This function inserts a special synchronization marker into the logical
 replication stream at the current write position. The returned LSN identifies
-this marker's location in the write-ahead log and can be used with functions
-like `spock.wait_slot_confirm_lsn()` to verify that subscribers have processed
-replication up to this point.
+this marker's location in the write-ahead log and can be used with the
+`spock.wait_for_sync_event()` procedure on a subscriber to verify that the
+subscriber has received and applied replication up to this point. See
+[Using spock.sync_event to Confirm Synchronization](../../monitoring/spock_sync_event.md).
 
 Synchronization events are useful for coordinating activities across multiple
 nodes in a replication topology. By creating a sync event on a provider and
@@ -36,7 +39,7 @@ serves purely as a coordination marker in the replication stream.
 
 This function modifies the replication stream by inserting a sync marker.
 
-## Arguments
+### ARGUMENTS
 
 - `transactional` (optional, default `false`) - When `false`, the sync
   event marker is emitted immediately into the WAL stream, independent of
@@ -44,7 +47,7 @@ This function modifies the replication stream by inserting a sync marker.
   transaction and is only visible to subscribers if the transaction
   commits.
 
-## Example
+### EXAMPLE
 
 In the following example, the `spock.sync_event()` function creates a
 synchronization event and returns the LSN:

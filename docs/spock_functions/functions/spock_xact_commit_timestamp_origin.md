@@ -4,15 +4,17 @@ spock.xact_commit_timestamp_origin()
 
 ### SYNOPSIS
 
+```sql
 spock.xact_commit_timestamp_origin (xid xid, OUT timestamp timestamptz,
 OUT roident oid)
+```
 
 ### RETURNS
 
 A record containing transaction commit information:
 
-  - timestamp is the commit timestamp of the transaction.
-  - roident is the replication origin identifier of the transaction.
+- timestamp is the commit timestamp of the transaction.
+- roident is the replication origin identifier of the transaction.
 
 ### DESCRIPTION
 
@@ -42,10 +44,12 @@ This is a read-only query function that does not modify any data.
 
 ### ARGUMENTS
 
-xid
+The function accepts the following arguments:
 
-    The transaction ID to query.
+- `xid` - The transaction ID to query.
 
 ### EXAMPLE
 
-    SELECT * FROM spock.xact_commit_timestamp_origin('12345'::xid);
+```sql
+SELECT * FROM spock.xact_commit_timestamp_origin('12345'::xid);
+```

@@ -4,19 +4,21 @@ spock.sub_alter_options()
 
 ### SYNOPSIS
 
+```sql
 spock.sub_alter_options (subscription_name name, options jsonb)
+```
 
 ### RETURNS
 
-  - true if the `options` object contained at least one key; the Spock
-    catalog is updated and the apply worker is signalled to restart.
+- true if the `options` object contained at least one key; the Spock
+  catalog is updated and the apply worker is signalled to restart.
 
-  - false if the `options` object was empty (`{}`); the catalog is not
-    touched and the apply worker is not restarted.
+- false if the `options` object was empty (`{}`); the catalog is not
+  touched and the apply worker is not restarted.
 
-  - Raises an ERROR if the subscription does not exist, if `options` is
-    not a JSON object, if an unrecognised key is supplied, or if any
-    option value fails validation.
+- Raises an ERROR if the subscription does not exist, if `options` is
+  not a JSON object, if an unrecognised key is supplied, or if any
+  option value fails validation.
 
 ### DESCRIPTION
 
@@ -36,62 +38,53 @@ reached `replicating` status.
 
 ### ARGUMENTS
 
-subscription_name
+The function accepts the following arguments:
 
-    The name of an existing subscription.
-
-options
-
-    A JSON object whose keys are the option names to change. Unrecognised
-    keys raise an error. Supported keys:
-
-    forward_origins
-
-        A JSON array of origin names whose transactions the subscriber
-        should apply or receive based on their origin. The only accepted
-        element is the string "all". Pass an empty array ([]) to disable
-        origin forwarding.
-
-        See [Origin Forwarding](../sub_mgmt.md#origin-forwarding) for the
-        restriction on combining this with other enabled subscriptions.
-
-    apply_delay
-
-        A PostgreSQL interval string (e.g. "2 seconds", "500ms", "0")
-        that sets how long the apply worker waits before applying each
-        transaction. The value must be a string; passing a bare number
-        raises an error.
-
-    skip_schema
-
-        A JSON array of schema names to exclude from apply. Pass an
-        empty array ([]) to clear the exclusion list.
+- `subscription_name` - The name of an existing subscription.
+- `options` - A JSON object whose keys are the option names to change.
+  Unrecognised keys raise an error. Supported keys: forward_origins A JSON
+  array of origin names whose transactions the subscriber should apply or
+  receive based on their origin. The only accepted element is the string "all".
+  Pass an empty array ([]) to disable origin forwarding. See
+  [Origin Forwarding](../sub_mgmt.md#origin-forwarding) for the restriction on
+  combining this with other enabled subscriptions. apply_delay A PostgreSQL
+  interval string (e.g. "2 seconds", "500ms", "0") that sets how long the apply
+  worker waits before applying each transaction. The value must be a string;
+  passing a bare number raises an error. skip_schema A JSON array of schema
+  names to exclude from structure and data synchronization; the apply worker
+  doesn't use this list. Pass an empty array ([]) to clear the exclusion list.
 
 ### EXAMPLE
 
 Set a 2-second apply delay:
 
-    postgres=# SELECT spock.sub_alter_options('sub_n2_n1',
-                  '{"apply_delay": "2 seconds"}');
-     sub_alter_options
-    -------------------
-     t
-    (1 row)
+```sql
+postgres=# SELECT spock.sub_alter_options('sub_n2_n1',
+              '{"apply_delay": "2 seconds"}');
+ sub_alter_options
+-------------------
+ t
+(1 row)
+```
 
 Enable forwarding of all origins and exclude the `audit` schema in a
 single call:
 
-    postgres=# SELECT spock.sub_alter_options('sub_n2_n1',
-                  '{"forward_origins": ["all"], "skip_schema": ["audit"]}');
-     sub_alter_options
-    -------------------
-     t
-    (1 row)
+```sql
+postgres=# SELECT spock.sub_alter_options('sub_n2_n1',
+              '{"forward_origins": ["all"], "skip_schema": ["audit"]}');
+ sub_alter_options
+-------------------
+ t
+(1 row)
+```
 
 No-op call (empty object); returns false without restarting the worker:
 
-    postgres=# SELECT spock.sub_alter_options('sub_n2_n1', '{}');
-     sub_alter_options
-    -------------------
-     f
-    (1 row)
+```sql
+postgres=# SELECT spock.sub_alter_options('sub_n2_n1', '{}');
+ sub_alter_options
+-------------------
+ f
+(1 row)
+```

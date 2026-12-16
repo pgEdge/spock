@@ -4,7 +4,9 @@ spock.spock_version_num()
 
 ### SYNOPSIS
 
+```sql
 spock.spock_version_num ()
+```
 
 ### RETURNS
 
@@ -20,7 +22,7 @@ SQL queries without string parsing.
 
 The integer typically represents the version in a format like XXYYZZ where XX
 is the major version, YY is the minor version, and ZZ is the patch version.
-For example, version 3.1.0 might be represented as 30100.
+For example, version 6.0.0 is represented as 60000.
 
 This is a read-only query function that does not modify any data.
 
@@ -33,6 +35,8 @@ This function takes no arguments.
 The following command returns the current Spock extension version as an
 integer:
 
-    postgres=# SELECT spock.spock_version_num();
-    -[ RECORD 1 ]-----+------
-    spock_version_num | 50005
+```sql
+postgres=# SELECT spock.spock_version_num();
+-[ RECORD 1 ]-----+------
+spock_version_num | 60000
+```

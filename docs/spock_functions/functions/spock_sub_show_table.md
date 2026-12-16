@@ -1,28 +1,30 @@
-# spock.sub_show_table
+## NAME
 
-The `spock.sub_show_table()` function displays the synchronization status of a
-table.
+`spock.sub_show_table()`
 
-## Synopsis
+### SYNOPSIS
 
 ```sql
 spock.sub_show_table(subscription_name name, relation regclass,
                      OUT nspname text, OUT relname text, OUT status text)
 ```
 
-## Description
+### DESCRIPTION
+
+The `spock.sub_show_table()` function displays the synchronization status of a
+table.
 
 The `spock.sub_show_table()` function shows the synchronization status of a
 table.
 
-## Arguments
+### ARGUMENTS
 
 The function accepts the following arguments:
 
 - `subscription_name` - The name of an existing subscription.
 - `relation` - The name of an existing table, optionally qualified.
 
-## Example
+### EXAMPLE
 
 In the following example, the `spock.sub_show_table()` function displays the
 synchronization status of a table named `test` for a subscription named
