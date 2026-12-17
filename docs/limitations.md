@@ -243,11 +243,16 @@ Partitioned tables have specific replication limitations.
 When `spock.enable_ddl_replication` and `spock.include_ddl_repset` are on,
 Spock adds a partition created with `CREATE TABLE ... PARTITION OF` to
 `default` or `default_insert_only`, like any new table; it doesn't use the
-parent's custom replication set. A table attached with `ATTACH PARTITION` keeps
-the sets it was in, so a table that was in no set stays out of replication;
-check it with `spock.tables` and add it. If the parent is in a custom set that
-subscribers use, or these settings are off, add each new partition with
-`spock.repset_add_partition()`.
+parent's custom replication set, row filter, or column list, so the partition
+can replicate rows or columns that the parent's filter excludes. A table
+attached with `ATTACH PARTITION` keeps the sets it was in, so a table that was
+in no set stays out of replication; check it with `spock.tables` and add it. If
+the parent has a row filter or column list, or is in a custom set that
+subscribers use, remove the new partition from `default` or
+`default_insert_only` with `spock.repset_remove_table()`, and then add it to
+the parent's sets with `spock.repset_add_partition()`, or with
+`spock.repset_add_table()` and the parent's filter and column list. If these
+settings are off, add each new partition with `spock.repset_add_partition()`.
 
 ### Detached Partitions Not Automatically Removed
 
