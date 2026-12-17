@@ -136,8 +136,8 @@ before confirming the row is absent.
 
 **Resolution:** The conflict is automatically resolved by skipping the
 delete (`skip`). Since the row is already gone, the desired end state
-has been achieved. The event is recorded in the `spock.resolutions`
-table.
+has been achieved. If `spock.save_resolutions` is enabled, Spock records
+the event in the `spock.resolutions` table.
 
 ---
 
@@ -152,8 +152,8 @@ with a later timestamp. The delete is the older operation, so the
 updated row should be preserved.
 
 **Resolution:** The delete is skipped and the local (newer) row is
-kept (`skip` / `keep_local`). The event is recorded in the
-`spock.resolutions` table.
+kept (`skip` / `keep_local`). If `spock.save_resolutions` is enabled,
+Spock records the event in the `spock.resolutions` table.
 
 ---
 
@@ -227,28 +227,19 @@ identical conflict differently.
 ### Frozen Tuples and Missing Timestamp Data
 
 Timestamp-based conflict resolution depends on commit timestamp and
-origin information being available for the local tuple. There are two
-cases where this information is missing:
+origin information being available for the local tuple.
 
-**Frozen tuples.** PostgreSQL periodically "freezes" old row versions,
-replacing their transaction ID with `FrozenTransactionId`. Once
-frozen, the original commit timestamp and origin can no longer be
-retrieved. When Spock encounters a frozen local tuple during conflict
-resolution, it treats the local timestamp as zero. Since any real
-remote timestamp is greater than zero, the remote change always wins.
-No conflict is logged because the local origin could not be
-determined.
+**Rows without commit timestamp data.** Freezing keeps a row's original
+transaction ID, so Spock still reads the commit timestamp of a frozen row.
+The timestamp is lost only when PostgreSQL truncates old commit timestamp
+data, or for rows frozen before PostgreSQL 9.4 and carried forward by
+`pg_upgrade`. For such a row, Spock treats the local timestamp as zero, so the
+remote change always wins, and Spock logs no conflict.
 
-**`track_commit_timestamp = off`.** If commit timestamp tracking is
-disabled, Spock cannot retrieve origin or timestamp information for
-any local tuple. In this case, Spock copies the remote origin and
-timestamp into the local values. The same-origin check then sees
-matching origins and treats the change as normal replication flow --
-no conflict is detected or logged. This effectively makes conflict
-resolution invisible: the remote change is always applied silently.
-
-For reliable conflict detection and resolution,
-`track_commit_timestamp` must be set to `on`.
+**`track_commit_timestamp` is required.** Spock rejects
+`last_update_wins`, the only `spock.conflict_resolution` value, when
+`track_commit_timestamp` is off, so a server with Spock loaded doesn't start
+unless commit timestamps are on.
 
 ### Conflict Logging
 
@@ -279,7 +270,7 @@ each system *resolves* conflicts and where it *records* them.
 | `update_exists`         | Detects unique constraint violation on updated row; logs. | Logs and records in `spock.exception_log`. |
 | `update_missing`        | Logs and skips.                        | Logs and records in `spock.exception_log`. |
 | `delete_origin_differs` | Logs and always applies the delete.    | Resolves via `last_update_wins`; local tuple can win (reported as `delete_exists`). Treated as normal replication flow (not a true conflict) with optional logging. |
-| `delete_missing`        | Logs and skips.                        | Logs and skips. Records in `spock.resolutions`. |
+| `delete_missing`        | Logs and skips.                        | Logs and skips. Records in `spock.resolutions` when `spock.save_resolutions` is enabled. |
 | `delete_exists`         | No equivalent.                         | Unique to Spock. The local row is newer than the remote DELETE, so the delete is skipped and the row is preserved. |
 
 **Resolution.** PostgreSQL 18 does not resolve conflicts -- it either
@@ -289,8 +280,9 @@ logs the event. Spock adds configurable resolution strategies (default
 tuple to win when it is more recent.
 
 **Persistence.** PostgreSQL 18 writes conflicts only to the PostgreSQL
-server log. Spock additionally persists certain conflicts in the
-`spock.resolutions` table (with full tuple details in JSON) --
+server log. When `spock.save_resolutions` is enabled, Spock additionally
+persists certain conflicts in the `spock.resolutions` table (with full tuple
+details in JSON) --
 specifically `insert_exists`, `delete_missing`, and `delete_exists` --
 and non-resolvable conflicts (`update_missing`, `update_exists`) in
 `spock.exception_log`. Origin-differs events are not persisted to

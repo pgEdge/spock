@@ -2,11 +2,9 @@
 
 ### Using a Column Filter
 
-* What happens if I set up a column filter on a table with OIDS? Can I
-  filter on xmin?
+* Can I filter on a system column such as xmin?
 
-  Column filters work fine on tables with OIDs, but spock cannot filter on
-  system columns like `oid` or `xmin`.
+  No. Spock cannot filter on system columns like `xmin`.
 
 * What happens if a column being filtered on is dropped?
 
@@ -26,17 +24,18 @@
 
 ### Using a Row Filter
 
-* Can I create a `row_filter` on a table with OIDS? Can I filter on xmin?
+* Can I use a system column such as xmin in a `row_filter`?
 
-  Yes, `row_filter` behavior works fine for table with OIDs, but spock
-  cannot filter on system columns (like `xmin`).
+  No. Spock cannot filter on system columns (like `xmin`).
 
 * What types of functions can we execute in a `row_filter`? Can we use a
   volatile sampling function, for example?
 
-  We can execute immutable, stable and volatile functions in a
-  `row_filter`. Exercise caution with regard to writes as any expression
-  which will do writes can potentially throw an error and stop replication.
+  On PostgreSQL 17 and earlier, you can use immutable, stable, and volatile
+  functions in a `row_filter`; on PostgreSQL 18 and later, use only immutable
+  built-in functions (see [Filtering](managing/filtering.md)). Exercise
+  caution with regard to writes as any expression which will do writes can
+  potentially throw an error and stop replication.
 
   Volatile sampling function in `row_filter`: This would not work in
   practice as it would not get correct snapshot of the data in live system.
