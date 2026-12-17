@@ -101,7 +101,7 @@ On a provider node:
 
 On a subscriber node:
 
-`CALL spock.wait_for_sync_event(OUT result, 'provider_node', '0/16342B0', 10);`
+`CALL spock.wait_for_sync_event(NULL, 'provider_node', '0/16342B0', 10);`
 `-- result: true (if applied within 10s), false otherwise`
 
 To wait on a node whose subscription may not be created or enabled yet, pass

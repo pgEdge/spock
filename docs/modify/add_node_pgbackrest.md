@@ -24,12 +24,25 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
    `n1`.
 
 5. Set nodes `n1`, `n2`, and `n3` to read-only mode with
-   `ALTER SYSTEM SET spock.readonly = 'all'`, and reload the configuration
+   `ALTER SYSTEM SET spock.readonly = 'user'`, and reload the configuration
    on each node. This step is crucial because `n4` has configurations
-   copied from `n1` that are not valid for `n4`. In `all` mode, the nodes
-   reject local writes and pause inbound replication, so no transactions
-   occur while you modify the configurations; replication resumes without
-   losing changes when you turn read-only mode off.
+   copied from `n1` that are not valid for `n4`. In `user` mode, the nodes
+   reject local writes but keep applying replicated rows, so `n1` still
+   receives the changes that `n2` and `n3` committed before they became
+   read-only. Don't run DDL until you turn read-only mode off; `user` mode
+   rejects replicated DDL. To confirm that `n1` has applied those changes,
+   run `SELECT spock.sync_event();` on `n2` and on `n3`, and note the LSN
+   that each call returns. Then, as a superuser on `n1`, turn read-only
+   mode off for your session and wait for each LSN in that session; the
+   `CALL` statement is rejected while the session is read-only:
+
+    ```sql
+    SET spock.readonly = off;
+    CALL spock.wait_for_sync_event(NULL, 'n2', '<lsn_from_n2>', 600);
+    CALL spock.wait_for_sync_event(NULL, 'n3', '<lsn_from_n3>', 600);
+    ```
+
+    Each call returns `t` when `n1` has applied the changes up to that LSN.
 
 6. Terminate all ongoing transactions on `n1`, `n2`, and `n3`. This
    prevents any long-running queries from interfering during the
@@ -37,10 +50,16 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
 
 7. Edit the `shared_preload_libraries` parameter on `n4`, removing
    `spock`. This prevents Spock from using the old configuration from
-   `n1` on `n4`.
+   `n1` on `n4`. Also change the `archive_command` parameter on `n4`; the
+   restored command names `n1`'s stanza, so after you promote `n4`, it
+   would archive `n4`'s WAL into `n1`'s backup repository. Set the
+   `--stanza` option in the command to a new stanza for `n4`, and create
+   that stanza after you promote `n4`.
 
 8. Start `n4`, allowing the node to become a replica of `n1`. This step
-   ensures that `n4` contains all transactions from `n1`.
+   ensures that `n4` contains all transactions from `n1`. Before you
+   promote `n4`, wait until `pg_last_wal_replay_lsn()` on `n4` reaches the
+   `pg_current_wal_lsn()` value on `n1`.
 
 9.  Promote `n4` to the role of primary node or configure the node as a
    standalone node with Spock disabled. This step finalizes `n4` as the
@@ -69,7 +88,10 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
 
 13. Create the Spock extension on `n4` with `CREATE EXTENSION spock;`, and
     then create node `n4` with `spock.node_create()`, so `n4` can join the
-    replication cluster with `n1`, `n2`, and `n3`.
+    replication cluster with `n1`, `n2`, and `n3`. Dropping the extension
+    in step 10 also removed your tables from their replication sets, so
+    add them again before any write on `n4`; for example, run
+    `SELECT spock.repset_add_all_tables('default', ARRAY['public']);`.
 
 14. Add the following subscriptions between the new node (`n4`) and
     Nodes 1, 2, and 3 (`n1`, `n2`, `n3`) while `n1`, `n2`, and `n3` are

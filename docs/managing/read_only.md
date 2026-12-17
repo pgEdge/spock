@@ -35,7 +35,9 @@ is not `off`.
     error, record the failure in `spock.exception_log`, and skip the DDL
     statement. Spock does not reapply the skipped statement after you turn
     read-only mode off, so the node's schema no longer matches the other
-    nodes. Use `all` mode instead when other nodes might replicate DDL; in
+    nodes. Later replicated rows that depend on the skipped DDL also fail
+    on this node; Spock records them in `spock.exception_log` and discards
+    them. Use `all` mode instead when other nodes might replicate DDL; in
     `all` mode, Spock queues inbound changes, including DDL, and applies
     them when read-only mode ends.
 

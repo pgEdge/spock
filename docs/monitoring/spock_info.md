@@ -82,8 +82,8 @@ sub_forward_origins 	|
 sub_apply_delay     	| 00:00:00
 sub_force_text_transfer | f
 ```
-Note that the value of `sub_enabled` is `t` if the subscription is currently
-replicating.
+The `sub_enabled` value is `t` when the subscription is enabled; use
+`spock.sub_show_status()` to see whether it is replicating.
 
 ### Listing Tables that are Part of a Replication Scenario
 
