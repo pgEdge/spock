@@ -354,7 +354,7 @@ a row targeted by a remote `UPDATE` or `DELETE`. After each miss, including the
 last, the apply worker waits for any concurrently-applying transaction to
 finish. If every search misses, the apply worker takes the standard row-missing
 handling path (conflict resolution and/or the exception handler, depending on
-the configured [`spock.exception_behaviour`](#spock-exception_behaviour)).
+the [`spock.exception_behaviour`](#spock-exception_behaviour) value).
 
 Use a value of at least `1`. With `0`, the apply worker doesn't search for
 the row, so it can treat a row that exists as missing and skip the change.
