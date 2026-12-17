@@ -77,10 +77,13 @@ COMMIT;
 ## Behavior of `all` mode
 
 In `all` mode, apply workers detect the setting and stop consuming inbound
-WAL. Each worker stops reading from its provider and waits, still running and
-connected, until read-only mode is turned off. If the setting changes while a
-worker is applying a message, that worker exits with a FATAL error instead,
-and the manager restarts it. When the mode is switched back to
+WAL. Each worker stops reading from its provider and waits until read-only
+mode is turned off. Because a waiting worker doesn't reply to its provider,
+the provider closes the connection after `wal_sender_timeout`; the worker
+then exits with an error, and the manager restarts it, so the cycle repeats
+until you turn read-only mode off. If the setting changes while a worker is
+applying a message, that worker exits with a FATAL error instead, and the
+manager restarts it. When the mode is switched back to
 `off` or `local`, replication resumes from where it left off, **provided
 the upstream replication slot still retains the necessary WAL**. Plan for
 slot retention (`max_slot_wal_keep_size`, disk capacity) before placing a
