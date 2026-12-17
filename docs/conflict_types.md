@@ -231,14 +231,18 @@ origin information being available for the local tuple.
 
 **Rows without commit timestamp data.** Freezing keeps a row's original
 transaction ID, so Spock still reads the commit timestamp of a frozen row. The
-timestamp is lost when PostgreSQL truncates old commit timestamp data, for rows
-committed while `track_commit_timestamp` was off, and for every row written
-before a major-version upgrade with `pg_upgrade`, because `pg_upgrade` doesn't
-copy commit timestamp data, and for every earlier row when PostgreSQL starts
-with `track_commit_timestamp` off, which removes the recorded data. For such a
-row, Spock treats the local timestamp as zero, so the remote change always
-wins. The missing timestamp doesn't produce a conflict of its own for an UPDATE
-or DELETE, although other conflicts, such as `update_exists`, are still
+timestamp is lost in the following cases:
+
+- PostgreSQL truncates old commit timestamp data.
+- The row was committed while `track_commit_timestamp` was off.
+- The row was written before a major-version upgrade with `pg_upgrade`, which
+  doesn't copy commit timestamp data.
+- PostgreSQL started with `track_commit_timestamp` off after the row was
+  written, which removes the recorded data.
+
+For such a row, Spock treats the local timestamp as zero, so the remote change
+always wins. The missing timestamp doesn't produce a conflict of its own for an
+UPDATE or DELETE, although other conflicts, such as `update_exists`, are still
 reported; an INSERT is still reported as `insert_exists` with an empty local
 timestamp, and recorded in `spock.resolutions` when `spock.save_resolutions` is
 on.
