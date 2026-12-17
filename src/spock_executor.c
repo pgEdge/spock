@@ -62,6 +62,10 @@
 #include "spock.h"
 
 
+/*
+ * The RESTRICT or CASCADE of the statement being run, for the object access
+ * hook, which does not get it from PostgreSQL.  See stmt_drop_behavior().
+ */
 static DropBehavior spock_lastDropBehavior = DROP_RESTRICT;
 static bool dropping_spock_obj = false;
 static object_access_hook_type next_object_access_hook = NULL;
@@ -166,6 +170,51 @@ spock_next_process_utility(PlannedStmt *pstmt, const char *queryString,
 								params, queryEnv, dest, qc);
 }
 
+/*
+ * The RESTRICT or CASCADE that the object access hook uses for the statement
+ * that is running.  It is RESTRICT for a statement that has none, so nothing
+ * is left over from an earlier statement.
+ *
+ * With automatic DDL replication a replicated table can be dropped without
+ * CASCADE, so the statement counts as CASCADE then.  ALTER TABLE counts as
+ * CASCADE when one of its commands has it.
+ */
+static DropBehavior
+stmt_drop_behavior(Node *parsetree)
+{
+	DropBehavior behavior = DROP_RESTRICT;
+	ListCell   *lc;
+
+	switch (nodeTag(parsetree))
+	{
+		case T_DropStmt:
+			behavior = ((DropStmt *) parsetree)->behavior;
+			break;
+
+		case T_DropOwnedStmt:
+			behavior = ((DropOwnedStmt *) parsetree)->behavior;
+			break;
+
+		case T_AlterTableStmt:
+			foreach(lc, ((AlterTableStmt *) parsetree)->cmds)
+			{
+				AlterTableCmd *cmd = (AlterTableCmd *) lfirst(lc);
+
+				if (IsA(cmd, AlterTableCmd) && cmd->behavior == DROP_CASCADE)
+					behavior = DROP_CASCADE;
+			}
+			break;
+
+		default:
+			return DROP_RESTRICT;
+	}
+
+	if (spock_enable_ddl_replication || in_spock_queue_ddl_command)
+		behavior = DROP_CASCADE;
+
+	return behavior;
+}
+
 static void
 spock_ProcessUtility(PlannedStmt *pstmt, const char *queryString,
 					 bool readOnlyTree, ProcessUtilityContext context,
@@ -176,6 +225,8 @@ spock_ProcessUtility(PlannedStmt *pstmt, const char *queryString,
 	NodeTag		toplevel_stmt = nodeTag(parsetree);
 	bool		is_ddl = (GetCommandLogLevel(parsetree) == LOGSTMT_DDL);
 	bool		is_extension_drop;
+	bool		save_in_extension_drop = in_spock_extension_drop;
+	DropBehavior save_lastDropBehavior = spock_lastDropBehavior;
 
 	dropping_spock_obj = false;
 
@@ -185,18 +236,6 @@ spock_ProcessUtility(PlannedStmt *pstmt, const char *queryString,
 				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
 				 errmsg("cannot execute %s within spock cluster",
 						CreateCommandName(parsetree))));
-	}
-
-	if (nodeTag(parsetree) == T_DropStmt)
-	{
-		/*
-		 * Allow one to drop replication tables without specifying the CASCADE
-		 * option when in auto ddl replication mode.
-		 */
-		if (spock_enable_ddl_replication || in_spock_queue_ddl_command)
-			spock_lastDropBehavior = DROP_CASCADE;
-		else
-			spock_lastDropBehavior = ((DropStmt *) parsetree)->behavior;
 	}
 
 	/* There's no reason we should be in a long lived context here */
@@ -219,25 +258,24 @@ spock_ProcessUtility(PlannedStmt *pstmt, const char *queryString,
 	is_extension_drop = (nodeTag(parsetree) == T_DropStmt &&
 						 ((DropStmt *) parsetree)->removeType == OBJECT_EXTENSION);
 
+	/*
+	 * These are set while this statement runs and put back after it, also on
+	 * an error, so they are never left over for a later statement.
+	 */
 	if (is_extension_drop)
-	{
-		bool		save_in_extension_drop = in_spock_extension_drop;
-
 		in_spock_extension_drop = true;
-		PG_TRY();
-		{
-			spock_next_process_utility(pstmt, queryString, readOnlyTree,
-									   context, params, queryEnv, dest, qc);
-		}
-		PG_FINALLY();
-		{
-			in_spock_extension_drop = save_in_extension_drop;
-		}
-		PG_END_TRY();
-	}
-	else
+	spock_lastDropBehavior = stmt_drop_behavior(parsetree);
+	PG_TRY();
+	{
 		spock_next_process_utility(pstmt, queryString, readOnlyTree,
 								   context, params, queryEnv, dest, qc);
+	}
+	PG_FINALLY();
+	{
+		in_spock_extension_drop = save_in_extension_drop;
+		spock_lastDropBehavior = save_lastDropBehavior;
+	}
+	PG_END_TRY();
 
 	/*
 	 * Check for AutoDDL.
