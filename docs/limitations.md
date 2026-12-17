@@ -27,11 +27,12 @@ unique, not partial, not deferrable, and include only columns marked NOT
 NULL. Replication has no way to find the tuple that should be updated or
 deleted since there is no unique identifier.
 
-`REPLICA IDENTITY FULL` is not supported as a standalone replication identity
-for UPDATE or DELETE operations. However, it is supported when used in
-conjunction with Delta-Apply columns on tables that have a primary key. For
-tables without a primary key or Delta-Apply configuration, UPDATE and DELETE
-operations require a PRIMARY KEY or explicit REPLICA IDENTITY USING INDEX.
+`REPLICA IDENTITY FULL` and `REPLICA IDENTITY NOTHING` don't qualify, even on
+a table with a primary key or Delta-Apply columns, because neither gives the
+table a replica identity index. Spock refuses to add such a table to a
+replication set that replicates UPDATE or DELETE operations; use a PRIMARY KEY
+(with the default replica identity) or `REPLICA IDENTITY USING INDEX`, or add
+the table to a set that replicates only INSERT and TRUNCATE operations.
 
 ## Only One Unique Index or Constraint or PK
 
@@ -46,11 +47,12 @@ gets writes from that upstream and nowhere else. The rule is that the
 downstream constraints must not be more restrictive than those on the
 upstream(s).
 
-Partial secondary unique indexes are permitted, but will be ignored for
-conflict resolution purposes.
+Spock ignores partial secondary unique indexes for conflict resolution unless
+`spock.check_all_uc_indexes` is on; with it on, Spock also checks partial
+unique indexes and evaluates each index's predicate against the row.
 
 `spock.check_all_uc_indexes` is an experimental
-[GUC](configuring.md) that
+[setting](configuring.md#spockcheck_all_uc_indexes) that
 adds `INSERT` conflict resolution by allowing Spock to consider all unique
 constraints, not just the primary key or replica identity.
 
@@ -61,13 +63,10 @@ INSERT conflict resolution. This means that if your only unique constraint on
 a table is deferrable, INSERT conflicts will not be detected, potentially
 leading to duplicate rows on subscriber nodes.
 
-On the downstream end, spock may also emit the error:
-
-```sql
-ERROR: spock doesn't support index rechecks needed for deferrable indexes
-DETAIL: relation "public"."test_relation" has deferrable indexes: "index1",
-"index2"
-```
+On the downstream end, a duplicate value in a deferrable unique index is
+applied without an error and without a `spock.exception_log` row; the apply
+worker runs with `session_replication_role = replica`, so the deferred
+uniqueness check never fires.
 
 Recommendation: Ensure all tables have at least one non-deferrable unique
 constraint (preferably the primary key) for reliable conflict detection.
@@ -124,9 +123,10 @@ so that the subscribers actually receive future state of the sequence. This
 minimizes the chance of subscriber's notion of sequence's `last_value`
 falling behind but does not completely eliminate the possibility.
 
-It might be desirable to call `sync_sequence` to ensure all subscribers have
-up to date information about given sequence after big events in the database
-such as data loading or during the online upgrade.
+It might be desirable to call
+[`spock.sync_seq()`](spock_functions/functions/spock_sync_seq.md) to ensure all
+subscribers have up to date information about given sequence after big events
+in the database such as data loading or during the online upgrade.
 
 It is generally recommended to use `bigserial` and `bigint` types for
 sequences on multi-node systems as smaller sequences might reach end of the
@@ -173,17 +173,13 @@ we recommend using the [LOLOR extension](https://github.com/pgEdge/lolor)
 to manage large objects.
 
 Note that DDL limitations apply, so extra care needs to be taken when using
-`replicate_ddl_command()`.
+`spock.replicate_ddl()`.
 
 ## Delta-Apply Column Requirements
 
 Columns configured for Delta-Apply conflict resolution must have a `NOT NULL`
-constraint. If a NULL value is encountered during delta application, the apply
-worker will error with:
-
-```text
-ERROR: delta apply column can't operate NULL values
-```
+constraint. Spock doesn't check for NULL values when it applies a delta, so a
+NULL value can produce an incorrect result or cause the apply worker to fail.
 
 Ensure all Delta-Apply columns are defined with `NOT NULL` before enabling
 this feature.
@@ -204,18 +200,22 @@ Row and column filters have the following limitations.
 
 ### System Columns Cannot Be Filtered
 
-System columns (such as `oid` or `xmin`) cannot be used in row filters or
-column filters. Column and row filters work correctly on tables with OIDs,
-but the system columns themselves cannot be filtered.
+System columns (such as `xmin` or `ctid`) cannot be used in row filters or
+column filters.
 
 ### Row Filter Expression Constraints
 
 Row filters are normal PostgreSQL expressions with the same limitations as
 CHECK constraints.
 
-Volatile functions (like `random()` or `now()`) can be used in row
-filters, but they may produce different results on evaluation and cause
-errors that stop replication. Use volatile functions with caution.
+On PostgreSQL 17 and earlier, volatile functions (like `random()`) can be
+used in row filters, but they may produce different results on evaluation and
+cause errors that stop replication. Use volatile functions with caution.
+
+On PostgreSQL 18 and later, row filters also follow PostgreSQL's rules for
+publication row filters; `spock.repset_add_table` rejects a filter that uses
+a volatile or stable function, or a user-defined function, operator, type, or
+collation.
 
 ### Row Filter Session Context
 
@@ -236,14 +236,13 @@ When using column filters, note the following behaviors:
 
 Partitioned tables have specific replication limitations.
 
-### New Partitions Not Automatically Replicated
+### New Partitions
 
-When partitions are added after initial synchronization, they must be
-added manually using the `spock.repset_add_partition()` function.
-
-The parent table is synchronized during initial sync, but individual
-partitions are not synced directly. New partitions created after sync
-require explicit addition to the replication set.
+When `spock.enable_ddl_replication` and `spock.include_ddl_repset` are on,
+Spock adds a partition created with `CREATE TABLE ... PARTITION OF` or
+attached with `ATTACH PARTITION` to `default` or `default_insert_only`, like
+any new table; it doesn't use the parent's custom replication set. Otherwise,
+add each new partition with `spock.repset_add_partition()`.
 
 ### Detached Partitions Not Automatically Removed
 
@@ -259,7 +258,10 @@ Some DDL statements are intentionally not replicated.
 
 The following types of DDL statements are not replicated:
 
-- `CREATE DATABASE` - Database creation is not replicated.
+- `CREATE`, `ALTER`, `DROP`, and rename or owner changes of a database or
+  subscription; `ALTER SYSTEM`; `CREATE TABLESPACE` and `DROP TABLESPACE`;
+  temporary tables, sequences, and views; DDL on node-local schemas and
+  extensions.
 - `CREATE TABLE...AS...` - This statement is replicated but may be unsafe
   because the table is replicated before being added to the replication
   set.
@@ -308,8 +310,8 @@ following critical limitation.
 ### Skipped Data Not Replayed or Repaired
 
 The `spock.sub_alter_skiplsn()` operation does not replay or repair
-skipped data. Any changes between the old LSN and the specified LSN are
-permanently ignored by the subscriber.
+skipped data. The subscriber permanently ignores the changes in the skipped
+transaction.
 
 Use this function only when you understand the data implications and accept
 that skipped changes will be lost on the subscriber node.

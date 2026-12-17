@@ -128,11 +128,14 @@ You will need to build the Spock extension on a patched PostgreSQL source tree t
 
 6. Next, `make` and then `make install` spock.
 
-7. Then, update your Postgres `postgresql.conf` file, setting:
+7. Then, update your Postgres `postgresql.conf` file with the following
+   settings. Spock requires `track_commit_timestamp = on`; the server doesn't
+   start with Spock loaded when it is off:
 
-   ```bash
+   ```ini
+   wal_level = logical
    shared_preload_libraries = 'spock'
-   track_commit_timestamp = on # needed for conflict resolution
+   track_commit_timestamp = on
    output_plugin_libraries = 'pgoutput, test_decoding, spock_output'
    ```
 
@@ -188,20 +191,23 @@ Before configuring a replication cluster, you will need to perform the following
 
 * build Postgres and Spock, and create the Spock extension.
 * initialize identical databases.
-* modify the `postgresql.conf` file to support logical decoding automatic DDL replication.
+* modify the `postgresql.conf` file to support logical decoding and automatic
+  DDL replication.
 * modify the `pg_hba.conf` file and any firewalls to ensure you have connectivity between nodes.
 
 **Configuration Settings**
 
-Modify the `postgresql.conf` file, adding:
+Modify the `postgresql.conf` file, adding the following settings. Spock
+requires `track_commit_timestamp = on`; the server doesn't start with Spock
+loaded when it is off:
 
     wal_level = 'logical'
-    max_worker_processes = 10   # one per database needed on provider node
-                                # one per node needed on subscriber node
-    max_replication_slots = 10  # one per node needed on provider node
-    max_wal_senders = 10        # one per node needed on provider node
+    max_worker_processes = 20   # see docs/sizing.md
+    max_replication_slots = 10  # two per subscriber, per replicated database,
+                                # plus one per physical standby
+    max_wal_senders = 10        # keep equal to max_replication_slots
     shared_preload_libraries = 'spock'
-    track_commit_timestamp = on # needed for conflict resolution
+    track_commit_timestamp = on
     output_plugin_libraries = 'pgoutput, test_decoding, spock_output'
                                 # required on newer Postgres versions; must be additive
 

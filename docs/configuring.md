@@ -1,9 +1,11 @@
 # Configuring Spock
 
 Add the following `postgresql.conf` settings on each node in your Spock
-replication scenario before creating the Spock extension:
+replication scenario before creating the Spock extension. The settings enable
+logical replication, load the Spock extension, and turn on commit timestamps,
+which Spock requires to resolve conflicts:
 
-```sql
+```ini
 wal_level = 'logical'
 max_worker_processes = 20   # supervisor + slot sync worker + one per
                             # database + one per subscription + sync workers,
@@ -14,7 +16,7 @@ max_replication_slots = 10  # two per subscriber, per replicated database,
                             # four-node mesh replicating one database
 max_wal_senders = 10        # keep equal to max_replication_slots
 shared_preload_libraries = 'spock'
-track_commit_timestamp = on # needed for conflict resolution
+track_commit_timestamp = on
 output_plugin_libraries = 'pgoutput, test_decoding, spock_output'
                             # only on servers that have this parameter; see below
 ```
@@ -97,14 +99,18 @@ command line with a `SET` statement or in a Postgres configuration file
 
 ### `spock.allow_ddl_from_functions`
 
-`spock.allow_ddl_from_functions` enables spock to automatically replicate
-DDL statements that are called within functions to also be automatically
-replicated. This can be turned `off` if these functions are expected to run
-on every node. When this is set to `off`, statements replicated from
-functions adhere to the same rule previously described for
-`include_ddl_repset`. If a table possesses a defined primary key, it will be
-added into the `default` replication set; alternatively, they will be added
-to the `default_insert_only` replication set.
+`spock.allow_ddl_from_functions` is a boolean value (the default is `off`)
+that controls whether automatic DDL replication also replicates DDL
+statements that run inside functions and procedures. When the setting is
+`off`, Spock replicates only top-level DDL statements; leave it `off` if each
+function is expected to run on every node. When the setting is `on` and
+`spock.enable_ddl_replication` is enabled, Spock replicates DDL statements
+called from functions, and tables they create follow the same rule described
+for `spock.include_ddl_repset`. If a table has a primary key, Spock adds it to
+the `default` replication set; otherwise, Spock adds it to the
+`default_insert_only` replication set. Spock doesn't replicate the DDL
+statements in an extension's script; it replicates only the
+`CREATE EXTENSION` statement itself.
 
 ### `spock.apply_change_logging`
 
@@ -132,8 +138,12 @@ reloaded with the `SIGHUP` mechanism (for example,
 ### `spock.channel_counters`
 
 `spock.channel_counters` is a boolean value (the default is `true`) that
-enables or disables the Spock channel statistic information collection. This
-option can only be set when the postmaster starts.
+enables or disables the Spock channel statistic information collection. Each
+process reads this setting when it starts and can't change it afterward.
+Spock's apply workers and walsenders record the counters, so after you change
+the setting and reload the configuration, the change takes effect when those
+processes restart; for example, when you disable and enable the subscription,
+or restart the server.
 
 ### `spock.check_all_uc_indexes`
 
@@ -149,14 +159,18 @@ table (rather than primary keys or replication identity).
 If this GUC is `enabled`, Spock will continue to check unique constraint
 indexes, after checking the primary key or replica identity index. Only one
 conflict will be resolved, using Last-Write-Wins logic. This includes the
-primary key or replica identity index. If a second conflict occurs, the outcome is recorded in the
-`spock.resolutions` table if `spock.save_resolutions` is enabled; otherwise
-it is not persisted.
+primary key or replica identity index. If a second conflict occurs, Spock
+can't apply the remote transaction; it records the error in the
+`spock.exception_log` table and handles the transaction according to
+[`spock.exception_behaviour`](#spock-exception_behaviour).
 
-Partial unique constraints are supported, but nullable unique constraints
-are not. Deferrable constraints are not supported, are filtered out and are
-not checked, and therefore may still cause an exception during the final
-commit.
+Spock checks partial unique constraints, evaluating each index predicate
+against the row. A row with `NULL` in a unique column never conflicts,
+because PostgreSQL treats `NULL` values as distinct; on an index created with
+`NULLS NOT DISTINCT`, Spock treats `NULL` values as equal. Spock skips
+deferrable unique constraints, so a duplicate in a deferrable unique column is
+applied silently; see
+[Limitations](limitations.md#unique-constraints-must-not-be-deferrable).
 
 Unique constraint indexes are checked in OID order, after the primary key.
 It is therefore possible for the resolution of a unique constraint to change
@@ -168,16 +182,16 @@ inadvertently create orphaned foreign key records.
 
 ### `spock.conflict_resolution`
 
-`spock.conflict_resolution` sets the resolution method for any detected
-conflicts between local data and incoming changes. The only supported value
-in current Spock releases is:
+`spock.conflict_resolution` sets how Spock resolves conflicts between local
+data and incoming changes. The only accepted value, and the default, is
+`last_update_wins`: Spock keeps the version of the row with the newest
+commit timestamp, whether that's the local or the remote version.
 
-- `last_update_wins` (the default) - the version of data with the newest
-  commit timestamp will be kept (this can be either the local or the remote
-  version).
-
-To enable conflict resolution, the `track_commit_timestamp` setting must be
-enabled.
+`last_update_wins` requires `track_commit_timestamp = on`. If
+`track_commit_timestamp` is off, a server with Spock in
+`shared_preload_libraries` doesn't start, and the log shows
+`FATAL: failed to initialize spock.conflict_resolution to 3` with
+`DETAIL: track_commit_timestamp is off`.
 
 ### `spock.deny_all_ddl`
 
@@ -190,7 +204,7 @@ SIGHUP mechanism, or on the command line with SQL if you're a superuser.
 
 `spock.enable_ddl_replication` enables
 [automatic replication](managing/spock_autoddl.md) of ddl statements through
-the `default` replication set.
+the `default_insert_only` replication set.
 
 ### <a name="spock-exception_behaviour"></a>`spock.exception_behaviour`
 
@@ -241,20 +255,19 @@ exception log table:
 - `none` - instructs the server to not log any operation or transactions to
   the exception log table.
 
-### `spock.exception_replay_queue_size` - DEPRECATED
-
-This parameter will not be supported after version 5.X.
+### `spock.exception_replay_queue_size`
 
 When Spock encounters a replication exception, it attempts to resolve the
 exception by entering exception-handling mode, based on the value of
-`spock.exception_behaviour`. Spock then writes any transaction up to a
-default size of `4MB` to memory, and the apply worker replays the
-transaction from memory. This provides a massive speed and performance
-increase in the handling of the vast majority of exceptions. The memory
-size is configurable with `spock.exception_replay_queue_size`.
-
-Now, Spock performs as specified by the
-[`spock.exception_behaviour`](#spock-exception_behaviour) parameter.
+[`spock.exception_behaviour`](#spock-exception_behaviour). The apply worker
+keeps the changes of the current transaction in a replay queue so that it can
+replay the transaction. `spock.exception_replay_queue_size` sets the maximum
+size of the in-memory replay queue, in megabytes (the default is `4MB`). When
+the queue exceeds this size, the apply worker writes the remaining entries to
+a temporary file on disk. Set the value to `0` to disable spilling and keep the
+whole queue in memory. You can change this setting with the `SIGHUP`
+mechanism (for example, `SELECT pg_reload_conf()`); a server restart is not
+required.
 
 ### `spock.extra_connection_options`
 
@@ -298,11 +311,14 @@ spock.apply_idle_timeout = 300
 ### `spock.sync_timeout`
 
 Overrides the time (in seconds) budgeted for a single synchronisation wait in
-the node management routines - waiting for a sync event to arrive on a peer,
-waiting for a node to catch up, or waiting for a subscription to start
-replicating. Default: `0`, meaning each routine keeps its own built-in limit
-(3 minutes). Only a positive value takes effect, so leaving this unset
-preserves the behaviour those routines have always had.
+the Zodan node management procedures - waiting for a sync event to arrive on a
+peer, waiting for a node to catch up, or waiting for a subscription to start
+replicating. The Spock extension itself does not read this setting; only the
+Zodan SQL procedures in `samples/Z0DAN/zodan.sql` read it, and procedures such
+as `spock.add_node` exist only after you load that script. Default: `0`,
+meaning each procedure keeps its own built-in limit (3 minutes). Only a
+positive value takes effect, so leaving this unset preserves the behaviour
+those procedures have always had.
 
 Raise it on large databases. The built-in limits are sized for small clusters,
 where a node joins in seconds; when catchup legitimately takes minutes or hours,
@@ -333,19 +349,18 @@ spock.sync_timeout = 0
 
 ### `spock.read_retry_count`
 
-Number of times the apply worker re-reads the local relation when a row
-targeted by a remote `UPDATE` or `DELETE` is not yet visible. On each retry
-the apply worker waits for any concurrently-applying transaction to finish
-and then searches the local relation again. If the row is still missing
-after the configured number of retries, the apply worker falls through to
-the standard row-missing handling path (conflict resolution and/or the
-exception handler, depending on the configured
+The number of times, in all, that the apply worker searches the local
+relation for a row targeted by a remote `UPDATE` or `DELETE`. After each
+miss, including the last, the apply worker waits for any concurrently-applying
+transaction to finish. If every search misses, the apply worker takes the
+standard row-missing handling path (conflict resolution and/or the exception
+handler, depending on the configured
 [`spock.exception_behaviour`](#spock-exception_behaviour)).
 
-Set to `0` to disable retries entirely (the row-missing path runs
-immediately). Valid range is `0` to `100`. Default: `5`. Changes take
-effect on `SIGHUP` (for example, `SELECT pg_reload_conf()`); a server
-restart is not required.
+Use a value of at least `1`. With `0`, the apply worker doesn't search for
+the row, so it can treat a row that exists as missing and skip the change.
+Valid range is `0` to `100`. Default: `5`. Changes take effect on `SIGHUP`
+(for example, `SELECT pg_reload_conf()`); a server restart is not required.
 
 ```ini
 spock.read_retry_count = 5
@@ -369,8 +384,11 @@ The behaviour depends on the PostgreSQL version:
 | 17 | Spock worker OR native `sync_replication_slots` | Spock worker yields to native if enabled |
 | 18+ | Native `sync_replication_slots` (required) | Not registered |
 
-Whichever mechanism applies, a slot sync worker is present on every node,
-primary and standby alike, so include one in the worker budget - see
+On PostgreSQL 15 through 17, Spock's worker is present on every node,
+primary and standby alike, and uses a `max_worker_processes` slot. On
+PostgreSQL 18 and later, only PostgreSQL's native slotsync worker runs, on
+standbys with `sync_replication_slots = on`. Budgeting one worker slot on
+every node works for every version - see
 [Sizing Postgres Resources for Spock](sizing.md).
 
 #### PostgreSQL 17 and Later (Native Slot Sync)
@@ -524,7 +542,10 @@ enabled) — the versions on which the built-in worker performs the sync.
 Shorter retry interval, in milliseconds, used instead of
 `spock.failover_slots_naptime` while the standby has not yet received or fed
 back the WAL a slot needs. Default: `10000` (10s). Range: `1`–`3600000`.
-Settable at runtime with `SIGHUP` (reload).
+Settable at runtime with `SIGHUP` (reload). The worker waits for the shorter
+of the two intervals, so this setting shortens the wait only when you set it
+below `spock.failover_slots_naptime`; with the default values it has no
+effect.
 
 ```ini
 spock.failover_slots_feedback_naptime = 10000
@@ -727,8 +748,9 @@ This option can only be set when the postmaster starts.
 ### `spock.save_resolutions`
 
 `spock.save_resolutions` is a boolean value (the default is `false`) that
-logs all conflict resolutions to the `spock.resolutions` table. This option
-can only be set when the postmaster starts.
+logs all conflict resolutions to the `spock.resolutions` table. You can change
+this option with the `SIGHUP` mechanism (for example,
+`SELECT pg_reload_conf()`); a server restart is not required.
 
 ### `spock.resolutions_retention_days`
 

@@ -22,7 +22,7 @@ Spock actually launches so you can size each parameter deliberately.
 | Process | How many | Counts against |
 |---|---|---|
 | Supervisor | 1 per instance, always running | `max_worker_processes` |
-| Slot sync worker | 1 per instance | `max_worker_processes` |
+| Slot sync worker | 1 per instance on PostgreSQL 15-17; none on 18+ (budget 1 anyway) | `max_worker_processes` |
 | Manager | 1 per **connectable database** in the instance | `max_worker_processes` |
 | Apply worker | 1 per enabled subscription | `max_worker_processes` |
 | Table sync worker | at most 1 concurrently per subscription | `max_worker_processes` |
@@ -30,10 +30,13 @@ Spock actually launches so you can size each parameter deliberately.
 
 Four of these counts are commonly misjudged.
 
-**A slot sync worker exists on every node, not just standbys.** These workers
-copy logical replication slots to each physical standby so that failovers do
-not force a full resync of every subscriber. These workers remain idle on
-primary nodes but still consume a worker slot, so are included in the formula.
+**On PostgreSQL 15 through 17, a slot sync worker exists on every node, not
+just standbys.** These workers copy logical replication slots to each physical
+standby so that failovers do not force a full resync of every subscriber.
+These workers remain idle on primary nodes but still consume a worker slot, so
+are included in the formula. On PostgreSQL 18 and later, Spock registers no
+worker; PostgreSQL's own slotsync worker runs only on standbys, outside the
+`max_worker_processes` pool.
 See [Slot Synchronization](#slot-synchronization) below for more information.
 
 **Managers are launched for every connectable database, not just the ones
