@@ -41,7 +41,7 @@ int
 find_other_exec_version(const char *argv0, const char *target,
 						uint32 *version, char *retpath)
 {
-	char		cmd[MAXPGPATH];
+	char		cmd[4 * MAXPGPATH + 32];	/* retpath, every quote escaped */
 	char		cmd_output[1024];
 	FILE	   *output;
 	int			pre_dot = 0,
@@ -59,7 +59,27 @@ find_other_exec_version(const char *argv0, const char *target,
 			 "/%s%s", target, EXE);
 
 	/* And request the version from the program */
-	snprintf(cmd, sizeof(cmd), "\"%s\" --version", retpath);
+	{
+		/* quote retpath as one shell word, whatever characters it holds */
+		size_t		n = 0;
+		const char *q;
+
+		cmd[n++] = '\'';
+		for (q = retpath; *q && n < sizeof(cmd) - 16; q++)
+		{
+			if (*q == '\'')
+			{
+				cmd[n++] = '\'';
+				cmd[n++] = '\\';
+				cmd[n++] = '\'';
+				cmd[n++] = '\'';
+			}
+			else
+				cmd[n++] = *q;
+		}
+		cmd[n] = '\0';
+		strlcat(cmd, "' --version", sizeof(cmd));
+	}
 
 	if ((output = popen(cmd, "r")) == NULL)
 	{
@@ -226,10 +246,12 @@ appendPQExpBufferConnstrValue(PQExpBuffer buf, const char *str)
 	bool		needquotes;
 
 	/*
-	 * If the string consists entirely of plain ASCII characters, no need to
-	 * quote it. This is quite conservative, but better safe than sorry.
+	 * If the string is one or more plain ASCII characters, no need to quote
+	 * it.  An empty string must default to needing quotes -- an unquoted
+	 * empty value doesn't parse as empty, it swallows the entire next
+	 * "keyword=value" token.
 	 */
-	needquotes = false;
+	needquotes = true;
 	for (s = str; *s; s++)
 	{
 		if (!((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') ||
@@ -238,6 +260,7 @@ appendPQExpBufferConnstrValue(PQExpBuffer buf, const char *str)
 			needquotes = true;
 			break;
 		}
+		needquotes = false;
 	}
 
 	if (needquotes)

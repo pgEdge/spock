@@ -61,7 +61,9 @@ ARG PG_REF=
 ARG SPOCK_RANDOM_DELAYS=
 # When set to any non-empty value, PostgreSQL is configured with
 # --enable-injection-points, so spock_injection.h's USE_INJECTION_POINTS
-# branch is compiled.  Must be combined with an empty SPOCK_RANDOM_DELAYS.
+# branch is compiled, and the injection_points test module (PostgreSQL 17 and
+# later) is installed, which the TAP tests that attach injection points load.
+# Must be combined with an empty SPOCK_RANDOM_DELAYS.
 ARG ENABLE_INJECTION_POINTS=
 
 # Export as environment variables for build-time and runtime
@@ -214,6 +216,10 @@ RUN set -eux && \
 	echo "========================================" && \
 	make install > /dev/null && \
 	make -C contrib install > /dev/null && \
+	if [ -n "${ENABLE_INJECTION_POINTS}" ] && \
+	[ -d src/test/modules/injection_points ]; then \
+	make -C src/test/modules/injection_points install > /dev/null; \
+	fi && \
 	echo "PostgreSQL installation complete"
 
 # ==============================================================================
