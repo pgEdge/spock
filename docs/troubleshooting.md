@@ -367,25 +367,20 @@ replication after a node becomes unavailable.
 If a node fails catastrophically, use ACE (Active Consistency Engine) to
 recover missing data.
 
-The recovery workflow involves five phases:
+The recovery workflow involves five phases; see
+[Recovering from Catastrophic Node Failure](recovery/catastrophic_node_failure.md)
+for the full procedure:
 
 1. Assess damage by checking subscription status on surviving nodes.
 
-2. Clean up Spock metadata by dropping subscriptions to the failed node:
-
-   ```sql
-   SELECT spock.sub_drop(subscription_name := 'sub_to_failed_node');
-   SELECT spock.node_drop(node_name := 'failed_node');
-   ```
-
-3. Identify missing data using ACE table-diff with these flags:
+2. Identify missing data using ACE table-diff with these flags:
 
    ```bash
-   ./ace table-diff --nodes n2,n3,n4 --preserve-origin n1 \
+   ./ace table-diff --nodes n2,n3,n4 --against-origin n1 \
      --until 2026-02-11T14:30:00Z --output json cluster public.table_name
    ```
 
-4. Repair affected tables using ACE table-repair:
+3. Repair affected tables using ACE table-repair:
 
    ```bash
    ./ace table-repair --diff-file=diff_file.json \
@@ -393,13 +388,22 @@ The recovery workflow involves five phases:
      --preserve-origin cluster public.table_name
    ```
 
-5. Validate by re-running table-diff without flags to confirm tables match.
+4. Validate by re-running table-diff without `--against-origin` and
+   `--until` to confirm tables match.
+
+5. On every surviving node, drop the subscriptions from the failed node and
+   then the node:
+
+   ```sql
+   SELECT spock.sub_drop(subscription_name := 'sub_to_failed_node');
+   SELECT spock.node_drop(node_name := 'failed_node', ifexists := true);
+   ```
 
 !!! warning
 
-    Always use the `--preserve-origin` flag during recovery to maintain
-    replication metadata. Without this flag, repaired rows get wrong
-    origin IDs and timestamps, causing conflicts.
+    Always use the `--preserve-origin` flag with table-repair during
+    recovery to maintain replication metadata. Without this flag, repaired
+    rows get wrong origin IDs and timestamps, causing conflicts.
 
 ### Subscription Down Status
 
