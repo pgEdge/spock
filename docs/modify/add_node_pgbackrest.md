@@ -107,18 +107,19 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
     standalone node with Spock disabled. This step finalizes `n4` as the new
     primary node in your replication setup.
 
-10. Remove the Spock configuration that `n4` copied from `n1`. While
-    `spock` is out of `shared_preload_libraries`, Spock functions such as
-    `spock.node_drop()` fail with the error
-    `spock is not in shared_preload_libraries`, so drop the extension
-    instead, and then drop the copied replication slots and Spock's
-    replication origins. Spock names each origin after its subscription's
-    slot, so both names begin with `spk_`; the query keeps origins that other
-    tools created. Dropping the extension removes only Spock's catalog; your
-    tables and data stay. If `DROP EXTENSION` reports objects that depend
-    on Spock, such as a view on a Spock table, drop them first and
-    recreate them after step 13; `CASCADE` would drop them without notice.
-    Run the following commands on `n4`:
+10. Remove the Spock configuration that `n4` copied from `n1`. While `spock` is
+    out of `shared_preload_libraries`, Spock functions such as
+    `spock.node_drop()` fail with the error `spock is not in
+    shared_preload_libraries`, so drop the extension instead, and then drop the
+    copied replication slots and Spock's replication origins. Spock names each
+    origin after its subscription's slot, so both names begin with `spk_`; the
+    query keeps origins that other tools created. Dropping the extension
+    removes only Spock's catalog; your tables and data stay. If `DROP
+    EXTENSION` reports objects that depend on Spock, such as a view on a Spock
+    table, drop them first and recreate them after step 13; `CASCADE` would
+    drop them without notice. If `n1` has Spock in more than one database, run
+    `DROP EXTENSION spock;` in each of those databases on `n4` before you drop
+    the origins. Run the following commands on `n4`:
 
     ```sql
     DROP EXTENSION spock;
@@ -133,12 +134,15 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
 
 12. Restart `n4` to apply the changes made in the previous steps.
 
-13. Create the Spock extension on `n4` with `CREATE EXTENSION spock;`, and
-    then create node `n4` with `spock.node_create()`, so `n4` can join the
-    replication cluster with `n1`, `n2`, and `n3`. Dropping the extension
-    in step 10 also removed the tables from their replication sets, so add
-    them again before any write on `n4`; for example, run
-    `SELECT spock.repset_add_all_tables('default', ARRAY['public']);`.
+13. Create the Spock extension on `n4` with `CREATE EXTENSION spock;`, and then
+    create node `n4` with `spock.node_create()`, so `n4` can join the
+    replication cluster with `n1`, `n2`, and `n3`. Dropping the extension in
+    step 10 also removed the tables from their replication sets, so add them
+    again before any write on `n4`; for example, run `SELECT
+    spock.repset_add_all_tables('default', ARRAY['public']);`. That example
+    adds every table to `default` without a row filter; if tables were in other
+    replication sets or had row filters, add each one back with
+    `spock.repset_add_table()` and its original set and filter instead.
 
 14. Add the following subscriptions between the new node (`n4`) and Nodes 1, 2,
     and 3 (`n1`, `n2`, `n3`) while `n1`, `n2`, and `n3` are still in read-only
