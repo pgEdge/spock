@@ -13,13 +13,13 @@ automatic DDL replication, set the following parameters to `on`:
   potentially create an issue in a 3+ node cluster (ie. `DROP TABLE`).
 
 * `spock.include_ddl_repset` enables spock to automatically add tables to
-  replication sets at the time they are created on each node. Tables with
-  Primary Keys will be added to the `default` replication set, and tables
-  without Primary Keys will be added to the `default_insert_only` replication
-  set. Altering a table to add or remove a primary key will also modify which
-  replication set the table is a member of. Setting a table to `unlogged`
-  removes the table from replication. Detaching a partition will not remove a
-  table from replication.
+  replication sets at the time they are created on each node. Tables with a
+  primary key or a replica identity index will be added to the `default`
+  replication set, and other tables will be added to the
+  `default_insert_only` replication set. Altering a table to add or remove a
+  primary key will also modify which replication set the table is a member
+  of. Setting a table to `unlogged` removes the table from replication.
+  Detaching a partition will not remove a table from replication.
 
 * `spock.allow_ddl_from_functions` (default `off`) enables spock to
   automatically replicate DDL statements that are called within functions.
@@ -27,9 +27,9 @@ automatic DDL replication, set the following parameters to `on`:
   expected to execute on every node; Spock then replicates only top-level DDL
   statements. When set to `on`, tables created by DDL statements replicated
   from functions adhere to the same rule described for `include_ddl_repset`.
-  If a table possesses a primary key, it will be added into the `default`
-  replication set; alternatively, they will be added to the
-  `default_insert_only` replication set.
+  If a table possesses a primary key or a replica identity index, it will be
+  added into the `default` replication set; alternatively, they will be added
+  to the `default_insert_only` replication set.
 
 To completely block all DDL across the cluster (including DDL that would
 otherwise be replicated automatically), use:

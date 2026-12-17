@@ -14,8 +14,8 @@ node with `ALTER SYSTEM`, or for a single database, role, or session with
 
 Read-only mode is enforced by setting PostgreSQL's `transaction_read_only` flag for affected sessions. This means that any statement that would modify data — including DML (`INSERT`, `UPDATE`, `DELETE`), DDL, `TRUNCATE`, and DCL (`GRANT`, `REVOKE`) — will be rejected by PostgreSQL's standard read-only transaction checks.
 
-While `spock.readonly` is not `off`, Spock also refuses to resynchronize
-tables, for example with `spock.sub_resync_table`.
+While `spock.readonly` is `local` or `all`, Spock also refuses to
+resynchronize tables, for example with `spock.sub_resync_table`.
 
 The databases are in read-only mode at the SQL level: however, the checkpointer,
 background writer, walwriter, and the autovacuum launcher are still running. This
@@ -78,13 +78,14 @@ COMMIT;
 
 In `all` mode, apply workers detect the setting and stop consuming inbound
 WAL. Each worker stops reading from its provider and waits until read-only
-mode is turned off. Because a waiting worker doesn't reply to its provider,
-the provider closes the connection after `wal_sender_timeout`; the worker
-then exits with an error, and the manager restarts it, so the cycle repeats
-until you turn read-only mode off. If the setting changes while a worker is
-applying a message, that worker exits with a FATAL error instead, and the
-manager restarts it. When the mode is switched back to
-`off` or `local`, replication resumes from where it left off, **provided
+mode is turned off. Because a waiting worker doesn't read from or reply to
+its provider, the connection ends after `wal_sender_timeout` on the
+provider or `spock.apply_idle_timeout` on this node, whichever is shorter;
+the worker then exits with an error, and the manager restarts it, so the
+cycle repeats until you turn read-only mode off. If the setting changes
+while a worker is applying a message, that worker exits with a FATAL
+error instead, and the manager restarts it. When the mode is switched back
+to `off` or `local`, replication resumes from where it left off, **provided
 the upstream replication slot still retains the necessary WAL**. Plan for
 slot retention (`max_slot_wal_keep_size`, disk capacity) before placing a
 node in `all` mode for an extended period; if the upstream slot is

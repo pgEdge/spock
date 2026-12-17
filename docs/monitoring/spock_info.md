@@ -28,7 +28,7 @@ The following table describes informational tables in the `spock` schema:
 | `settings` | This view shows the spock parameters and the core parameters replication depends on, with unit, source and pending restart. |
 | `slot_status` | This view describes every spock replication slot of the database together with the walsender serving it, the WAL it holds back and the feedback lag. See [Monitoring a Node](node_monitoring.md). |
 | `sequence_state` | This is an internal-use table that stores state information for native sequence synchronization. The table includes the following columns: `seqoid`, `cache_size`, `last_value` |
-| `subscription` | This table contains one row per subscription. It contains the following columns: `sub_id`, `sub_name`, `sub_origin`, `sub_target`, `sub_origin_if`, `sub_target_if`, `sub_enabled`, `sub_slot_name`, `sub_replication_sets` (an array of replication sets that have been added to the subscription), `sub_forward_origins`, `sub_apply_delay`, `sub_force_text_transfer`, `sub_skip_lsn` (a `pg_lsn` set by `spock.sub_alter_skiplsn`), `sub_skip_schema` (an array of schemas to skip during structure and data synchronization), and `sub_created_at` (timestamp of subscription creation). |
+| `subscription` | This table contains one row per subscription. It contains the following columns: `sub_id`, `sub_name`, `sub_origin`, `sub_target`, `sub_origin_if`, `sub_target_if`, `sub_enabled`, `sub_slot_name`, `sub_replication_sets` (an array of replication sets that have been added to the subscription), `sub_forward_origins`, `sub_apply_delay`, `sub_force_text_transfer`, `sub_skip_lsn` (a `pg_lsn` set by `spock.sub_alter_skiplsn`), `sub_skip_schema` (an array of schemas to skip during structure and data synchronization; a partition in a skipped schema is still copied when its parent table is in another schema), and `sub_created_at` (timestamp of subscription creation). |
 | `subscription_stats` | This view returns the activity counters of every subscription: worker starts and failures, provider connects, messages and transactions received, tuple and conflict counters, and the last error. See [Monitoring a Node](node_monitoring.md). |
 | `subscription_status` | This view describes every subscription on one row: configuration, status, the apply worker serving it, replication positions and lag, and the last error. See [Monitoring a Node](node_monitoring.md). |
 | `system_status` | This view returns one row about the host and the instance: disk space, load, connections, long and idle transactions, wraparound age, database statistics and WAL archiving. See [Monitoring a Node](node_monitoring.md). |
@@ -99,7 +99,10 @@ sub_created_at          | 2026-02-11 14:30:00.123456+00
 ```
 
 The `sub_enabled` value is `t` when the subscription is enabled; use
-`spock.sub_show_status()` to see whether it is replicating.
+`spock.sub_show_status()` to see whether it is replicating. While
+`spock.readonly` is `all`, the status can still be `replicating` although
+the node applies nothing, so also confirm that a new write on the provider
+arrives.
 
 ### Listing Tables that are Part of a Replication Scenario
 
