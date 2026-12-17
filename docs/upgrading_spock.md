@@ -11,37 +11,80 @@ sequentially and perform the following steps:
 1. Disable auto-DDL.
 2. Stop the Postgres server.
 3. Build the updated Spock binaries for your Postgres version.
-4. Restart the Postgres server; this triggers extension schema upgrade checks
-   (Spock's background worker detects the version mismatch and runs any
-   required schema migrations automatically).
+4. Restart the Postgres server; when the new Spock library loads, Spock runs
+   `ALTER EXTENSION spock UPDATE` automatically in each database that has the
+   extension.
 5. Use the psql command line to verify the Spock version in use and the node
    status.
-6. After upgrading all of the nodes in your cluster, enable Auto-DDL and
-   restart the service on each node.
+6. After upgrading all of the nodes in your cluster, enable Auto-DDL on each
+   node.
 
 A detailed description of each step in the upgrade process is provided below.
+If you're upgrading from Spock 5.x, also read
+[Upgrading from Spock 5.x to 6.0](#upgrading-from-spock-5x-to-60) before you
+start.
+
+## Upgrading from Spock 5.x to 6.0
+
+You can upgrade a Spock 5.x cluster to 6.0 one node at a time, without
+downtime. Spock 6.0 speaks replication protocol 5 and still accepts
+protocol 4, which Spock 5.x speaks, so a 6.0 node can replicate to and from
+5.x nodes while the cluster is mixed; features that need protocol 5 turn on
+only when both sides of a subscription run 6.0.
+
+Before you upgrade, check the following:
+
+- Spock updates a node from any 5.0.x release when the node restarts with
+  the 6.0 binaries; the update runs each upgrade script in order through
+  5.0.15, and then the 5.0.15 to 6.0.0 script (see
+  [Restarting the Postgres Server](#restarting-the-postgres-server)).
+- On a server whose PostgreSQL release has the `output_plugin_libraries`
+  parameter, set
+  `output_plugin_libraries = 'pgoutput, test_decoding, spock_output'` on
+  every node, physical standbys included, or logical decoding fails. Don't
+  set the parameter on a server that doesn't have it; see
+  [Configuring Spock](configuring.md).
+- Direct DDL against the `spock` and `snowflake` schemas, such as
+  `CREATE INDEX` on a `spock` table, now raises an error. A procedure that
+  needs it must first run `SET spock.enable_ddl_replication = off` in its
+  session.
+- On PostgreSQL 17 and later, the update turns on the `failover` flag for the
+  existing Spock slots so that native slot synchronization copies them to
+  standbys, but it skips any slot in use at that moment. After the update,
+  check the slots on each primary; see
+  [Upgrading Spock to 6.0.0](logical_slot_failover.md#upgrading-spock-to-600).
+
+The [release notes](spock_release_notes.md) list every catalog change the
+update makes.
+
+### Upgrading from a 6.0.0 Beta
+
+A node that runs 6.0.0 beta 2 has the same catalog as 6.0.0; install the new
+binaries and restart the node, as described below. No `ALTER EXTENSION` is
+needed, because the extension version is already `6.0.0`. Update a node that
+runs beta 1 to beta 2 first, as the
+[beta 2 release notes](https://github.com/pgEdge/spock/blob/v6.0.0-beta.2/docs/spock_release_notes.md)
+describe, or rebuild the node.
 
 ## Disabling Auto-DDL
 
 Before stopping a node, disable DDL replication to prevent schema changes
-during the upgrade. Connect to each node and run:
+during the upgrade. You can check the current value with
+`SHOW spock.enable_ddl_replication;`; the default is `off`. Connect to each
+node and run:
 
 ```sql
 ALTER SYSTEM SET spock.enable_ddl_replication = off;
 SELECT pg_reload_conf();
 ```
 
-Or, set the following parameter in `postgresql.conf` on each node:
-
-```ini
-spock.enable_ddl_replication = off
-```
-
-Then, reload the configuration:
-
-```sql
-SELECT pg_reload_conf();
-```
+If DDL replication is on in your session, the command prints
+`WARNING: This DDL statement will not be replicated.`; the warning is
+expected, because `ALTER SYSTEM` changes only the node it runs on. Use
+`ALTER SYSTEM` again to turn DDL replication back on after the upgrade.
+A value set with `ALTER SYSTEM` is stored in `postgresql.auto.conf` and
+overrides `postgresql.conf`, so changing `postgresql.conf` alone wouldn't
+turn it back on.
 
 !!! warning
     This step is essential if old and new versions are incompatible.
@@ -49,7 +92,8 @@ SELECT pg_reload_conf();
 ## Stopping the Postgres Server
 
 Before upgrading the Spock binary, stop the Postmaster on the server that
-you're working on:
+you're working on. Run `pg_ctl` as the user that owns the data directory;
+with `sudo`, give its full path, because `sudo` resets `PATH`:
 
 ```bash
 pg_ctl -D /path/to/data1 stop -m fast
@@ -63,20 +107,29 @@ pg_ctl -D /path/to/data1 stop -m fast
 Before building the extension, you'll need to obtain updated Spock source
 code. If you regularly build the Spock extension from source code (available
 at https://github.com/pgEdge/spock), use git to obtain an updated source set;
-then:
+then build it. Make sure the `pg_config` for the Postgres installation that
+you're upgrading is first in your `PATH`
+(`export PATH=/path/to/pg/bin:$PATH`). Because `sudo` resets `PATH`, pass
+`PG_CONFIG` to `make install`:
 
 ```bash
-cd /path/to/spock-5.0.1
+cd /path/to/spock
 make clean
 make
-sudo make install
+sudo make install PG_CONFIG=$(command -v pg_config)
 ```
+
+If you install Spock from pgEdge packages instead, install the package for the
+new Spock version and your Postgres version (for example, the Spock 6
+packages in place of the Spock 5 packages; see
+[Getting Started](getting_started.md)).
 
 The installation copies the following files:
 
-- `spock.so` → `$(pg_config --pkglibdir)/`;
-- `spock.control` → `$(pg_config --sharedir)/extension/`;
-- `spock--5.0.1.sql` and `spock--5.0.0--5.0.1.sql` → `$(pg_config --sharedir)/extension/`.
+- `spock.so` to `$(pg_config --pkglibdir)/`.
+- `spock.control` to `$(pg_config --sharedir)/extension/`.
+- the `spock--6.0.0.sql` install script and the upgrade scripts, such as
+  `spock--5.0.15--6.0.0.sql`, to `$(pg_config --sharedir)/extension/`.
 
 Next, you should verify that the updated Spock files are installed. You can
 use the following commands to confirm the version update.
@@ -96,21 +149,23 @@ ls -l $(pg_config --sharedir)/extension/spock.control
 Check that an upgraded .sql file exists; for example:
 
 ```bash
-ls -l $(pg_config --sharedir)/extension/spock--5.0.0--5.0.1.sql
+ls -l $(pg_config --sharedir)/extension/spock--5.0.15--6.0.0.sql
 ```
 
 ## Restarting the Postgres Server
 
-Then, use pg_ctl to restart the Postgres postmaster
-process:
+Then, use pg_ctl to start the Postgres postmaster process, again as the
+user that owns the data directory:
 
 ```bash
-pg_ctl -D /path/to/data1 restart
+pg_ctl -D /path/to/data1 start
 ```
 
-When the server restarts, Spock's database manager background worker
-automatically detects the version mismatch and upgrades the extension schema
-(with `spock_manage_extension()` in `spock.c`).
+When the server starts, Spock's manager worker for each database compares
+the installed extension version with the library's version and, when they
+differ, runs `ALTER EXTENSION spock UPDATE`. The manager doesn't do this on a
+standby, which gets the change from its primary. You can also run
+`ALTER EXTENSION spock UPDATE;` yourself in each database.
 
 
 ## Verifying the Extension Upgrade
@@ -122,7 +177,7 @@ line to invoke the commands that follow.
 Connect to the database with psql:
 
 ```bash
-psql -d database_name -p port_number
+psql -U postgres -d database_name -p port_number
 ```
 
 Verify the Spock version that is in use:
@@ -151,7 +206,7 @@ Check the node status:
 SELECT * FROM spock.node;
 ```
 
-## Enabling Auto-DDL and Restarting the Service on Each Node
+## Enabling Auto-DDL on Each Node
 
 After upgrading all of the nodes in your cluster, connect to each node with
 psql and enable DDL replication:
@@ -161,23 +216,7 @@ ALTER SYSTEM SET spock.enable_ddl_replication = on;
 SELECT pg_reload_conf();
 ```
 
-Or you can modify the parameter in the `postgresql.conf` file:
-
-```ini
-spock.enable_ddl_replication = on
-```
-
-Reload the configuration:
-
-```sql
-SELECT pg_reload_conf();
-```
-
-Then, on each node, restart the service:
-
-```bash
-pg_ctl -D /path/to/data1 restart
-```
+You don't need to restart the server, because a reload applies the change.
 
 ## Final Verification
 
@@ -191,7 +230,8 @@ FROM pg_stat_replication;
 
 You should confirm that:
 
-- all nodes report consistent versions (the target version).
+- every node reports the new Spock version (for example, `6.0.0`) in the
+  `extversion` query above.
 - replication lag is minimal or zero.
 - no errors appear in PostgreSQL or Spock logs.
 
