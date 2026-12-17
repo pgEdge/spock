@@ -98,12 +98,13 @@ to `on`, Spock will perform the following actions:
 
 !!! warning
 
-    If `spock.check_all_uc_indexes` is `enabled`, Spock will resolve only
-    the first conflict identified, using Last-Write-Wins logic. If a second
+    If `spock.check_all_uc_indexes` is `enabled`, Spock will resolve only the
+    first conflict identified, using Last-Write-Wins logic. If a second
     conflict occurs, Spock can't apply the remote transaction; it records the
-    error in the `spock.exception_log` table and handles the transaction
-    according to `spock.exception_behaviour`. By default, Spock discards the
-    transaction and replication continues.
+    error in the `spock.exception_log` table (unless `spock.exception_logging`
+    is `none`) and handles the transaction according to
+    `spock.exception_behaviour`. By default, Spock discards the transaction and
+    replication continues.
 
     This feature is experimental; enable this feature at your own risk.
 

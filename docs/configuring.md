@@ -159,10 +159,10 @@ table (rather than primary keys or replication identity).
 If this GUC is `enabled`, Spock will continue to check unique constraint
 indexes, after checking the primary key or replica identity index. Only one
 conflict will be resolved, using Last-Write-Wins logic. This includes the
-primary key or replica identity index. If a second conflict occurs, Spock
-can't apply the remote transaction; it records the error in the
-`spock.exception_log` table and handles the transaction according to
-[`spock.exception_behaviour`](#spock-exception_behaviour).
+primary key or replica identity index. If a second conflict occurs, Spock can't
+apply the remote transaction; it records the error in the `spock.exception_log`
+table (unless `spock.exception_logging` is `none`) and handles the transaction
+according to [`spock.exception_behaviour`](#spock-exception_behaviour).
 
 Spock checks partial unique constraints, evaluating each index predicate
 against the row. A row with `NULL` in a unique column never conflicts,
