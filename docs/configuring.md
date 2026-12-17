@@ -356,10 +356,10 @@ finish. If every search misses, the apply worker takes the standard row-missing
 handling path (conflict resolution and/or the exception handler, depending on
 the [`spock.exception_behaviour`](#spock-exception_behaviour) value).
 
-Use a value of at least `1`. With `0`, the apply worker doesn't search for
-the row, so it can treat a row that exists as missing and skip the change.
-Valid range is `0` to `100`. Default: `5`. Changes take effect on `SIGHUP`
-(for example, `SELECT pg_reload_conf()`); a server restart is not required.
+Use a value of at least `1`. When set to `0`, the apply worker doesn't search
+for the row, so it can treat a row that exists as missing and skip the change.
+Valid range is `0` to `100`. Default: `5`. Changes take effect on `SIGHUP` (for
+example, `SELECT pg_reload_conf()`); a server restart is not required.
 
 ```ini
 spock.read_retry_count = 5
