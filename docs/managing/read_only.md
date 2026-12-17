@@ -8,10 +8,14 @@ Spock supports operating a node in read-only mode. Read-only status is managed u
 | `local` | Non-superuser local sessions are read-only. Replicated writes from apply workers are still permitted, so inbound replication continues normally. Superusers may still perform write operations. (The legacy alias `user` is accepted for backward compatibility.) |
 | `all`   | Non-superuser local sessions and apply workers are blocked from writing. Superusers may still perform write operations. Use this mode when you need to stop both local application writes and inbound replication. |
 
-The setting is at cluster level: either all databases are read-only or all
-databases are read-write (the usual setting).
+Only a superuser can change `spock.readonly`. You can set it for the whole
+node with `ALTER SYSTEM`, or for a single database, role, or session with
+`ALTER DATABASE`, `ALTER ROLE`, or `SET`.
 
 Read-only mode is enforced by setting PostgreSQL's `transaction_read_only` flag for affected sessions. This means that any statement that would modify data — including DML (`INSERT`, `UPDATE`, `DELETE`), DDL, `TRUNCATE`, and DCL (`GRANT`, `REVOKE`) — will be rejected by PostgreSQL's standard read-only transaction checks.
+
+While `spock.readonly` is not `off`, Spock also refuses to resynchronize
+tables, for example with `spock.sub_resync_table`.
 
 The databases are in read-only mode at the SQL level: however, the checkpointer,
 background writer, walwriter, and the autovacuum launcher are still running. This
@@ -73,14 +77,19 @@ COMMIT;
 ## Behavior of `all` mode
 
 In `all` mode, apply workers detect the setting and stop consuming inbound
-WAL — internally each worker raises a FATAL and exits, and the manager
-restarts it once read-only is cleared. When the mode is switched back to
+WAL. Each worker stops reading from its provider and waits, still running and
+connected, until read-only mode is turned off. If the setting changes while a
+worker is applying a message, that worker exits with a FATAL error instead,
+and the manager restarts it. When the mode is switched back to
 `off` or `local`, replication resumes from where it left off, **provided
 the upstream replication slot still retains the necessary WAL**. Plan for
 slot retention (`max_slot_wal_keep_size`, disk capacity) before placing a
 node in `all` mode for an extended period; if the upstream slot is
 recycled while the node is read-only, replication cannot resume from the
 prior position and the node will need to be re-synchronized.
+
+While an apply worker is paused in `all` mode, `spock.sub_show_status()` can
+still report its subscription as `replicating`.
 
 Notes:
  - Only superusers can set and unset the `spock.readonly` parameter.

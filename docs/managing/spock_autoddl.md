@@ -3,15 +3,14 @@
 The spock extension can automatically replicate DDL statements. To enable
 automatic DDL replication, set the following parameters to `on`:
 
-* `spock.enable_ddl_replication` enables replication of ddl statements
-  through the default replication set. Some DDL statements are intentionally
-  not replicated (like `CREATE DATABASE`). Other DDL statements are
-  replicated, but can lead to replication issues (like the
-  `CREATE TABLE... AS...` statement). In the case of `CREATE TABLE... AS...`,
-  the DDL statement is replicated before the table is added to the
-  replication set, leading to potential data irregularities. Some DDL
-  statements are replicated, but might potentially create an issue in a 3+
-  node cluster (ie. `DROP TABLE`).
+* `spock.enable_ddl_replication` enables replication of ddl statements through
+  the `default_insert_only` replication set. Some DDL statements are
+  intentionally not replicated (like `CREATE DATABASE`). Other DDL statements
+  are replicated, but can lead to replication issues (like the `CREATE TABLE...
+  AS...` statement). In the case of `CREATE TABLE... AS...`, the DDL statement
+  is replicated before the table is added to the replication set, leading to
+  potential data irregularities. Some DDL statements are replicated, but might
+  potentially create an issue in a 3+ node cluster (ie. `DROP TABLE`).
 
 * `spock.include_ddl_repset` enables spock to automatically add tables to
   replication sets at the time they are created on each node. Tables with
@@ -22,12 +21,15 @@ automatic DDL replication, set the following parameters to `on`:
   removes the table from replication. Detaching a partition will not remove a
   table from replication.
 
-* `spock.allow_ddl_from_functions` enables spock to automatically replicate
-  DDL statements that are called within functions. Set `spock.allow_ddl_from_functions` to `off` if each function is expected to execute on every node. When set to `off`,
-  statements replicated from functions adhere to the same rule 
-  described for `include_ddl_repset`. If a table possesses a primary key, it
-  will be added into the `default` replication set; alternatively, they will
-  be added to the `default_insert_only` replication set.
+* `spock.allow_ddl_from_functions` (default `off`) enables spock to
+  automatically replicate DDL statements that are called within functions.
+  Leave `spock.allow_ddl_from_functions` set to `off` if each function is
+  expected to execute on every node; Spock then replicates only top-level DDL
+  statements. When set to `on`, tables created by DDL statements replicated
+  from functions adhere to the same rule described for `include_ddl_repset`.
+  If a table possesses a primary key, it will be added into the `default`
+  replication set; alternatively, they will be added to the
+  `default_insert_only` replication set.
 
 To completely block all DDL across the cluster (including DDL that would
 otherwise be replicated automatically), use:
@@ -45,10 +47,11 @@ replication sets.
 
 !!! info
 
-    You can also use the `spock.replicate_ddl()` function to instruct Spock
-    to enable automatic DDL replication. Starting automatic DDL replication
-    with this function instructs Spock to check the statement type of each
-    transaction, and execute and replicate statements identified as DDL.
+    You can also use the `spock.replicate_ddl()` function to replicate DDL
+    without enabling automatic DDL replication. The function executes the
+    command string you pass locally and queues it for replication; Spock
+    rejects any statement in the string that isn't DDL. The function doesn't
+    enable automatic DDL replication for later statements.
 
 During the auto replication process, spock generates messages that provide
 information about the execution. Here are the descriptions for each message:

@@ -70,16 +70,18 @@ flowchart LR
 
 Our source of truth has to be: n3, n4, or n5
 
-Our first step is to clean up.  First, we will use Spock commands to drop
-the subscriptions to n1, and then drop node n1 from the cluster.
+First, on our survivor (n2), and for each table, run:
 
-Then, on our survivor (n2), and for each table, run:
-
-  `table-diff --preserve-origin n1 --until <n1_failure_time>`
+  `table-diff --against-origin n1 --until <n1_failure_time>`
 
 Then, on our survivor (n2), for each table with differences, run the ACE
 `table-repair` command, specifying the `--recovery-mode`,
 `--source-of-truth n3`, and `--preserve-origin` options.
+
+Finally, when every table matches, use Spock commands to drop the
+subscriptions from n1 and then drop node n1 from the cluster. ACE reads the
+failed node's Spock subscription and node records during the repair, so
+clean up only after the repair is complete.
 
 These steps ensure that n2 contains all of the rows that originated on n1.
 
@@ -129,20 +131,20 @@ flowchart LR
 
 Our source of truth has to be: n3 or n5
 
-Our first step is to clean up the replication scenario.  Drop the subscriptions
-to n1 and n4 before dropping the nodes from the cluster.
-
-Then, on each surviving node, and for each table, run the `table-diff` command
-against each failed node including the `--preserve-origin` and `failure_time`
+First, on each surviving node, and for each table, run the `table-diff` command
+against each failed node including the `--against-origin` and `--until`
 options:
 
-  `table-diff --preserve-origin n1 --until <n1_failure_time>`
-  `table-diff --preserve-origin n4 --until <n4_failure_time>`
+  `table-diff --against-origin n1 --until <n1_failure_time>`
+  `table-diff --against-origin n4 --until <n4_failure_time>`
 
 Each run will return one diff file per table/origin combination.
 
 Then, on n2, for each table with differences, run `table-repair`
 with `--recovery-mode`, `--source-of-truth n3`, and `--preserve-origin`.
+
+Finally, when every table matches, drop the subscriptions from n1 and n4,
+and then drop both nodes from the cluster.
 
 These steps will ensure n2 contains all of the rows that originated on n1 and
 n4, with the origin ID and timestamp preserved for each.
@@ -160,25 +162,27 @@ n4, with the origin ID and timestamp preserved for each.
 flowchart TD
   subgraph single [Single node failure]
     S1[n1 fails, n2 behind]
-    S2[Drop n1. Diff vs n1. Repair n2 from n3.]
+    S2[Diff vs n1. Repair n2 from n3. Then drop n1.]
     S1 --> S2
   end
 
   subgraph multi [Multiple node failure]
     M1[n1 and n4 fail, n2 behind]
-    M2[Drop n1 and n4. Diff vs n1, then vs n4.]
+    M2[Diff vs n1, then vs n4.]
     M3[Repair n2 from n3 for n1 rows. Repair n2 from n3 for n4 rows.]
-    M1 --> M2 --> M3
+    M4[Then drop n1 and n4.]
+    M1 --> M2 --> M3 --> M4
   end
 ```
 
-In both cases you:
+In both cases, you complete the following steps:
 
-    1. Clean up the failed node(s) in Spock.
-    2. Run table-diff on all tables—once per failed origin in the multiple-node 
-       case.
-    3. Run table-repair with `--preserve-origin` and a single source of truth 
-       so that origin ID and commit timestamp are preserved for each repaired row.
+1. Run table-diff on all tables, once per failed origin in the multiple-node
+   case.
+2. Run table-repair with `--preserve-origin` and a single source of truth,
+   so that the origin ID and commit timestamp are preserved for each
+   repaired row.
+3. Clean up the failed node or nodes in Spock.
 
 ---
 
@@ -254,7 +258,7 @@ place:
     validation steps so you can confirm that all tables match before
     resuming normal operations. To preserve the origin ID and commit
     timestamp for repaired rows, include the `--preserve-origin` flag
-    with every table-repair command in Phase 4. In some cases, tables
+    with every table-repair command in Phase 3. In some cases, tables
     may still show differences after an initial repair (for example, if
     writes occurred during the diff or repair). The
     [Troubleshooting](#troubleshooting) section at the end of this
@@ -262,28 +266,29 @@ place:
 
 ## Overview of the Recovery Workflow
 
-Recovery has five main phases; you should approach these phases in order:
+Recovery has five main phases; complete the phases in the following order:
 
-    1. **Assess the damage** – Check replication status and identify which
-        nodes are behind and which are fully synchronized.
-    
-    2. **Spock cleanup** – Drop subscriptions and slots for the failed node
-        and remove the failed node from the cluster.
-    
-    3. **Identify all missing data** – Run ACE table-diff on **every**
-        replicated table to see which tables have differences and what is
-        missing on n2.
-    
-    4. **Repair all affected tables** – For each table that has differences,
-        run ACE table-repair using n3 (or your chosen node) as the source of
-        truth. Use `--preserve-origin` so that the origin ID and commit
-        timestamp are preserved for every repaired row.
-    
-    5. **Validate** – Re-run table-diff on all repaired tables to confirm that
-        n2 matches the other survivors.
+1. Assess the damage: check replication status and identify which nodes are
+   behind and which are fully synchronized.
+2. Identify all missing data: run ACE table-diff on every replicated table to
+   see which tables have differences and what is missing on n2.
+3. Repair all affected tables: for each table that has differences, run ACE
+   table-repair using n3 (or your chosen node) as the source of truth. Use
+   `--preserve-origin` so that the origin ID and commit timestamp are
+   preserved for every repaired row.
+4. Validate: run table-diff again on all repaired tables to confirm that n2
+   matches the other survivors.
+5. Clean up Spock: drop the subscriptions from the failed node and remove the
+   failed node from the cluster.
+
+Clean up Spock last. ACE reads the failed node's Spock subscription and node
+records to choose a source of truth and to find the original commit LSN;
+after `spock.sub_drop()` and `spock.node_drop()` remove them, recovery mode
+can't choose a source of truth by itself, and repaired rows lose their
+original commit timestamps.
 
 Because n2 might be missing data from more than one table, you must check
-**all** of your tables, not just one. The sections below walk you through
+all of your tables, not just one. The sections below walk you through
 each phase and show you the commands to run.
 
 ---
@@ -298,13 +303,13 @@ to see subscription status and any lag.
 For example, connect to n2 and run:
 
 ```sql
-SELECT * FROM spock.sub_show_status();
+SELECT subscription_name, status, provider_node, replication_sets
+  FROM spock.sub_show_status();
 ```
 
-The output will list each subscription with its current status and lag. A
-subscription that shows a large lag or a status of `down` or `initializing`
-when it should be `replicating` indicates that the node is behind. For
-example:
+The output lists each subscription with its current status. A subscription
+with a status of `down` or `initializing` when it should be `replicating`
+indicates that the node is behind. For example:
 
 ```
  subscription_name | status      | provider_node | replication_sets
@@ -313,62 +318,26 @@ example:
  sub_n2_n3         | replicating | n3            | {default,default_insert_only,ddl_sql}
 ```
 
-In this output, `sub_n2_n1` is `down` — that confirms n2 lost its
+In this output, `sub_n2_n1` is `down`, which confirms n2 lost its
 connection to n1 (which has failed). The subscriptions to n3, n4, and n5
 are still healthy. To gauge how far behind n2 is, query
 [`spock.lag_tracker`](../monitoring/lag_tracking.md) for replication lag
 in bytes and time.
 
 Determine the approximate time when the failed node (or nodes) failed.
-You'll need this timestamp for the ACE commands in Phase 3 and 4. If you
+You'll need this timestamp for the ACE commands in Phases 2 and 3. If you
 have logs or monitoring, use that; otherwise use the last known good time
 before the failure.
 
 ---
 
-## Phase 2: Spock Cleanup
-
-Once you've confirmed that the failed node (in our case, n1) is gone 
-and won't be coming back in this recovery, you need to remove it from
-the cluster so that the remaining nodes no longer expect replication from 
-or to n1.
-
-On each surviving node (n2, n3, n4, n5):
-
-    1. **Drop subscriptions that involved the failed node.**
-   
-    If a subscription was receiving from n1 or sending to n1, drop it using
-    [`spock.sub_drop()`](../spock_functions/functions/spock_sub_drop.md).
-    For example, on n2 you might drop the subscription that connected n2 to
-    n1.
-
-    2. **Remove the failed node from the cluster.**
-
-    From one of the surviving nodes, call
-    [`spock.node_drop()`](../spock_functions/functions/spock_node_drop.md)
-    to remove n1. This removes the node entry from the Spock catalog.
-
-!!! warning
-    
-    Dropping the node and subscriptions is irreversible; make sure you have
-    identified the failed node correctly and that you do not need to bring n1
-    back before doing this.
-
-After cleanup, your cluster has four nodes: n2, n3, n4, and n5. The next
-steps use ACE to fix the data on n2.
-
-If **two or more** nodes failed (e.g. n1 and n4), you'll perform these steps 
-for each node.
-    
----
-
-## Phase 3: Identify All of the Missing Data
+## Phase 2: Identify All of the Missing Data
 
 To recover n2, you need to know **which tables** have differences and
 **what** is missing. ACE's
 [`table-diff`](https://github.com/pgEdge/ace/tree/main/docs/commands/diff)
 command compares table data across nodes. When you run it with
-`--preserve-origin n1` and `--until <timestamp>`, it limits the comparison
+`--against-origin n1` and `--until <timestamp>`, it limits the comparison
 to rows whose origin ID is n1 and whose commit timestamp is at or before
 that time—exactly what you need after n1 has failed.
 
@@ -413,7 +382,7 @@ For a single table (for example, `public.customers`):
 ```bash
 ./ace table-diff \
   --nodes n2,n3,n4,n5 \
-  --preserve-origin n1 \
+  --against-origin n1 \
   --until 2026-02-11T14:30:00Z \
   --output json \
   mycluster public.customers
@@ -423,7 +392,7 @@ What these options do:
 
 - `--nodes n2,n3,n4,n5` – Compare only the surviving nodes (n2 and the
   nodes that have full data).
-- `--preserve-origin n1` – Only consider rows whose origin ID is n1, so you
+- `--against-origin n1` – Only consider rows whose origin ID is n1, so you
   don't mix in later local writes on the survivors.
 - `--until 2026-02-11T14:30:00Z` – Only consider rows committed at or
   before this time (use RFC3339 format).
@@ -437,14 +406,14 @@ command for every other table; for example:
 ```bash
 ./ace table-diff \
   --nodes n2,n3,n4,n5 \
-  --preserve-origin n1 \
+  --against-origin n1 \
   --until 2026-02-11T14:30:00Z \
   --output json \
   mycluster public.orders
 
 ./ace table-diff \
   --nodes n2,n3,n4,n5 \
-  --preserve-origin n1 \
+  --against-origin n1 \
   --until 2026-02-11T14:30:00Z \
   --output json \
   mycluster public.products
@@ -465,15 +434,15 @@ two diff files:
 
 ```bash
 # Rows that originated from n1
-./ace table-diff --nodes n2,n3,n5 --preserve-origin n1 \
+./ace table-diff --nodes n2,n3,n5 --against-origin n1 \
   --until 2026-02-11T14:30:00Z --output json mycluster public.customers
 
 # Rows that originated from n4 (use n4's failure time if different)
-./ace table-diff --nodes n2,n3,n5 --preserve-origin n4 \
+./ace table-diff --nodes n2,n3,n5 --against-origin n4 \
   --until 2026-02-11T14:35:00Z --output json mycluster public.customers
 ```
 
-Review the diff reports; then in Phase 4, run table-repair for **each**
+Review the diff reports; then in Phase 3, run table-repair for **each**
 of these diff files using same source of truth (e.g. n3).
 
 If you have multiple tables, you can script the diff step. The following
@@ -489,7 +458,7 @@ for table in customers orders products invoices; do
   echo "Checking table: public.$table"
   ./ace table-diff \
     --nodes "$NODES" \
-    --preserve-origin n1 \
+    --against-origin n1 \
     --until "$FAILURE_UNTIL" \
     --output json \
     "$CLUSTER" public."$table"
@@ -498,9 +467,9 @@ done
 
 ---
 
-## Phase 4: Repair All Affected Tables
+## Phase 3: Repair All Affected Tables
 
-For *each* table that had differences in Phase 3, run ACE `table-repair`
+For *each* table that had differences in Phase 2, run ACE `table-repair`
 using the diff file that was produced. You must run repair in recovery
 mode and include `--preserve-origin` so that repaired rows keep their
 original `origin ID` and `commit timestamp`. Without
@@ -577,7 +546,7 @@ run for the second. Example for one table:
   --nodes n2,n3,n5 --recovery-mode --source-of-truth n3 \
   --preserve-origin mycluster public.customers
 
-# Repair n2 for rows from n4 (different diff file from --preserve-origin n4)
+# Repair n2 for rows from n4 (different diff file from --against-origin n4)
 ./ace table-repair \
   --diff-file=public_customers_diffs-20260211143500.json \
   --nodes n2,n3,n5 --recovery-mode --source-of-truth n3 \
@@ -604,11 +573,11 @@ reference](https://github.com/pgEdge/ace/blob/main/docs/commands/repair/table-re
 
 ---
 
-## Phase 5: Validate That All Tables Match
+## Phase 4: Validate That All Tables Match
 
 After repairing every affected table, verify that n2 now matches n3, n4,
 and n5. Re-run `table-diff` for each repaired table **without**
-`--preserve-origin` and `--until`. That compares the full table content
+`--against-origin` and `--until`. That compares the full table content
 across the survivors:
 
 ```bash
@@ -621,11 +590,10 @@ across the survivors:
 ```
 
 If ACE reports that the tables match, n2 has been successfully recovered.
-At this point you can resume normal operations: re-enable or recreate any
-subscriptions that were dropped during cleanup (for example, subscriptions
-from n2 to n3, n4, and n5 so that n2 receives new writes), and allow
-application traffic to flow again. If writes were occurring on other nodes
-during the repair, a final table-diff run (without `--preserve-origin` or
+At this point, continue to [Phase 5: Spock Cleanup](#phase-5-spock-cleanup)
+to remove the failed node, and then allow application traffic to flow
+again. If writes were occurring on other nodes
+during the repair, a final table-diff run (without `--against-origin` or
 `--until`) will confirm that n2 has caught up completely.
 
 If any table still shows differences, review the diff report and consider
@@ -652,6 +620,55 @@ flowchart LR
   before --> after
 ```
 
+---
+
+## Phase 5: Spock Cleanup
+
+When every table matches, remove the failed node (in our case, n1) from the
+cluster so that the remaining nodes no longer expect replication from or to
+n1. Complete this phase only after the repair and validation phases, and only
+when you're sure n1 won't come back in this recovery.
+
+On each surviving node (n2, n3, n4, and n5), complete the following steps:
+
+1. Drop every subscription on the node that receives changes from n1 with
+   [`spock.sub_drop()`](../spock_functions/functions/spock_sub_drop.md).
+   Because n1 is unreachable, Spock can't drop the subscription's
+   replication slot on n1 and logs a warning; you can ignore the warning.
+   For example, on n2 run the following command:
+
+    ```sql
+    SELECT spock.sub_drop('sub_n2_n1');
+    ```
+
+2. Remove n1 from the node's Spock catalog with
+   [`spock.node_drop()`](../spock_functions/functions/spock_node_drop.md).
+   `spock.node_drop()` changes only the catalog of the node you run it on,
+   so you must run it on every surviving node. When the dropped
+   subscription was the node's only reference to n1, `spock.sub_drop()`
+   already removed n1's node record; the `ifexists` argument makes the call
+   succeed in that case:
+
+    ```sql
+    SELECT spock.node_drop('n1', ifexists := true);
+    ```
+
+Each survivor also keeps the replication slot that n1's subscription used,
+and the slot retains WAL until you drop it. The
+[Post-Recovery Validation Checklist](#replication-slot-cleanup) shows how
+to find and drop it.
+
+!!! warning
+    
+    Dropping the node and subscriptions is irreversible; make sure you have
+    identified the failed node correctly and that you do not need to bring n1
+    back before doing this.
+
+After cleanup, your cluster has four nodes: n2, n3, n4, and n5.
+
+If **two or more** nodes failed (e.g. n1 and n4), you'll perform these steps 
+for each node.
+    
 ---
 
 ## Why Preserve Origin ID and Timestamp?
@@ -757,7 +774,7 @@ with `--preserve-origin`; check the diff file and ACE logs.
 
 ### Tables still differ after repair
 
-Re-run `table-diff` without `--preserve-origin` to see the current state. If
+Re-run `table-diff` without `--against-origin` to see the current state. If
 writes occurred during repair, run diff again and repair if needed. For large
 tables, consider performing a chunked repair with `--table-filter`.
 
@@ -810,27 +827,29 @@ before returning the cluster to normal production traffic.
 
 ### Replication Status
 
-- [ ] Run `SELECT * FROM spock.sub_show_status();` on every node and confirm
-  all subscriptions show `replicating` with zero (or near-zero) lag.
-- [ ] Confirm that subscriptions dropped during Phase 2 cleanup have been
-  re-created and are active.
-- [ ] Verify that the recovered node (n2) appears in `SELECT * FROM spock.node;`
+- Run `SELECT * FROM spock.sub_show_status();` on every node and confirm
+  that all subscriptions show `replicating`.
+- Query `spock.lag_tracker` on every node and confirm that
+  `replication_lag` is zero or near zero for every origin.
+- Confirm that no subscription on any node still refers to the failed node;
+  the subscriptions dropped in Phase 5 are not re-created.
+- Verify that the recovered node (n2) appears in `SELECT * FROM spock.node;`
   on all surviving nodes and that its DSN is correct.
 
 ### Replication Slot Cleanup
 
-- [ ] Run `SELECT slot_name, active, restart_lsn FROM pg_replication_slots;`
+- Run `SELECT slot_name, active, restart_lsn FROM pg_replication_slots;`
   on each node and confirm there are no stale or inactive slots left over
   from the failed node or from the recovery process.
-- [ ] If any orphaned slots remain (for example, a slot for n1 that was
+- If any orphaned slots remain (for example, a slot for n1 that was
   never dropped), remove them with
   `SELECT pg_drop_replication_slot('<slot_name>');` on the node that owns
   the slot.
 
 ### Data Integrity Check
 
-- [ ] Re-run `table-diff` on all repaired tables **without**
-  `--preserve-origin` or `--until` to confirm the full table content
+- Re-run `table-diff` on all repaired tables **without**
+  `--against-origin` or `--until` to confirm the full table content
   matches across all nodes:
 
     ```bash
@@ -838,25 +857,25 @@ before returning the cluster to normal production traffic.
       mycluster public.<table_name>
     ```
 
-- [ ] Confirm ACE reports no differences for every table.
-- [ ] Spot-check row counts on the recovered node against a known-good
+- Confirm ACE reports no differences for every table.
+- Spot-check row counts on the recovered node against a known-good
   survivor for critical tables:
 
     ```sql
     SELECT COUNT(*) FROM public.customers;
     ```
 
-- [ ] If `track_commit_timestamp = on`, verify that origin IDs and commit
+- Verify that origin IDs and commit
   timestamps on repaired rows match the source of truth (use
   `pg_xact_commit_timestamp()` and `spock.xact_commit_timestamp_origin()`).
 
 ### Final Sign-off
 
-- [ ] Monitor replication lag for at least 15–30 minutes after re-enabling
+- Monitor replication lag for at least 15–30 minutes after re-enabling
   application traffic to confirm the recovered node is keeping up.
-- [ ] Review PostgreSQL logs on the recovered node for any replication
+- Review PostgreSQL logs on the recovered node for any replication
   errors or warnings.
-- [ ] Document the recovery: nodes affected, failure time used for
+- Document the recovery: nodes affected, failure time used for
   `--until`, source of truth used, and any tables that required re-repair.
 
 ---
@@ -866,43 +885,42 @@ before returning the cluster to normal production traffic.
 In summary, the basic steps required to recover a lagging or damaged
 node vary only based on how many nodes you need to repair or rebuild:
 
-In the event of a single node failure:
+In the event of a single node failure, complete the following steps:
 
-    1. **Assess the damage** – Identify which nodes are behind and determine
-       when the failure occurred.
-    2. **Clean up Spock** – Drop subscriptions to the failed node and remove it
-       from the cluster.
-    3. **Identify missing data** – Run ACE table-diff on all replicated tables
-       with `--preserve-origin node_name` and `--until <failure_time>`.
-    4. **Repair affected tables** – Run ACE table-repair with the following
-       command options:
-   
-        - `--recovery-mode`
-        - `--source-of-truth n3`
-        - `--preserve-origin` (critical for maintaining replication metadata)
-  
-    5. **Validate the recovery** – Re-run table-diff to confirm all tables match
-       across surviving nodes.
+1. Assess the damage: identify which nodes are behind and determine when the
+   failure occurred.
+2. Identify missing data: run ACE table-diff on all replicated tables with
+   `--against-origin node_name` and `--until <failure_time>`.
+3. Repair affected tables: run ACE table-repair with the following command
+   options:
 
-The process is similar for a multi-node failure with these key differences:
+    - `--recovery-mode`
+    - `--source-of-truth n3`
+    - `--preserve-origin` (critical for maintaining replication metadata)
 
-    1. **Assess the damage** – Identify which nodes are behind and when each
-       failure occurred.
-    2. **Clean up Spock** – Drop subscriptions to all failed nodes and remove
-       all of the failed nodes from the cluster.
-    3. **Identify missing data** – Run table-diff once for each failed origin,
-       for each table:
- 
-        - `--preserve-origin n1` with n1's failure time
-        - `--preserve-origin n4` with n4's failure time
+4. Validate the recovery: run table-diff again to confirm that all tables
+   match across the surviving nodes.
+5. Clean up Spock: on every surviving node, drop the subscriptions from the
+   failed node and remove the failed node from the node's catalog.
 
-    4. **Repair affected tables** – Run table-repair for **each** diff file
-       produced:
+The process is similar for a multi-node failure, with these key
+differences:
 
-       - Use the same `--source-of-truth` (e.g., n3) for all repairs
-       - Always include `--preserve-origin`
+1. Assess the damage: identify which nodes are behind and when each failure
+   occurred.
+2. Identify missing data: run table-diff once for each failed origin, for
+   each table:
 
-    5. **Validate recovery** – Re-run table-diff to confirm all tables match
+    - `--against-origin n1` with n1's failure time
+    - `--against-origin n4` with n4's failure time
+
+3. Repair affected tables: run table-repair for each diff file produced;
+   use the same `--source-of-truth` (for example, n3) for all repairs, and
+   always include `--preserve-origin`.
+4. Validate the recovery: run table-diff again to confirm that all tables
+   match.
+5. Clean up Spock: on every surviving node, drop the subscriptions from all
+   failed nodes and remove all of the failed nodes from the node's catalog.
 
 ### Critical Reminder
 
