@@ -220,10 +220,11 @@ collation.
 
 ### Row Filter Session Context
 
-Row filters run in the replication session context, not the original
-session context. This means that session-specific expressions (like
-`CURRENT_USER`) will have replication session values, not the original
-session values.
+Row filters run in the replication session context, not the original session
+context. This means that session-specific expressions (like `CURRENT_USER`)
+will have replication session values, not the original session values. On
+PostgreSQL 18 and later, `spock.repset_add_table` rejects `CURRENT_USER` and
+similar session functions in a row filter.
 
 ### Column Filter Behavior
 
@@ -240,10 +241,13 @@ Partitioned tables have specific replication limitations.
 ### New Partitions
 
 When `spock.enable_ddl_replication` and `spock.include_ddl_repset` are on,
-Spock adds a partition created with `CREATE TABLE ... PARTITION OF` or
-attached with `ATTACH PARTITION` to `default` or `default_insert_only`, like
-any new table; it doesn't use the parent's custom replication set. Otherwise,
-add each new partition with `spock.repset_add_partition()`.
+Spock adds a partition created with `CREATE TABLE ... PARTITION OF` to
+`default` or `default_insert_only`, like any new table; it doesn't use the
+parent's custom replication set. A table attached with `ATTACH PARTITION` keeps
+the sets it was in, so a table that was in no set stays out of replication;
+check it with `spock.tables` and add it. If the parent is in a custom set that
+subscribers use, or these settings are off, add each new partition with
+`spock.repset_add_partition()`.
 
 ### Detached Partitions Not Automatically Removed
 

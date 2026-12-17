@@ -205,6 +205,7 @@ loaded when it is off:
     max_worker_processes = 20   # see docs/sizing.md
     max_replication_slots = 10  # two per subscriber, per replicated database,
                                 # plus one per physical standby
+                                # plus two for backups and tooling
     max_wal_senders = 10        # keep equal to max_replication_slots
     shared_preload_libraries = 'spock'
     track_commit_timestamp = on

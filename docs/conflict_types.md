@@ -230,11 +230,13 @@ Timestamp-based conflict resolution depends on commit timestamp and
 origin information being available for the local tuple.
 
 **Rows without commit timestamp data.** Freezing keeps a row's original
-transaction ID, so Spock still reads the commit timestamp of a frozen row.
-The timestamp is lost only when PostgreSQL truncates old commit timestamp
-data, or for rows frozen before PostgreSQL 9.4 and carried forward by
-`pg_upgrade`. For such a row, Spock treats the local timestamp as zero, so the
-remote change always wins, and Spock logs no conflict.
+transaction ID, so Spock still reads the commit timestamp of a frozen row. The
+timestamp is lost only when PostgreSQL truncates old commit timestamp data, or
+for rows frozen before PostgreSQL 9.4 and carried forward by `pg_upgrade`. For
+such a row, Spock treats the local timestamp as zero, so the remote change
+always wins. Spock logs no conflict for an UPDATE or DELETE; an INSERT is still
+reported as `insert_exists` with an empty local timestamp, and recorded in
+`spock.resolutions` when `spock.save_resolutions` is on.
 
 **`track_commit_timestamp` is required.** Spock rejects
 `last_update_wins`, the only `spock.conflict_resolution` value, when
@@ -279,14 +281,13 @@ logs the event. Spock adds configurable resolution strategies (default
 `last_update_wins`) with a tiebreaker mechanism, allowing the local
 tuple to win when it is more recent.
 
-**Persistence.** PostgreSQL 18 writes conflicts only to the PostgreSQL
-server log. When `spock.save_resolutions` is enabled, Spock additionally
-persists certain conflicts in the `spock.resolutions` table (with full tuple
-details in JSON) --
-specifically `insert_exists`, `delete_missing`, and `delete_exists` --
-and non-resolvable conflicts (`update_missing`, `update_exists`) in
-`spock.exception_log`. Origin-differs events are not persisted to
-either table.
+**Persistence.** PostgreSQL 18 writes conflicts only to the PostgreSQL server
+log. When `spock.save_resolutions` is enabled, Spock also persists
+`insert_exists`, `delete_missing`, and `delete_exists` conflicts in the
+`spock.resolutions` table, with full tuple details in JSON. Independently of
+that setting, Spock records non-resolvable conflicts (`update_missing` and
+`update_exists`) in `spock.exception_log` unless `spock.exception_logging` is
+`none`. Origin-differs events are not persisted to either table.
 
 **Statistics.** On PostgreSQL 18, Spock reports all conflict types to
 the native `pgstat` subscription conflict statistics, so they appear
