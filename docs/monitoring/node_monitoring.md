@@ -141,8 +141,11 @@ SELECT subscription_name, status, worker_status, replication_lag,
 `spock.subscription_stats` has one row for every subscription with the
 counters collected by its apply and sync workers. Counters survive worker
 restarts and are reset with `spock.reset_subscription_stats(subid)`, or for
-all subscriptions with no argument. Every counter has a matching `last_*`
-timestamp of its most recent change.
+all subscriptions with no argument. Nine events also have a `last_*`
+timestamp of their most recent occurrence: `last_worker_start`,
+`last_worker_failure`, `last_provider_connect`, `last_provider_disconnect`,
+`last_message_received`, `last_xact_applied`, `last_apply_error`,
+`last_sync_error`, and `last_table_synced`.
 
 | Column | Description |
 |--------|-------------|
@@ -411,7 +414,9 @@ SELECT subscription_name, provider_node,
 not applied yet. `replication_lag` is the time between the last applied
 commit on the provider and its apply here. Both come from
 `spock.progress` and are also available per node pair in
-`spock.lag_tracker`.
+`spock.lag_tracker`. Both values are updated only when data arrives from the
+provider, so they stop changing while nothing arrives and understate the lag
+during an outage; check `time_since_last_message` as well.
 
 ### Is a slot holding back WAL on the provider?
 
