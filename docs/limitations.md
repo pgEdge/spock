@@ -253,10 +253,11 @@ column list, or is in a custom set that subscribers use, remove the new
 partition from `default` or `default_insert_only` with
 `spock.repset_remove_table()` before anything writes to it, and then add it to
 the parent's sets with `spock.repset_add_table()` and the parent's filter and
-column list for each set. Don't use `spock.repset_add_partition()` when the
-parent is in more than one set with a row filter; it can apply the wrong filter
-to the second set. If these settings are off, add each new partition with
-`spock.repset_add_partition()`.
+column list for each set. If these settings are off, add each new partition
+with `spock.repset_add_partition()`. Don't use `spock.repset_add_partition()`
+when the parent is in more than one replication set and any of them has a row
+filter, whether or not these settings are on; it can apply the wrong filter to
+a later set, so use `spock.repset_add_table()` for each set instead.
 
 ### Detached Partitions Not Automatically Removed
 
