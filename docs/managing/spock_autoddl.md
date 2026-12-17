@@ -17,8 +17,11 @@ automatic DDL replication, set the following parameters to `on`:
   primary key or a replica identity index will be added to the `default`
   replication set, and other tables will be added to the
   `default_insert_only` replication set. Altering a table to add or remove a
-  primary key will also modify which replication set the table is a member
-  of. Setting a table to `unlogged` removes the table from replication.
+  primary key moves the table between those two sets. A table in a custom
+  replication set keeps its membership when it gains a primary key; when it
+  loses its primary key, Spock moves it to `default_insert_only` only if one
+  of its sets replicates `UPDATE` or `DELETE`. Setting a table to `unlogged`
+  removes the table from replication.
   Detaching a partition will not remove a table from replication.
 
 * `spock.allow_ddl_from_functions` (default `off`) enables spock to

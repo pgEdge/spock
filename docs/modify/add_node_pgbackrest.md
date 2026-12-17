@@ -23,22 +23,52 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
    the backup was taken, ensuring `n4` is 100 percent synchronized with
    `n1`.
 
-5. Set nodes `n1`, `n2`, and `n3` to read-only mode with `ALTER SYSTEM SET
-   spock.readonly = 'local'`, and reload the configuration on each node. This
-   step is crucial because `n4` has configurations copied from `n1` that are
-   not valid for `n4`. In `local` mode, the nodes reject local writes but keep
-   applying replicated changes, so `n1` still receives the transactions that
-   `n2` and `n3` committed before they became read-only. Don't use `all` mode
-   here; a transaction that `n2` or `n3` commits after `n1` stops applying
-   never reaches `n4`. A transaction that wrote before you set read-only mode
-   can still commit, so on each node, wait until the in-flight write
-   transactions finish. Run the following query as a superuser or a member of
-   `pg_read_all_stats`, because other roles can't see other users'
-   transactions; it returns no rows when they have finished:
+5. Check `n1`, `n2`, and `n3` for database and role settings of
+   `spock.readonly`; such a setting overrides the `ALTER SYSTEM` value, so a
+   role or database set to `off` can still write. Run the following query on
+   each node; it returns no rows when there are none:
+
+    ```sql
+    SELECT d.datname, r.rolname, s.setconfig
+      FROM pg_db_role_setting AS s
+      LEFT JOIN pg_database AS d ON d.oid = s.setdatabase
+      LEFT JOIN pg_roles AS r ON r.oid = s.setrole
+     WHERE s.setconfig::text LIKE '%spock.readonly=%';
+    ```
+
+    Remove each setting with `ALTER DATABASE <name> RESET spock.readonly` or
+    `ALTER ROLE <name> RESET spock.readonly` (add `IN DATABASE <name>` when
+    both columns are set). A session keeps the value it connected with, so
+    reconnect the clients that use those roles or databases.
+
+    Then set nodes `n1`, `n2`, and `n3` to read-only mode with `ALTER SYSTEM
+    SET spock.readonly = 'local'`, and reload the configuration on each node.
+    This step is crucial because `n4` has configurations copied from `n1` that
+    are not valid for `n4`. In `local` mode, the nodes reject local writes but
+    keep applying replicated changes, so `n1` still receives the transactions
+    that `n2` and `n3` committed before they became read-only. Don't use `all`
+    mode here; a transaction that `n2` or `n3` commits after `n1` stops
+    applying never reaches `n4`. A transaction that wrote before you set
+    read-only mode can still commit, so on each node, wait until the in-flight
+    write transactions finish. Run the following query as a superuser or a
+    member of `pg_read_all_stats`, because other roles can't see other users'
+    transactions; it returns no rows when they have finished:
 
     ```sql
     SELECT pid, xact_start FROM pg_stat_activity
      WHERE backend_type = 'client backend' AND backend_xid IS NOT NULL;
+    ```
+
+    A session that is in the middle of one long-running statement keeps writing
+    until that statement ends, and the query above doesn't list it; stop those
+    clients, or have them reconnect, before you continue.
+
+    That query doesn't list prepared transactions, and a prepared transaction
+    can still commit after you set read-only mode. Commit or roll back each
+    one until the following query returns no rows on each node:
+
+    ```sql
+    SELECT gid, owner, database FROM pg_prepared_xacts;
     ```
 
     To confirm that `n1` has applied those transactions, run
@@ -73,16 +103,18 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
    promote `n4`, wait until `pg_last_wal_replay_lsn()` on `n4` reaches the
    `pg_current_wal_lsn()` value on `n1`.
 
-9.  Promote `n4` to the role of primary node or configure the node as a
-   standalone node with Spock disabled. This step finalizes `n4` as the
-   new primary node in your replication setup.
+9. Promote `n4` to the role of primary node or configure the node as a
+    standalone node with Spock disabled. This step finalizes `n4` as the new
+    primary node in your replication setup.
 
 10. Remove the Spock configuration that `n4` copied from `n1`. While
     `spock` is out of `shared_preload_libraries`, Spock functions such as
     `spock.node_drop()` fail with the error
     `spock is not in shared_preload_libraries`, so drop the extension
-    instead, and then drop the copied replication slots and replication
-    origins. Dropping the extension removes only Spock's catalog; your
+    instead, and then drop the copied replication slots and Spock's
+    replication origins. Spock names each origin after its subscription's
+    slot, so both names begin with `spk_`; the query keeps origins that other
+    tools created. Dropping the extension removes only Spock's catalog; your
     tables and data stay. If `DROP EXTENSION` reports objects that depend
     on Spock, such as a view on a Spock table, drop them first and
     recreate them after step 13; `CASCADE` would drop them without notice.
@@ -93,7 +125,7 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
     SELECT pg_drop_replication_slot(slot_name)
       FROM pg_replication_slots WHERE slot_name LIKE 'spk\_%';
     SELECT pg_replication_origin_drop(roname)
-      FROM pg_replication_origin;
+      FROM pg_replication_origin WHERE roname LIKE 'spk\_%';
     ```
 
 11. Re-add `spock` to the `shared_preload_libraries` parameter on `n4`.
@@ -121,13 +153,13 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
     - The `subn4n2` subscription syncs n4 with n2.
     - The `subn4n3` subscription syncs n4 with n3.
 
-15. Remove the read-only mode from `n1`, `n2`, and `n3`, allowing them to
-    resume normal operations. Remove read-only mode, and allow writes on `n4`,
-    only after all six subscriptions show `replicating` in
+15. Wait until all six subscriptions show `replicating` in
     `spock.sub_show_status()` on the nodes that own them; Spock creates each
     subscription's replication slot after `spock.sub_create()` returns, and a
     transaction committed on `n1`, `n2`, or `n3` before that slot exists never
-    reaches `n4`.
+    reaches `n4`. Then remove read-only mode from `n1`, `n2`, and `n3`,
+    allowing them to resume normal operations, and allow writes on `n4`. You
+    can now restore any database or role settings that you removed in step 5.
 
 16. Verify that all nodes (`n1`, `n2`, `n3`, and `n4`) are properly
     configured and synchronized within the cluster. Ensure that
