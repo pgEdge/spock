@@ -307,8 +307,7 @@ SELECT subscription_name, status, provider_node
   FROM spock.sub_show_status();
 ```
 
-A subscription with a status of `down` or `initializing` when it should be
-`replicating` indicates that the node is behind. For example:
+The output looks like this:
 
 ```
  subscription_name | status      | provider_node
@@ -317,21 +316,31 @@ A subscription with a status of `down` or `initializing` when it should be
  sub_n2_n3         | replicating | n3
 ```
 
-In this output, `sub_n2_n1` is down; n2 stopped receiving n1's
-transactions when n1 failed. The subscription to n3 is still healthy, and
-the subscriptions to n4 and n5 (not shown) are healthy too.
+In this output, `sub_n2_n1` is `down` because n1 has failed; the
+subscriptions to n3, n4, and n5 (not shown) are healthy. The status doesn't
+show which survivor is behind. Every survivor's subscription to n1 can show
+`down`, and a survivor whose subscription uses `apply_delay` can show
+`replicating` while it is behind.
 
-To see how far each node got with each origin, query the
-`spock.lag_tracker` view on each surviving node:
+To find the survivor that is behind, compare the position that each survivor
+applied from n1. Run the following query on each surviving node:
 
 ```sql
-SELECT origin_name, receiver_name, commit_timestamp, replication_lag
-  FROM spock.lag_tracker;
+SELECT n.node_name AS origin, p.remote_lsn, p.remote_commit_ts
+  FROM spock.progress AS p
+  JOIN spock.node AS n ON n.node_id = p.remote_node_id
+ WHERE n.node_name = 'n1';
 ```
 
-The `commit_timestamp` column shows the commit time of the last transaction
-the node applied from each origin. Comparing the rows for n1 across the
-survivors shows which survivor received the most of n1's transactions.
+The `remote_lsn` column is the position in n1's WAL of the last transaction
+from n1 that the node applied, so you can compare it across survivors. A
+survivor with a lower value than the others is behind; the survivors with the
+highest value received the most of n1's transactions. Don't use
+[`spock.lag_tracker`](../monitoring/lag_tracking.md) for this comparison. After
+n1 fails, nothing more arrives from n1, so `replication_lag_bytes` stops
+changing and `replication_lag` keeps growing on every survivor; a survivor that
+is behind can show zero `replication_lag_bytes`. If a subscription uses
+`apply_delay`, compare after the delay has passed.
 
 Determine the approximate time when the failed node (or nodes) failed.
 You'll need this timestamp for the ACE commands in Phases 2 and 3. If you
@@ -621,15 +630,18 @@ during the repair, a final table-diff run (without `--against-origin` or
 If any table still shows differences, review the diff report and consider
 re-running repair for that table or checking for ongoing writes during the
 diff. The `--against-origin` diff doesn't include rows that n1 deleted but
-another node wrote. To repair them, pause application writes, confirm that n3
-has applied every other survivor's writes (run `spock.sync_event()` on each
-other survivor, n2, n4, and n5, and wait for each LSN with
-`spock.wait_for_sync_event()` on n3), run the full-table diff again, and repair
-with that file using `--source-of-truth n3 --preserve-origin`, without
-`--recovery-mode`; for example, `./ace table-repair --diff-file=<file> --nodes
-n2,n3,n4 --source-of-truth n3 --preserve-origin mycluster public.products`.
-Pausing writes and catching up first matters, because a standard repair deletes
-rows from n2 that haven't reached n3 yet. See the
+another node wrote. To repair them, pause application writes, wait until the
+in-flight transactions finish and commit or roll back each prepared transaction
+on every survivor (use the two queries in step 5 of [Adding a Node with
+pgBackRest](../modify/add_node_pgbackrest.md)), confirm that n3 has applied
+every other survivor's writes (run `spock.sync_event()` on each other survivor,
+n2, n4, and n5, and wait for each LSN with `spock.wait_for_sync_event()` on
+n3), run the full-table diff again, and repair with that file using
+`--source-of-truth n3 --preserve-origin`, without `--recovery-mode`; for
+example, `./ace table-repair --diff-file=<file> --nodes n2,n3,n4
+--source-of-truth n3 --preserve-origin mycluster public.products`. Pausing
+writes and catching up first matters, because a standard repair deletes rows
+from n2 that haven't reached n3 yet. See the
 [Troubleshooting](#troubleshooting) section for common causes and remedies.
 
 ```mermaid
@@ -816,8 +828,9 @@ If the node you chose as your source of truth (e.g., n3) fails or becomes
 unavailable while ACE is still running repairs, stop the repair immediately
 and switch to a different fully-synchronized survivor before continuing.
 
-1. Confirm which remaining nodes still have complete data (re-run
-   `spock.sub_show_status()` on each one and check for lag).
+1. Confirm which remaining nodes still have complete data; run the
+   `spock.progress` query from [Phase 1](#phase-1-assess-the-damage) on each
+   one for every failed node, and compare the positions.
 2. Pick a new source of truth (e.g., n4 or n5) and re-run `table-repair`
    with `--source-of-truth n4` for any tables that were not yet fully
    repaired.
