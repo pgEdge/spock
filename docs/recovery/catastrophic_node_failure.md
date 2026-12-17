@@ -381,7 +381,7 @@ For a single table (for example, `public.customers`):
 
 ```bash
 ./ace table-diff \
-  --nodes n2,n3,n4,n5 \
+  --nodes n2,n3,n4 \
   --against-origin n1 \
   --until 2026-02-11T14:30:00Z \
   --output json \
@@ -390,8 +390,9 @@ For a single table (for example, `public.customers`):
 
 What these options do:
 
-- `--nodes n2,n3,n4,n5` – Compare only the surviving nodes (n2 and the
-  nodes that have full data).
+- `--nodes n2,n3,n4` – Compare n2 with two nodes that have full data.
+  `table-diff` compares at most three nodes in one run; to check n5 as
+  well, run the command again with `--nodes n2,n3,n5`.
 - `--against-origin n1` – Only consider rows whose origin ID is n1, so you
   don't mix in later local writes on the survivors.
 - `--until 2026-02-11T14:30:00Z` – Only consider rows committed at or
@@ -405,14 +406,14 @@ command for every other table; for example:
 
 ```bash
 ./ace table-diff \
-  --nodes n2,n3,n4,n5 \
+  --nodes n2,n3,n4 \
   --against-origin n1 \
   --until 2026-02-11T14:30:00Z \
   --output json \
   mycluster public.orders
 
 ./ace table-diff \
-  --nodes n2,n3,n4,n5 \
+  --nodes n2,n3,n4 \
   --against-origin n1 \
   --until 2026-02-11T14:30:00Z \
   --output json \
@@ -452,7 +453,7 @@ match your schema):
 ```bash
 FAILURE_UNTIL="2026-02-11T14:30:00Z"
 CLUSTER="mycluster"
-NODES="n2,n3,n4,n5"
+NODES="n2,n3,n4"
 
 for table in customers orders products invoices; do
   echo "Checking table: public.$table"
@@ -503,7 +504,7 @@ the diff filename and table name with the ones from your `table-diff` run:
 - `--nodes n2,n3,n4,n5` – The surviving nodes (n2 will be repaired; n3 is
   the source of truth).
 - `--recovery-mode` – Required when the diff was created with
-  `--preserve-origin`; tells ACE this is a catastrophic-failure recovery.
+  `--against-origin`; tells ACE this is a catastrophic-failure recovery.
 - `--source-of-truth n3` – Use n3's copy of the data to repair n2. You can
   omit this and let ACE choose the survivor with the highest LSN for n1,
   but if there are ties or missing LSNs, you must specify the source.
@@ -581,11 +582,11 @@ and n5. Re-run `table-diff` for each repaired table **without**
 across the survivors:
 
 ```bash
-./ace table-diff --nodes n2,n3,n4,n5 --output json \
+./ace table-diff --nodes n2,n3,n4 --output json \
   mycluster public.customers
-./ace table-diff --nodes n2,n3,n4,n5 --output json \
+./ace table-diff --nodes n2,n3,n4 --output json \
   mycluster public.orders
-./ace table-diff --nodes n2,n3,n4,n5 --output json \
+./ace table-diff --nodes n2,n3,n4 --output json \
   mycluster public.products
 ```
 
@@ -598,8 +599,9 @@ during the repair, a final table-diff run (without `--against-origin` or
 
 If any table still shows differences, review the diff report and consider
 re-running repair for that table or checking for ongoing writes during the
-diff. See the [Troubleshooting](#troubleshooting) section for common causes
-and remedies.
+diff. The `--against-origin` diff doesn't include rows that n1 deleted but
+another node wrote; repair those with the diff file from this run. See the
+[Troubleshooting](#troubleshooting) section for common causes and remedies.
 
 ```mermaid
 flowchart LR
@@ -769,8 +771,18 @@ the complete data.
 ### Origin metadata missing for some rows
 
 ACE may log a warning and repair those rows without preserving origin ID and
-timestamp. Ensure `track_commit_timestamp = on` and that the diff was run 
-with `--preserve-origin`; check the diff file and ACE logs.
+timestamp. Ensure that `track_commit_timestamp` is `on`, that you pass
+`--preserve-origin` to `table-repair`, and that you repair before the Spock
+cleanup in Phase 5; check the diff file and ACE logs.
+
+### table-diff reports "table filter produced no rows"
+
+ACE returns this error when a node in `--nodes` has no rows from the failed
+node that were committed before the `--until` time. If no node has such
+rows, the table doesn't need repair. If n2 has none but the other survivors
+do, run `table-diff` for that table without `--against-origin` and
+`--until`, and then run `table-repair` with `--source-of-truth n3` and
+`--preserve-origin`, without `--recovery-mode`.
 
 ### Tables still differ after repair
 
@@ -829,8 +841,10 @@ before returning the cluster to normal production traffic.
 
 - Run `SELECT * FROM spock.sub_show_status();` on every node and confirm
   that all subscriptions show `replicating`.
-- Query `spock.lag_tracker` on every node and confirm that
-  `replication_lag` is zero or near zero for every origin.
+- Write a row on each node, and then query `spock.lag_tracker` on every
+  node; confirm that `replication_lag` is near zero for every surviving
+  origin. The view can keep a row with an empty `origin_name` for the
+  failed node; you can ignore that row.
 - Confirm that no subscription on any node still refers to the failed node;
   the subscriptions dropped in Phase 5 are not re-created.
 - Verify that the recovered node (n2) appears in `SELECT * FROM spock.node;`
@@ -853,7 +867,7 @@ before returning the cluster to normal production traffic.
   matches across all nodes:
 
     ```bash
-    ./ace table-diff --nodes n2,n3,n4,n5 --output json \
+    ./ace table-diff --nodes n2,n3,n4 --output json \
       mycluster public.<table_name>
     ```
 
@@ -865,9 +879,10 @@ before returning the cluster to normal production traffic.
     SELECT COUNT(*) FROM public.customers;
     ```
 
-- Verify that origin IDs and commit
-  timestamps on repaired rows match the source of truth (use
-  `pg_xact_commit_timestamp()` and `spock.xact_commit_timestamp_origin()`).
+- Verify that the commit timestamps on repaired rows match the source of
+  truth (use `pg_xact_commit_timestamp()` and
+  `spock.xact_commit_timestamp_origin()`); origin IDs are local to each
+  node, so the numbers differ.
 
 ### Final Sign-off
 
