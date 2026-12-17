@@ -14,22 +14,22 @@ automatic DDL replication, set the following parameters to `on`:
   node cluster (ie. `DROP TABLE`).
 
 * `spock.include_ddl_repset` enables spock to automatically add tables to
-  replication sets at the time they are created on each node. Tables with
-  Primary Keys will be added to the `default` replication set, and tables
-  without Primary Keys will be added to the `default_insert_only` replication
-  set. Altering a table to add or remove a primary key will also modify which
-  replication set the table is a member of. Setting a table to `unlogged`
-  removes the table from replication. Detaching a partition will not remove a
-  table from replication.
+  replication sets at the time they are created on each node. Tables with a
+  primary key or a replica identity index will be added to the `default`
+  replication set, and other tables will be added to the
+  `default_insert_only` replication set. Altering a table to add or remove a
+  primary key will also modify which replication set the table is a member
+  of. Setting a table to `unlogged` removes the table from replication.
+  Detaching a partition will not remove a table from replication.
 
 * `spock.allow_ddl_from_functions` enables spock to automatically replicate
   DDL statements that are called within functions. Leave
   `spock.allow_ddl_from_functions` set to `off` (the default) if each function
   is expected to execute on every node. When set to `on`, tables created by
   statements replicated from functions follow the same rule described for
-  `include_ddl_repset`: if a table has a primary key, Spock adds it to the
-  `default` replication set; otherwise, Spock adds it to the
-  `default_insert_only` replication set.
+  `include_ddl_repset`: if a table has a primary key or a replica identity
+  index, Spock adds it to the `default` replication set; otherwise, Spock
+  adds it to the `default_insert_only` replication set.
 
 It's best to set these parameters to `on` only when the database schema
 matches exactly on all nodes - either when all databases have no objects, or

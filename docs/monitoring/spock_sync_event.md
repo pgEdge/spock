@@ -26,9 +26,14 @@ for your replication scenario. The syntax of `spock.sync_event` is:
 
 `spock.sync_event(transactional boolean DEFAULT false) RETURNS pg_lsn`
 
-When `transactional` is `true`, Spock writes the marker when the calling
-transaction commits, so waiting for the marker also waits for that
-transaction's changes.
+When `transactional` is `true`, subscribers receive the marker only if the
+calling transaction commits. The returned LSN precedes that transaction's
+commit, so `spock.wait_for_sync_event()` can return `true` before the
+subscriber applies the transaction. To confirm that a transaction was
+applied, call `spock.sync_event()` after the transaction commits.
+
+The `transactional` and `wait_if_disabled` arguments require Spock
+extension version 5.0.7 or later.
 
 Invoked on a subscriber node, `spock.wait_for_sync_event` is available in two
 flavors - the first uses the origin_id (an `oid`) as an identifier for the

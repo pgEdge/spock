@@ -27,7 +27,7 @@ Spock rejects every other statement, including DML, DDL, `TRUNCATE`,
 `GRANT`, and `REVOKE`, with the error
 `spock: invalid statement for a read-only cluster`. Spock also refuses to
 resynchronize a table with `spock.sub_resync_table` while `spock.readonly`
-is not `off`.
+is `user` or `all`.
 
 !!! warning
 

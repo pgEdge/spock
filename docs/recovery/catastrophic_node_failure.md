@@ -276,8 +276,8 @@ Recovery has five main phases; complete the phases in the following order:
    table-repair using n3 (or your chosen node) as the source of truth. Use
    `--preserve-origin` so that the origin ID and commit timestamp are
    preserved for every repaired row.
-4. Validate: run table-diff again on all repaired tables to confirm that n2
-   matches the other survivors.
+4. Validate: run table-diff again on all tables to confirm that n2 matches
+   the other survivors.
 5. Clean up Spock: drop the subscriptions from the failed node and remove the
    failed node from the cluster.
 
@@ -437,7 +437,10 @@ After running table-diff on all tables, check the output. ACE will report
 whether each table has differences. For tables that **do** have differences,
 note the name of the diff file (it will include the table name and a
 timestamp). You'll use those files when you perform the repair steps. Tables
-that have no differences don't need repair.
+that have no differences don't need repair. If a survivor was created from a
+physical backup of n1, the rows n1 wrote before that survivor was promoted
+carry the survivor's own origin, so the diff lists them for that node; the
+repair rewrites them with n1's origin and doesn't change their data.
 
 If you have a multiple node failure (e.g. n1 and n4 both failed), run 
 table-diff once per failed origin per table. For example, if your survivors 
@@ -506,7 +509,7 @@ with `--nodes n2,n3,n4`:
 ```bash
 ./ace table-repair \
   --diff-file=public_customers_diffs-20260211143000.json \
-  --nodes n2,n3,n4,n5 \
+  --nodes n2,n3,n4 \
   --recovery-mode \
   --source-of-truth n3 \
   --preserve-origin \
@@ -514,8 +517,10 @@ with `--nodes n2,n3,n4`:
 ```
 
 - `--diff-file` – The JSON file produced by table-diff for this table.
-- `--nodes n2,n3,n4,n5` – The surviving nodes (n2 will be repaired; n3 is
-  the source of truth).
+- `--nodes n2,n3,n4` – The nodes from the diff run (n2 will be repaired;
+  n3 is the source of truth). ACE repairs only the rows in the diff file;
+  if the `--nodes n2,n3,n5` diff shows differences, repair with that file
+  too.
 - `--recovery-mode` – Required when the diff was created with
   `--against-origin`; tells ACE this is a catastrophic-failure recovery.
 - `--source-of-truth n3` – Use n3's copy of the data to repair n2. You can
@@ -531,7 +536,7 @@ Repeat for every table that had differences, for example:
 ```bash
 ./ace table-repair \
   --diff-file=public_orders_diffs-20260211143000.json \
-  --nodes n2,n3,n4,n5 \
+  --nodes n2,n3,n4 \
   --recovery-mode \
   --source-of-truth n3 \
   --preserve-origin \
@@ -539,7 +544,7 @@ Repeat for every table that had differences, for example:
 
 ./ace table-repair \
   --diff-file=public_products_diffs-20260211143000.json \
-  --nodes n2,n3,n4,n5 \
+  --nodes n2,n3,n4 \
   --recovery-mode \
   --source-of-truth n3 \
   --preserve-origin \
@@ -589,10 +594,10 @@ reference](https://github.com/pgEdge/ace/blob/main/docs/commands/repair/table-re
 
 ## Phase 4: Validate That All Tables Match
 
-After repairing every affected table, verify that n2 now matches n3, n4,
-and n5. Re-run `table-diff` for each repaired table **without**
-`--against-origin` and `--until`. That compares the full table content
-across the survivors:
+After repairing every affected table, verify that n2 now matches n3, n4, and
+n5. Re-run `table-diff` for every table in your list, including tables that
+needed no repair, **without** `--against-origin` and `--until`. That compares
+the full table content across the survivors:
 
 ```bash
 ./ace table-diff --nodes n2,n3,n4 --output json \
@@ -616,7 +621,14 @@ during the repair, a final table-diff run (without `--against-origin` or
 If any table still shows differences, review the diff report and consider
 re-running repair for that table or checking for ongoing writes during the
 diff. The `--against-origin` diff doesn't include rows that n1 deleted but
-another node wrote; repair those with the diff file from this run. See the
+another node wrote; repair those with the diff file from this Phase 4
+full-table run. Before you take that diff, pause application writes and confirm
+that n3 has applied every survivor's writes (run `spock.sync_event()` on each
+other survivor, n2, n4, and n5, and wait for each LSN with
+`spock.wait_for_sync_event()` on n3); a standard repair deletes rows from n2
+that haven't reached n3 yet. Run that repair without `--recovery-mode`; for
+example, `./ace table-repair --diff-file=<file> --nodes n2,n3,n4
+--source-of-truth n3 --preserve-origin mycluster public.products`. See the
 [Troubleshooting](#troubleshooting) section for common causes and remedies.
 
 ```mermaid
@@ -671,8 +683,8 @@ On each surviving node (n2, n3, n4, and n5), complete the following steps:
     SELECT spock.node_drop('n1', ifexists := true);
     ```
 
-Each survivor also keeps the replication slot that n1's subscription used,
-and the slot retains WAL until you drop it. The
+Each survivor also keeps the replication slot for n1's subscription from
+that survivor, and the slot retains WAL until you drop it. The
 [Post-Recovery Validation Checklist](#replication-slot-cleanup) shows how
 to find and drop it.
 
@@ -853,6 +865,8 @@ before returning the cluster to normal production traffic.
   Don't use `replication_lag` for this check; it grows while an origin is
   idle. The view can also keep a row with an empty `origin_name` for the
   failed node; ignore that row.
+- A stalled subscription can also show zero lag, so write a test row on
+  each node and confirm that it arrives on every other survivor.
 - Confirm that no subscription on any node still refers to the failed node;
   the subscriptions dropped in Phase 5 are not re-created.
 - Verify that the recovered node (n2) appears in `SELECT * FROM spock.node;`
@@ -870,7 +884,7 @@ before returning the cluster to normal production traffic.
 
 ### Data Integrity Check
 
-- Re-run `table-diff` on all repaired tables **without**
+- Re-run `table-diff` on all tables **without**
   `--against-origin` or `--until` to confirm the full table content
   matches across all nodes:
 

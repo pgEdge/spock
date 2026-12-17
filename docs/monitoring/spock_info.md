@@ -83,7 +83,10 @@ sub_apply_delay     	| 00:00:00
 sub_force_text_transfer | f
 ```
 The `sub_enabled` value is `t` when the subscription is enabled; use
-`spock.sub_show_status()` to see whether it is replicating.
+`spock.sub_show_status()` to see whether it is replicating. While
+`spock.readonly` is `all`, the status can still be `replicating` although
+the node applies nothing, so also confirm that a new write on the provider
+arrives.
 
 ### Listing Tables that are Part of a Replication Scenario
 

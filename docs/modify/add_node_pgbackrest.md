@@ -23,18 +23,28 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
    the backup was taken, ensuring `n4` is 100 percent synchronized with
    `n1`.
 
-5. Set nodes `n1`, `n2`, and `n3` to read-only mode with
-   `ALTER SYSTEM SET spock.readonly = 'user'`, and reload the configuration
-   on each node. This step is crucial because `n4` has configurations
-   copied from `n1` that are not valid for `n4`. In `user` mode, the nodes
-   reject local writes but keep applying replicated rows, so `n1` still
-   receives the changes that `n2` and `n3` committed before they became
-   read-only. Don't run DDL until you turn read-only mode off; `user` mode
-   rejects replicated DDL. To confirm that `n1` has applied those changes,
-   run `SELECT spock.sync_event();` on `n2` and on `n3`, and note the LSN
-   that each call returns. Then, as a superuser on `n1`, turn read-only
-   mode off for your session and wait for each LSN in that session; the
-   `CALL` statement is rejected while the session is read-only:
+5. Set nodes `n1`, `n2`, and `n3` to read-only mode with `ALTER SYSTEM SET
+   spock.readonly = 'user'`, and reload the configuration on each node. This
+   step is crucial because `n4` has configurations copied from `n1` that are
+   not valid for `n4`. In `user` mode, the nodes reject local writes but keep
+   applying replicated rows, so `n1` still receives the changes that `n2` and
+   `n3` committed before they became read-only. Don't run DDL until you turn
+   read-only mode off; `user` mode rejects replicated DDL. A transaction that
+   wrote before you set read-only mode can still commit, so on each node, wait
+   until the in-flight write transactions finish. Run the following query as a
+   superuser or a member of `pg_read_all_stats`, because other roles can't see
+   other users' transactions; it returns no rows when they have finished:
+
+    ```sql
+    SELECT pid, xact_start FROM pg_stat_activity
+     WHERE backend_type = 'client backend' AND backend_xid IS NOT NULL;
+    ```
+
+    To confirm that `n1` has applied the changes from `n2` and `n3`, run
+    `SELECT spock.sync_event();` on `n2` and on `n3`, and note the LSN that
+    each call returns. Then, as a superuser on `n1`, turn read-only mode
+    off for your session and wait for each LSN in that session; the `CALL`
+    statement is rejected while the session is read-only:
 
     ```sql
     SET spock.readonly = off;
@@ -43,6 +53,8 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
     ```
 
     Each call returns `t` when `n1` has applied the changes up to that LSN.
+    If a call returns `f`, the timeout expired; don't continue until the
+    call returns `t`.
 
 6. Terminate all ongoing transactions on `n1`, `n2`, and `n3`. This
    prevents any long-running queries from interfering during the
@@ -71,12 +83,15 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
     `spock is not in shared_preload_libraries`, so drop the extension
     instead, and then drop the copied replication slots and replication
     origins. Dropping the extension removes only Spock's catalog; your
-    tables and data stay. Run the following commands on `n4`:
+    tables and data stay. If `DROP EXTENSION` reports objects that depend
+    on Spock, such as a view on a Spock table, drop them first and
+    recreate them after step 13; `CASCADE` would drop them without notice.
+    Run the following commands on `n4`:
 
     ```sql
-    DROP EXTENSION spock CASCADE;
+    DROP EXTENSION spock;
     SELECT pg_drop_replication_slot(slot_name)
-      FROM pg_replication_slots WHERE slot_name LIKE 'spk_%';
+      FROM pg_replication_slots WHERE slot_name LIKE 'spk\_%';
     SELECT pg_replication_origin_drop(roname)
       FROM pg_replication_origin;
     ```
@@ -93,9 +108,11 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
     add them again before any write on `n4`; for example, run
     `SELECT spock.repset_add_all_tables('default', ARRAY['public']);`.
 
-14. Add the following subscriptions between the new node (`n4`) and
-    Nodes 1, 2, and 3 (`n1`, `n2`, `n3`) while `n1`, `n2`, and `n3` are
-    still in read-only mode:
+14. Add the following subscriptions between the new node (`n4`) and Nodes 1, 2,
+    and 3 (`n1`, `n2`, `n3`) while `n1`, `n2`, and `n3` are still in read-only
+    mode. Each name gives the node that owns the subscription first and its
+    provider second; for example, create `subn1n4` on `n1`, with `n4` as the
+    provider:
 
     - The `subn1n4` subscription syncs n1 with n4.
     - The `subn2n4` subscription syncs n2 with n4.
@@ -104,10 +121,12 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
     - The `subn4n2` subscription syncs n4 with n2.
     - The `subn4n3` subscription syncs n4 with n3.
 
-15. Remove the read-only mode from `n1`, `n2`, and `n3`, allowing them
-    to resume normal operations. Remove read-only mode only after you
-    create every subscription; a transaction committed on `n1`, `n2`, or
-    `n3` before the subscription from that node to `n4` exists never
+15. Remove the read-only mode from `n1`, `n2`, and `n3`, allowing them to
+    resume normal operations. Remove read-only mode, and allow writes on `n4`,
+    only after all six subscriptions show `replicating` in
+    `spock.sub_show_status()` on the nodes that own them; Spock creates each
+    subscription's replication slot after `spock.sub_create()` returns, and a
+    transaction committed on `n1`, `n2`, or `n3` before that slot exists never
     reaches `n4`.
 
 16. Verify that all nodes (`n1`, `n2`, `n3`, and `n4`) are properly
