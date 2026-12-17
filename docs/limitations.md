@@ -247,16 +247,15 @@ parent's custom replication set, row filter, or column list, so the partition
 can replicate rows or columns that the parent's filter excludes. A table
 attached with `ATTACH PARTITION` keeps the sets it was in, so a table that was
 in no set stays out of replication; check it with `spock.tables` and add it.
-Adding a table to a set doesn't copy its existing rows; if subscribers need
-them, resynchronize the table on each subscriber with
-`spock.sub_resync_table()`. If the parent has a row filter or column list, or
-is in a custom set that subscribers use, remove the new partition from
-`default` or `default_insert_only` with `spock.repset_remove_table()` before
-anything writes to it, and then add it to the parent's sets with
-`spock.repset_add_table()` and the parent's filter and column list for each
-set. Don't use `spock.repset_add_partition()` when the parent is in more than
-one set with a row filter; it can apply the wrong filter to the second set. If
-these settings are off, add each new partition with
+Adding a table to a set doesn't copy its existing rows to subscribers, so copy
+them yourself if subscribers need them. If the parent has a row filter or
+column list, or is in a custom set that subscribers use, remove the new
+partition from `default` or `default_insert_only` with
+`spock.repset_remove_table()` before anything writes to it, and then add it to
+the parent's sets with `spock.repset_add_table()` and the parent's filter and
+column list for each set. Don't use `spock.repset_add_partition()` when the
+parent is in more than one set with a row filter; it can apply the wrong filter
+to the second set. If these settings are off, add each new partition with
 `spock.repset_add_partition()`.
 
 ### Detached Partitions Not Automatically Removed
