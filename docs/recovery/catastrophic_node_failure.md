@@ -621,14 +621,15 @@ during the repair, a final table-diff run (without `--against-origin` or
 If any table still shows differences, review the diff report and consider
 re-running repair for that table or checking for ongoing writes during the
 diff. The `--against-origin` diff doesn't include rows that n1 deleted but
-another node wrote; repair those with the diff file from this Phase 4
-full-table run. Before you take that diff, pause application writes and confirm
-that n3 has applied every survivor's writes (run `spock.sync_event()` on each
+another node wrote. To repair them, pause application writes, confirm that n3
+has applied every other survivor's writes (run `spock.sync_event()` on each
 other survivor, n2, n4, and n5, and wait for each LSN with
-`spock.wait_for_sync_event()` on n3); a standard repair deletes rows from n2
-that haven't reached n3 yet. Run that repair without `--recovery-mode`; for
-example, `./ace table-repair --diff-file=<file> --nodes n2,n3,n4
---source-of-truth n3 --preserve-origin mycluster public.products`. See the
+`spock.wait_for_sync_event()` on n3), run the full-table diff again, and repair
+with that file using `--source-of-truth n3 --preserve-origin`, without
+`--recovery-mode`; for example, `./ace table-repair --diff-file=<file> --nodes
+n2,n3,n4 --source-of-truth n3 --preserve-origin mycluster public.products`.
+Pausing writes and catching up first matters, because a standard repair deletes
+rows from n2 that haven't reached n3 yet. See the
 [Troubleshooting](#troubleshooting) section for common causes and remedies.
 
 ```mermaid

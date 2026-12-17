@@ -355,7 +355,8 @@ for the full procedure:
 4. Validate by re-running table-diff without `--against-origin` and
    `--until` to confirm tables match.
 
-5. Clean up Spock metadata by dropping subscriptions from the failed node:
+5. On every surviving node, drop the subscriptions from the failed node and
+   then the node:
 
    ```sql
    SELECT spock.sub_drop(subscription_name := 'sub_to_failed_node');
