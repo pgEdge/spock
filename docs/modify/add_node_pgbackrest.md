@@ -119,7 +119,8 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
     table, drop them first and recreate them after step 13; `CASCADE` would
     drop them without notice. If `n1` has Spock in more than one database, run
     `DROP EXTENSION spock;` in each of those databases on `n4` before you drop
-    the origins. Run the following commands on `n4`:
+    the origins, and repeat steps 5 and 13 through 15 for each of those
+    databases. Run the following commands on `n4`:
 
     ```sql
     DROP EXTENSION spock;
@@ -142,7 +143,10 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
     spock.repset_add_all_tables('default', ARRAY['public']);`. That example
     adds every table to `default` without a row filter; if tables were in other
     replication sets or had row filters, add each one back with
-    `spock.repset_add_table()` and its original set and filter instead.
+    `spock.repset_add_table()` and its original set and filter instead. You can
+    read each table's set and filter on `n1` from
+    `spock.replication_set_table`; create any custom replication sets on `n4`
+    with `spock.repset_create()` before you add tables to them.
 
 14. Add the following subscriptions between the new node (`n4`) and Nodes 1, 2,
     and 3 (`n1`, `n2`, `n3`) while `n1`, `n2`, and `n3` are still in read-only
