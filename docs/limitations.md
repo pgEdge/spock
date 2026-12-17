@@ -27,12 +27,13 @@ unique, not partial, not deferrable, and include only columns marked NOT
 NULL. Replication has no way to find the tuple that should be updated or
 deleted since there is no unique identifier.
 
-`REPLICA IDENTITY FULL` and `REPLICA IDENTITY NOTHING` don't qualify, even on
-a table with a primary key or Delta-Apply columns, because neither gives the
-table a replica identity index. Spock refuses to add such a table to a
-replication set that replicates UPDATE or DELETE operations; use a PRIMARY KEY
-(with the default replica identity) or `REPLICA IDENTITY USING INDEX`, or add
-the table to a set that replicates only INSERT and TRUNCATE operations.
+A table set to `REPLICA IDENTITY FULL` or `REPLICA IDENTITY NOTHING` doesn't
+have a valid replica identity for Spock, even if it has a primary key or
+Delta-Apply columns, because neither setting gives the table a replica identity
+index. Spock refuses to add such a table to a replication set that replicates
+UPDATE or DELETE operations; use a PRIMARY KEY (with the default replica
+identity) or `REPLICA IDENTITY USING INDEX`, or add the table to a set that
+replicates only INSERT and TRUNCATE operations.
 
 ## Only One Unique Index or Constraint or PK
 
