@@ -251,12 +251,13 @@ Adding a table to a set doesn't copy its existing rows; if subscribers need
 them, resynchronize the table on each subscriber with
 `spock.sub_resync_table()`. If the parent has a row filter or column list, or
 is in a custom set that subscribers use, remove the new partition from
-`default` or `default_insert_only` with `spock.repset_remove_table()`, and then
-add it to the parent's sets with `spock.repset_add_table()` and the parent's
-filter and column list for each set. Don't use `spock.repset_add_partition()`
-when the parent is in more than one set with a row filter; it can apply the
-wrong filter to the second set. If these settings are off, add each new
-partition with `spock.repset_add_partition()`.
+`default` or `default_insert_only` with `spock.repset_remove_table()` before
+anything writes to it, and then add it to the parent's sets with
+`spock.repset_add_table()` and the parent's filter and column list for each
+set. Don't use `spock.repset_add_partition()` when the parent is in more than
+one set with a row filter; it can apply the wrong filter to the second set. If
+these settings are off, add each new partition with
+`spock.repset_add_partition()`.
 
 ### Detached Partitions Not Automatically Removed
 
