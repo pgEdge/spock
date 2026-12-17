@@ -32,3 +32,14 @@ BEGIN
 END;
 $$;
 SELECT heapallindexed();
+
+-- Adding all sequences of a schema ignores a partitioned table in it.
+CREATE SCHEMA seq_part;
+CREATE TABLE seq_part.pt (id int PRIMARY KEY) PARTITION BY RANGE (id);
+CREATE TABLE seq_part.pt_1 PARTITION OF seq_part.pt FOR VALUES FROM (1) TO (100);
+CREATE SEQUENCE seq_part.s1;
+SELECT * FROM spock.repset_add_all_seqs('stress_seq', '{seq_part}');
+SELECT set_seqoid FROM spock.replication_set_seq
+	WHERE set_seqoid::text LIKE 'seq_part.%';
+SELECT set_reloid FROM spock.replication_set_table
+	WHERE set_reloid::text LIKE 'seq_part.%';
