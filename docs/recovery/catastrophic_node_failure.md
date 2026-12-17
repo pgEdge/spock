@@ -639,14 +639,15 @@ on every survivor (use the two queries in step 5 of [Adding a Node with
 pgBackRest](../modify/add_node_pgbackrest.md)), confirm that n3 has applied
 every other survivor's writes (run `spock.sync_event()` on each other survivor,
 n2, n4, and n5, and wait for each LSN with `spock.wait_for_sync_event()` on
-n3), run the full-table diff again, and repair with that file using
-`--source-of-truth n3 --preserve-origin`, without `--recovery-mode`; for
-example, `./ace table-repair --diff-file=<file> --nodes n2,n3,n4
---source-of-truth n3 --preserve-origin mycluster public.products`. Use the same
-`--nodes` list as the diff file; ACE repairs only the nodes you list, so repair
-a difference that the `n2,n3,n5` diff found with `--nodes n2,n3,n5`. Pausing
-writes and catching up first matters, because a standard repair deletes rows
-from n2 that haven't reached n3 yet. See the
+n3), check `spock.exception_log` on n3 for discarded transactions from any
+survivor and reconcile those rows by hand, run the full-table diff again, and
+repair with that file using `--source-of-truth n3 --preserve-origin`, without
+`--recovery-mode`; for example, `./ace table-repair --diff-file=<file> --nodes
+n2,n3,n4 --source-of-truth n3 --preserve-origin mycluster public.products`. Use
+the same `--nodes` list as the diff file; ACE repairs only the nodes you list,
+so repair a difference that the `n2,n3,n5` diff found with `--nodes n2,n3,n5`.
+Pausing writes and catching up first matters, because a standard repair deletes
+rows from n2 that haven't reached n3 yet. See the
 [Troubleshooting](#troubleshooting) section for common causes and remedies.
 
 ```mermaid

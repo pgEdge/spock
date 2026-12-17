@@ -148,7 +148,10 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
     `spock.repset_add_table()` and its original set and filter instead. You can
     read each table's set and filter on `n1` from
     `spock.replication_set_table`; create any custom replication sets on `n4`
-    with `spock.repset_create()` before you add tables to them.
+    with `spock.repset_create()` before you add tables to them. Restore the
+    rest of `n1`'s replication configuration the same way: each set's insert,
+    update, delete, and truncate settings (`spock.repset_alter()`), each
+    table's column list, and each sequence's set (`spock.repset_add_seq()`).
 
 14. Add the following subscriptions between the new node (`n4`) and Nodes 1, 2,
     and 3 (`n1`, `n2`, `n3`) while `n1`, `n2`, and `n3` are still in read-only
