@@ -42,30 +42,13 @@ replication sets.
     single DDL command. The function executes the command locally and queues
     it for replication; it doesn't enable automatic DDL replication.
 
-During the auto replication process, spock generates messages that provide
-information about the execution. Here are the descriptions for each message:
+During automatic DDL replication, Spock reports what happened to each DDL
+statement. The following table describes each message:
 
-- `DDL statement replicated.`
-
-  This message is an INFO level message. It is displayed whenever a DDL
-  statement is successfully replicated. To include these messages in the
-  server log files, the configuration must have `log_min_messages=INFO` set.
-
-- `DDL statement replicated, but could be unsafe.`
-
-  This message serves as a warning. It is generated when certain DDL
-  statements, though successfully replicated, are deemed potentially unsafe.
-  For example, statements like `CREATE TABLE... AS...` will trigger this
-  warning.
-
-- `This DDL statement will not be replicated.`
-
-  This warning message is generated when auto replication is active, but the
-  specific DDL is either unsupported or intentionally excluded from
-  replication.
-
-- `table 'test' was added to 'default' replication set.`
-
-  This is a LOG message providing information about the replication set used
-  for a given table when `spock.include_ddl_repset` is set.
+| Message | Level | Meaning |
+|---------|-------|---------|
+| `DDL statement replicated.` | INFO | Spock replicated the DDL statement. To include these messages in the server log, set `log_min_messages` to `info`. |
+| `DDL statement replicated, but could be unsafe.` | WARNING | Spock replicated the statement, but the statement might cause problems; for example, `CREATE TABLE ... AS ...`. |
+| `This DDL statement will not be replicated.` | WARNING | Automatic DDL replication is on, but Spock doesn't replicate this statement, because the statement is unsupported or excluded on purpose. |
+| `table 'test' was added to 'default' replication set.` | LOG | Spock added the new table to a replication set; Spock logs this message when `spock.include_ddl_repset` is on. |
 
