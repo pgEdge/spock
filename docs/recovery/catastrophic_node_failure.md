@@ -340,7 +340,10 @@ use [`spock.lag_tracker`](../monitoring/lag_tracking.md) for this comparison.
 After n1 fails, nothing more arrives from n1, so its `replication_lag_bytes`
 and `replication_lag` values stop changing; a survivor that is behind can show
 zero lag. If a subscription uses `apply_delay`, compare after the delay has
-passed.
+passed. A higher position doesn't prove a survivor has every row; before you
+choose the source of truth, check `spock.exception_log` on each survivor for n1
+transactions that were discarded, and reconcile those rows by hand if you find
+any.
 
 Determine the approximate time when the failed node (or nodes) failed.
 You'll need this timestamp for the ACE commands in Phases 2 and 3. If you
@@ -635,7 +638,9 @@ n2, n4, and n5, and wait for each LSN with `spock.wait_for_sync_event()` on
 n3), run the full-table diff again, and repair with that file using
 `--source-of-truth n3 --preserve-origin`, without `--recovery-mode`; for
 example, `./ace table-repair --diff-file=<file> --nodes n2,n3,n4
---source-of-truth n3 --preserve-origin mycluster public.products`. Pausing
+--source-of-truth n3 --preserve-origin mycluster public.products`. Use the same
+`--nodes` list as the diff file; ACE repairs only the nodes you list, so repair
+a difference that the `n2,n3,n5` diff found with `--nodes n2,n3,n5`. Pausing
 writes and catching up first matters, because a standard repair deletes rows
 from n2 that haven't reached n3 yet. See the
 [Troubleshooting](#troubleshooting) section for common causes and remedies.
