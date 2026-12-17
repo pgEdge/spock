@@ -383,12 +383,11 @@ The behaviour depends on the PostgreSQL version:
 | 17 | Spock worker OR native `sync_replication_slots` | Spock worker yields to native if enabled |
 | 18+ | Native `sync_replication_slots` (required) | Not registered |
 
-On PostgreSQL 15 through 17, Spock's worker is present on every node,
-primary and standby alike, and uses a `max_worker_processes` slot. On
-PostgreSQL 18 and later, only PostgreSQL's native slotsync worker runs, on
-standbys with `sync_replication_slots = on`. Budgeting one worker slot on
-every node works for every version - see
-[Sizing Postgres Resources for Spock](sizing.md).
+On PostgreSQL 15 through 17, Spock's worker is present on every node, primary
+and standby alike, and uses a `max_worker_processes` slot. On PostgreSQL 18 and
+later, only PostgreSQL's native slotsync worker runs, on standbys with
+`sync_replication_slots = on`. Budgeting one worker slot on each node works for
+every version; see [Sizing Postgres Resources for Spock](sizing.md).
 
 #### PostgreSQL 17 and Later (Native Slot Sync)
 
