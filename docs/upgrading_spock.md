@@ -20,13 +20,13 @@ sequentially and perform the following steps:
    node.
 
 A detailed description of each step in the upgrade process is provided below.
-If you're upgrading from Spock 5.x, also read
-[Upgrading from Spock 5.x to 6.0](#upgrading-from-spock-5x-to-60) before you
+If you're upgrading from Spock 5.0.x, also read
+[Upgrading from Spock 5.0.x to 6.0](#upgrading-from-spock-50x-to-60) before you
 start.
 
-## Upgrading from Spock 5.x to 6.0
+## Upgrading from Spock 5.0.x to 6.0
 
-You can upgrade a Spock 5.x cluster to 6.0 one node at a time, without
+You can upgrade a Spock 5.0.x cluster to 6.0 one node at a time, without
 downtime. Spock 6.0 speaks replication protocol 5 and still accepts
 protocol 4, which Spock 5.x speaks, so a 6.0 node can replicate to and from
 5.x nodes while the cluster is mixed; features that need protocol 5 turn on
@@ -37,7 +37,9 @@ Before you upgrade, check the following:
 - Spock updates a node from any 5.0.x release when the node restarts with
   the 6.0 binaries; the update runs each upgrade script in order through
   5.0.15, and then the 5.0.15 to 6.0.0 script (see
-  [Restarting the Postgres Server](#restarting-the-postgres-server)).
+  [Restarting the Postgres Server](#restarting-the-postgres-server)). Spock
+  6.0.0 has no upgrade script from Spock 5.1.0, so a 5.1.0 node can't be
+  upgraded to 6.0 this way yet.
 - On a server whose PostgreSQL release has the `output_plugin_libraries`
   parameter, set
   `output_plugin_libraries = 'pgoutput, test_decoding, spock_output'` on
@@ -45,7 +47,8 @@ Before you upgrade, check the following:
   set the parameter on a server that doesn't have it; see
   [Configuring Spock](configuring.md).
 - Direct DDL against the `spock` and `snowflake` schemas, such as
-  `CREATE INDEX` on a `spock` table, now raises an error. A procedure that
+  `CREATE INDEX` on a `spock` table, now raises an error while
+  `spock.enable_ddl_replication` is on (the default is off). A procedure that
   needs it must first run `SET spock.enable_ddl_replication = off` in its
   session.
 - On PostgreSQL 17 and later, the update turns on the `failover` flag for the
