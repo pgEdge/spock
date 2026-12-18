@@ -139,9 +139,14 @@ You will need to build the Spock extension on a patched PostgreSQL source tree t
    output_plugin_libraries = 'pgoutput, test_decoding, spock_output'
    ```
 
-   Set `output_plugin_libraries` only if your server supports that parameter
-   (PostgreSQL 15.19, 16.15, 17.11, 18.6, 19.0, and later minor releases); see
-   [Configuring Spock](docs/configuring.md).
+   Set `output_plugin_libraries` only if your server has that parameter: it was
+   added by a 2026 security fix (CVE-2026-6471), and unless `spock_output` is
+   listed there logical decoding fails with `library "spock_output" may not be
+   used as an output plugin` — on established clusters as well as new ones,
+   because the check runs every time decoding starts. On a release predating
+   the fix the parameter does not exist and setting it stops the server from
+   starting; check with
+   `SELECT current_setting('output_plugin_libraries', true)`.
 
 8. Then, connect to the server and use the `CREATE EXTENSION` command to create the spock extension on each node in the database you wish to replicate:
 
