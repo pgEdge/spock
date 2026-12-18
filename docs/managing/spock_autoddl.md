@@ -3,31 +3,36 @@
 The spock extension can automatically replicate DDL statements. To enable
 automatic DDL replication, set the following parameters to `on`:
 
-* `spock.enable_ddl_replication` enables replication of ddl statements
-  through the default replication set. Some DDL statements are intentionally
-  not replicated (like `CREATE DATABASE`). Other DDL statements are
-  replicated, but can lead to replication issues (like the
-  `CREATE TABLE... AS...` statement). In the case of `CREATE TABLE... AS...`,
-  the DDL statement is replicated before the table is added to the
-  replication set, leading to potential data irregularities. Some DDL
-  statements are replicated, but might potentially create an issue in a 3+
-  node cluster (ie. `DROP TABLE`).
+* `spock.enable_ddl_replication` enables replication of ddl statements through
+  the `default_insert_only` replication set. Some DDL statements are
+  intentionally not replicated (like `CREATE DATABASE`). Other DDL statements
+  are replicated, but can lead to replication issues (like the `CREATE TABLE...
+  AS...` statement). In the case of `CREATE TABLE... AS...`, the DDL statement
+  is replicated before the table is added to the replication set, leading to
+  potential data irregularities. Some DDL statements are replicated, but might
+  potentially create an issue in a 3+ node cluster (ie. `DROP TABLE`).
 
 * `spock.include_ddl_repset` enables spock to automatically add tables to
-  replication sets at the time they are created on each node. Tables with
-  Primary Keys will be added to the `default` replication set, and tables
-  without Primary Keys will be added to the `default_insert_only` replication
-  set. Altering a table to add or remove a primary key will also modify which
-  replication set the table is a member of. Setting a table to `unlogged`
-  removes the table from replication. Detaching a partition will not remove a
-  table from replication.
+  replication sets at the time they are created on each node. Tables with a
+  primary key or a replica identity index will be added to the `default`
+  replication set, and other tables will be added to the
+  `default_insert_only` replication set. Altering a table to add or remove a
+  primary key moves the table between those two sets. A table in a custom
+  replication set keeps its membership when it gains a primary key; when it
+  loses its primary key, Spock moves it to `default_insert_only` only if one
+  of its sets replicates `UPDATE` or `DELETE`. Setting a table to `unlogged`
+  removes the table from replication.
+  Detaching a partition will not remove a table from replication.
 
-* `spock.allow_ddl_from_functions` enables spock to automatically replicate
-  DDL statements that are called within functions. Set `spock.allow_ddl_from_functions` to `off` if each function is expected to execute on every node. When set to `off`,
-  statements replicated from functions adhere to the same rule 
-  described for `include_ddl_repset`. If a table possesses a primary key, it
-  will be added into the `default` replication set; alternatively, they will
-  be added to the `default_insert_only` replication set.
+* `spock.allow_ddl_from_functions` (default `off`) enables spock to
+  automatically replicate DDL statements that are called within functions.
+  Leave `spock.allow_ddl_from_functions` set to `off` if each function is
+  expected to execute on every node; Spock then replicates only top-level DDL
+  statements. When set to `on`, tables created by DDL statements replicated
+  from functions adhere to the same rule described for `include_ddl_repset`.
+  If a table possesses a primary key or a replica identity index, it will be
+  added into the `default` replication set; alternatively, they will be added
+  to the `default_insert_only` replication set.
 
 To completely block all DDL across the cluster (including DDL that would
 otherwise be replicated automatically), use:
@@ -45,35 +50,23 @@ replication sets.
 
 !!! info
 
-    You can also use the `spock.replicate_ddl()` function to instruct Spock
-    to enable automatic DDL replication. Starting automatic DDL replication
-    with this function instructs Spock to check the statement type of each
-    transaction, and execute and replicate statements identified as DDL.
+    You can also use the `spock.replicate_ddl()` function to replicate DDL
+    without enabling automatic DDL replication. The function executes the
+    command string you pass locally and queues it for replication; Spock
+    rejects any statement in the string that isn't DDL. The function doesn't
+    enable automatic DDL replication for later statements.
 
-During the auto replication process, spock generates messages that provide
-information about the execution. Here are the descriptions for each message:
+During automatic DDL replication, Spock reports what happened to each DDL
+statement. The following table describes each message:
 
-- `DDL statement replicated.`
+| Message | Level | Meaning |
+|---------|-------|---------|
+| `DDL statement replicated.` | INFO | Spock replicated the DDL statement. To include these messages in the server log, set `log_min_messages` to `info`. |
+| `DDL statement replicated, but could be unsafe.` | WARNING | Spock replicated the statement, but the statement might cause problems; for example, `CREATE TABLE ... AS ...`. |
+| `This DDL statement will not be replicated.` | WARNING | Automatic DDL replication is on, but Spock doesn't replicate this statement, because the statement is unsupported or excluded on purpose. |
+| `table 'test' was added to 'default' replication set.` | LOG | Spock added the new table to a replication set; Spock logs this message when `spock.include_ddl_repset` is on. |
+| `table "test" has no replica identity while in a replication set that replicates UPDATE/DELETE; moving to "default_insert_only"` | WARNING | A table in a custom replication set lost its primary key or replica identity, so Spock moved the table to `default_insert_only`. |
+| `table "test" gained a primary key while in a custom replication set; leaving membership unchanged` | NOTICE | Spock doesn't move a table in a custom replication set when the table gains a primary key; move the table yourself if needed. |
 
-  This message is an INFO level message. It is displayed whenever a DDL
-  statement is successfully replicated. To include these messages in the
-  server log files, the configuration must have `log_min_messages=INFO` set.
-
-- `DDL statement replicated, but could be unsafe.`
-
-  This message serves as a warning. It is generated when certain DDL
-  statements, though successfully replicated, are deemed potentially unsafe.
-  For example, statements like `CREATE TABLE... AS...` will trigger this
-  warning.
-
-- `This DDL statement will not be replicated.`
-
-  This warning message is generated when auto replication is active, but the
-  specific DDL is either unsupported or intentionally excluded from
-  replication.
-
-- `table 'test' was added to default replication set.`
-
-  This is a LOG message providing information about the replication set used
-  for a given table when `spock.include_ddl_repset` is set.
-
+When `spock.enable_quiet_mode` is on, Spock logs the INFO and WARNING
+messages about replicated DDL statements at the LOG level instead.

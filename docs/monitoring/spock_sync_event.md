@@ -7,8 +7,8 @@ use `spock.sync_event` to ensure that all changes up to a specific point
 been received and applied on the subscriber.
 
 To mark the start of the sync event and return the LSN of the event on the
-subscriber node, you call a function on the node you have selected to act as
-a provider node:
+provider node, you call a function on the node you have selected to act as a
+provider node:
 
 `spock.sync_event()`
 
