@@ -170,13 +170,15 @@ Postgres, follow these steps.
 
     ```bash
     cd spock
-    make
+    make PG_CONFIG=$(command -v pg_config)
     sudo make install PG_CONFIG=$(command -v pg_config)
     ```
 
-    If PostgreSQL is installed in a directory you can write to, you can run
-    `make install` without `sudo`. With `sudo`, pass `PG_CONFIG`, because
-    `sudo` resets `PATH`.
+    Pass the same `PG_CONFIG` to both commands; an exported `PG_CONFIG`
+    otherwise overrides the one on your `PATH` for `make`. If PostgreSQL is
+    installed in a directory you can write to, you can run `make install`
+    without `sudo`. With `sudo`, pass `PG_CONFIG`, because `sudo` resets
+    `PATH`.
 
 Repeat the installation process on both nodes.
 
@@ -226,7 +228,8 @@ output_plugin_libraries = 'pgoutput, test_decoding, spock_output'
 
     Set `output_plugin_libraries` only if your server supports that parameter
     (PostgreSQL 15.19, 16.15, 17.11, 18.6, 19.0, and later minor releases); see
-    [Configuring Spock](configuring.md).
+    [Configuring Spock](configuring.md). If the parameter already lists other
+    plugins, keep them and add `spock_output` to the list.
 
 !!! note
 
@@ -247,12 +250,22 @@ OS-specific command. For a source build, run
 giving the full path with `sudo` (for example,
 `sudo -u postgres /path/to/pg/bin/pg_ctl -D /path/to/data restart`), because
 `sudo` resets `PATH`.
-For a package installation, the following `systemctl` commands restart and
-verify the PostgreSQL service on a Linux host:
+For a package installation, use the following `systemctl` commands to
+restart and verify the PostgreSQL service.
+
+On Enterprise Linux:
 
 ```bash
 sudo systemctl restart postgresql-18
 sudo systemctl status postgresql-18
+```
+
+On Ubuntu or Debian, the service for the `18/main` cluster is
+`postgresql@18-main`:
+
+```bash
+sudo systemctl restart postgresql@18-main
+sudo systemctl status postgresql@18-main
 ```
 
 Verify the service is active and running.

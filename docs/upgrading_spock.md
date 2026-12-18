@@ -8,7 +8,7 @@
 If you're upgrading a secure production environment, shut down each node
 sequentially and perform the following steps:
 
-1. Disable auto-DDL.
+1. Pause schema changes across the cluster, and disable auto-DDL.
 2. Stop the Postgres server.
 3. Build the updated Spock binaries for your Postgres version.
 4. Restart the Postgres server; when the new Spock library loads, Spock runs
@@ -41,10 +41,10 @@ Before you upgrade, check the following:
   6.0.0 has no upgrade script from Spock 5.1.0, so a 5.1.0 node can't be
   upgraded to 6.0 this way yet.
 - On a server whose PostgreSQL release has the `output_plugin_libraries`
-  parameter, set
-  `output_plugin_libraries = 'pgoutput, test_decoding, spock_output'` on
-  every node, physical standbys included, or logical decoding fails. Don't
-  set the parameter on a server that doesn't have it; see
+  parameter, add `spock_output` to `output_plugin_libraries` on every node,
+  physical standbys included, or logical decoding fails. Keep the plugins
+  already in the list; the default is `'pgoutput, test_decoding'`. Don't set
+  the parameter on a server that doesn't have it; see
   [Configuring Spock](configuring.md).
 - Direct DDL against the `spock` and `snowflake` schemas, such as
   `CREATE INDEX` on a `spock` table, now raises an error while
@@ -71,8 +71,11 @@ describe, or rebuild the node.
 
 ## Disabling Auto-DDL
 
-Before stopping a node, disable DDL replication to prevent schema changes
-during the upgrade. You can check the current value with
+Before stopping a node, disable DDL replication on it. Turning Auto-DDL off
+doesn't block DDL; a schema change that runs while it is off applies only to
+the node it runs on, and the nodes' schemas then differ. Pause schema changes
+across the cluster until you turn Auto-DDL back on after the last node is
+upgraded. You can check the current value with
 `SHOW spock.enable_ddl_replication;`; the default is `off`. Connect to each
 node and run:
 
@@ -112,13 +115,14 @@ code. If you regularly build the Spock extension from source code (available
 at https://github.com/pgEdge/spock), use git to obtain an updated source set;
 then build it. Make sure the `pg_config` for the Postgres installation that
 you're upgrading is first in your `PATH`
-(`export PATH=/path/to/pg/bin:$PATH`). Because `sudo` resets `PATH`, pass
-`PG_CONFIG` to `make install`:
+(`export PATH=/path/to/pg/bin:$PATH`). Pass the same `PG_CONFIG` to `make`
+and `make install`; an exported `PG_CONFIG` otherwise overrides the one on
+your `PATH` for `make`, and `sudo` resets `PATH` for `make install`:
 
 ```bash
 cd /path/to/spock
-make clean
-make
+make clean PG_CONFIG=$(command -v pg_config)
+make PG_CONFIG=$(command -v pg_config)
 sudo make install PG_CONFIG=$(command -v pg_config)
 ```
 
@@ -220,6 +224,10 @@ SELECT pg_reload_conf();
 ```
 
 You don't need to restart the server, because a reload applies the change.
+The reload doesn't change a session that ran
+`SET spock.enable_ddl_replication = off`; that session keeps its own value.
+Reconnect such sessions, or run `RESET spock.enable_ddl_replication;` in
+them, before you resume schema changes.
 
 ## Final Verification
 
