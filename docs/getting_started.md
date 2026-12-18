@@ -410,8 +410,8 @@ warning is expected; `ALTER SYSTEM` changes only the node it runs on.
 
 These settings enable the following features:
 
-- Automatic replication of DDL statements through the default replication
-    set.
+- Automatic replication of DDL statements through the `default_insert_only`
+    replication set.
 - Automatic addition of new tables to replication sets; tables with
     primary keys are added to the default set, and tables without primary
     keys are added to the default_insert_only set.
