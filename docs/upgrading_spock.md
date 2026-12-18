@@ -223,11 +223,13 @@ ALTER SYSTEM SET spock.enable_ddl_replication = on;
 SELECT pg_reload_conf();
 ```
 
-You don't need to restart the server, because a reload applies the change.
-The reload doesn't change a session that ran
-`SET spock.enable_ddl_replication = off`; that session keeps its own value.
-Reconnect such sessions, or run `RESET spock.enable_ddl_replication;` in
-them, before you resume schema changes.
+You don't need to restart the server, because a reload applies the change. The
+reload doesn't change a session that ran `SET spock.enable_ddl_replication =
+off`; that session keeps its own value. Reconnect such sessions, or run `RESET
+spock.enable_ddl_replication;` in them, before you resume schema changes. Then,
+in a new session, run `SHOW spock.enable_ddl_replication;` and confirm that it
+returns `on`; a role or database setting that turns it off applies again after
+a reconnect or `RESET`, so remove that setting if you find one.
 
 ## Final Verification
 
