@@ -176,11 +176,14 @@ hot_standby_feedback = on
 ```
 
 If you created the standby with `pg_basebackup -R`, its
-`postgresql.auto.conf` sets `primary_conninfo` without `dbname`, and that
-value overrides `postgresql.conf`. Remove the line from
-`postgresql.auto.conf`, or add `dbname` to it, and then reload the standby's
-configuration; otherwise the standby logs `replication slot synchronization
-requires "dbname" to be specified in "primary_conninfo"`.
+`postgresql.auto.conf` sets `primary_conninfo`, and that value overrides
+`postgresql.conf`. The generated value includes `dbname` only when the backup
+connection named a database (for example, `-d "dbname=<dbname>"`). Run
+`SHOW primary_conninfo;` on the standby; if the value has no `dbname`, add
+`dbname=<dbname>` to the generated line in `postgresql.auto.conf`, keeping its
+other options (such as `sslmode`), and then reload the standby's
+configuration. Without `dbname`, the standby logs `replication slot
+synchronization requires "dbname" to be specified in "primary_conninfo"`.
 
 ### 4. Verify slot synchronization
 
@@ -435,7 +438,8 @@ used as an output plugin unless it is listed there, and the default excludes
 member without this setting looks healthy while it is a replica and then fails
 to serve replication the moment it is promoted — the failure surfaces during a
 switchover, which is the worst time to find it. It is `PGC_SUSET`, so Patroni
-reloads it without a restart.
+reloads it without a restart. If the members already list other plugins, keep
+them and add `spock_output` to the list.
 
 Do not set it on a release that predates the fix: an unrecognised parameter
 stops the server from starting, and pushing one through the DCS stops *every*

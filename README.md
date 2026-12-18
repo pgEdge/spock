@@ -124,9 +124,9 @@ You will need to build the Spock extension on a patched PostgreSQL source tree t
 
    `export PATH=/path/to/pg/bin:$PATH`
 
-6. Next, move into the `spock` directory, run `make`, and then install Spock. If Postgres is installed in a directory you can't write to, use `sudo`, and pass `PG_CONFIG` because `sudo` resets `PATH`:
+6. Next, move into the `spock` directory, run `make`, and then install Spock. Pass the same `PG_CONFIG` to both commands; an exported `PG_CONFIG` otherwise overrides the one on your `PATH` for `make`. If Postgres is installed in a directory you can't write to, use `sudo` for the install, which resets `PATH`:
 
-   `cd spock && make && sudo make install PG_CONFIG=$(command -v pg_config)`
+   `cd spock && make PG_CONFIG=$(command -v pg_config) && sudo make install PG_CONFIG=$(command -v pg_config)`
 
 7. Then, update your Postgres `postgresql.conf` file with the following
    settings. Spock requires `track_commit_timestamp = on`; the server doesn't

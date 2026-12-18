@@ -88,13 +88,14 @@ export PATH=/path/to/pg/bin:$PATH
 ```
 
 Then, move into the `spock` directory, and use a build process much like
-any other Postgres extension. If Postgres is installed in a directory that
-you can't write to, run `make install` with `sudo`; because `sudo` resets
-`PATH`, pass `PG_CONFIG` to it:
+any other Postgres extension. Pass the same `PG_CONFIG` to `make` and
+`make install`; an exported `PG_CONFIG` otherwise overrides the one on your
+`PATH` for `make`. If Postgres is installed in a directory that you can't
+write to, run `make install` with `sudo`, which resets `PATH`:
 
 ```bash
 cd spock
-make
+make PG_CONFIG=$(command -v pg_config)
 sudo make install PG_CONFIG=$(command -v pg_config)
 ```
 
@@ -159,7 +160,8 @@ per-cluster recommendations before going to production.
 
 Set `output_plugin_libraries` only if your server supports that parameter
 (PostgreSQL 15.19, 16.15, 17.11, 18.6, 19.0, and later minor releases); see
-[Configuring Spock](configuring.md).
+[Configuring Spock](configuring.md). If the parameter already lists other
+plugins, keep them and add `spock_output` to the list.
 
 Note on replication origin states:
 
@@ -188,6 +190,9 @@ $ sudo systemctl status postgresql-18
      Loaded: loaded (/usr/lib/systemd/system/postgresql-18.service; enabled; preset: disabled)
      Active: active (running) since Wed 2026-02-11 11:44:11 EST; 7s ago
 ```
+
+The example shows the Enterprise Linux service name. On Ubuntu or Debian,
+the service for the `18/main` cluster is `postgresql@18-main`.
 
 Then, connect to the psql command line, and create the spock extension:
 
