@@ -1,17 +1,17 @@
-# spock.sub_enable
+## NAME
 
-The `spock.sub_enable()` function enables a subscription. Replication workers
-then resume normal processing for that subscription.
+`spock.sub_enable()`
 
-## Synopsis
+### SYNOPSIS
 
 ```sql
 spock.sub_enable(subscription_name name, immediate boolean)
 ```
 
-## Description
+### DESCRIPTION
 
-The `spock.sub_enable()` function enables a subscription.
+The `spock.sub_enable()` function enables a subscription. Replication workers
+then resume normal processing for that subscription.
 
 This fails if another subscription on this node already has origin
 forwarding active; see
@@ -38,24 +38,25 @@ being added to a cluster, let the add-node procedure create the slot
 instead. Because of this check, enabling such a subscription also fails if
 the provider cannot be reached.
 
-## Arguments
+### ARGUMENTS
 
 The function accepts the following arguments:
 
 - `subscription_name` - The name of an existing subscription.
-- `immediate` - If `true`, the subscription is started immediately; otherwise
-  the subscription will be started only at the end of the current transaction.
-  The default is `false`.
+- `immediate` - If `true`, the function raises an error when it is called
+  inside a transaction block; it doesn't start the subscription any sooner.
+  In either case, the subscription starts after the current transaction
+  commits. The default is `false`.
 
-## Example
+### EXAMPLE
 
 In the following example, the `spock.sub_enable()` function enables a
 subscription named `sub_n1_n2`:
 
 ```sql
-SELECT spock.sub_enable('sub_n1_n2');
+postgres=# SELECT spock.sub_enable('sub_n1_n2');
  sub_enable
--------------
+------------
  t
 (1 row)
 ```

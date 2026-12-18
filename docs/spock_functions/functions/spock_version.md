@@ -4,11 +4,13 @@
 
 ### SYNOPSIS
 
-`spock.spock_version ()`
+```sql
+spock.spock_version ()
+```
 
 ### DESCRIPTION
 
-Returns the Spock version in a human-readable major/minor form (for example, `5.0.5`).
+Returns the Spock version in a human-readable major/minor form (for example, `6.0.0`).
 
 ### EXAMPLE
 
@@ -16,6 +18,6 @@ Returns the Spock version in a human-readable major/minor form (for example, `5.
 postgres=# SELECT spock.spock_version();
  spock_version
 ---------------
- 5.0.5
+ 6.0.0
 (1 row)
 ```

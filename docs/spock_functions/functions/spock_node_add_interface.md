@@ -5,7 +5,9 @@
 
 ### SYNOPSIS
 
+```sql
 spock.node_add_interface (node_name name, interface_name name, dsn text)
+```
 
 ### RETURNS
 
@@ -28,25 +30,21 @@ describes how other nodes should connect to this node.
 This function writes metadata into the Spock catalogs but does not modify
 PostgreSQL server configuration or networking settings.
 
-This command must be executed by a superuser.
+Spock doesn't check for superuser privileges in this function. Any role with
+`USAGE` on schema `spock` can call it; by default, only superusers have that
+privilege.
 
 ### ARGUMENTS
 
-node_name
+The function accepts the following arguments:
 
-    The name of an existing Spock node.
-
-interface_name
-
-    A unique name for this interface on the node.
-
-dsn
-
-    A PostgreSQL connection string that other nodes will use to connect to
-    this node. The user in this string should equal the OS user. This
-    connection string should be reachable from outside and match the one used
-    later in the sub-create command. For example: host=10.1.2.5 port=5432
-    user=rocky
+- `node_name` - The name of an existing Spock node.
+- `interface_name` - A unique name for this interface on the node.
+- `dsn` - A PostgreSQL connection string that other nodes will use to connect
+  to this node. The user in this string should equal the OS user. This
+  connection string should be reachable from outside and match the one used
+  later in the sub-create command. For example: host=10.1.2.5 port=5432
+  user=rocky
 
 ### EXAMPLE
 
@@ -54,10 +52,11 @@ The following example adds an interface named private_net that uses the
 connection string defined in the last argument of the function call
 ('host=10.0.0.10 port=5432 dbname=postgres'):
 
-    postgres=# SELECT spock.node_add_interface('n1', 'private_net',
-        'host=10.0.0.10 port=5432 dbname=postgres');
-
-    node_add_interface
-        --------------------
-                 1239112588
-        (1 row)
+```sql
+postgres=# SELECT spock.node_add_interface('n1', 'private_net',
+    'host=10.0.0.10 port=5432 dbname=postgres');
+ node_add_interface
+--------------------
+         1239112588
+(1 row)
+```

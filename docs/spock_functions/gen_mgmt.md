@@ -5,11 +5,11 @@ You can use the following settings to manage your replication clusters.
 | Command  | Description
 |----------|-------------
 | [spock.get_country](functions/spock_get_country.md) | Returns the country code configured for the node. |
-| [spock_max_proto_version](functions/spock_max_proto_version.md) | Returns the maximum protocol version supported by Spock. Defined in the public schema so invoked without the `spock.` prefix. |
-| [spock_min_proto_version](functions/spock_min_proto_version.md) | Returns the minimum protocol version supported by Spock. Defined in the public schema, so invoked without the `spock.` prefix. |
+| [spock_max_proto_version](functions/spock_max_proto_version.md) | Returns the maximum protocol version supported by Spock. |
+| [spock_min_proto_version](functions/spock_min_proto_version.md) | Returns the minimum protocol version supported by Spock. |
 | [spock.node_info](functions/spock_node_info.md) | Returns information about the local Spock node. |
-| [spock_version](functions/spock_version.md) | Returns the version string of the Spock extension. Defined in the public schema so invoked without the `spock.` prefix. |
-| [spock_version_num](functions/spock_version_num.md) | Returns the version number of Spock as an integer. Defined in the public schema so invoked without the `spock.` prefix. |
+| [spock_version](functions/spock_version.md) | Returns the version string of the Spock extension. |
+| [spock_version_num](functions/spock_version_num.md) | Returns the version number of Spock as an integer. |
 
 ## spock.get_country
 
@@ -17,15 +17,14 @@ Use `spock.get_country` to retrieve the country code configured for the node.
 
 `spock.get_country()`
 
-Returns the `spock.country` property that was set during node creation. You
-can modify the property after configuration; modification requires a server
-restart to apply the change.
+Returns the value of the `spock.country` configuration parameter, or `??`
+if it isn't set; the `country` argument of `spock.node_create` doesn't set
+it. You can change the parameter in the server configuration and apply the
+change with a configuration reload; a server restart isn't required.
 
-This function retrieves the value of the spock.country configuration
-parameter for the current session. The country code is typically used in
-multi-region or geo-distributed replication topologies to identify the
-geographic location of nodes and apply region-specific routing or filtering
-rules.
+The country code is typically used in multi-region or geo-distributed
+replication topologies to identify the geographic location of nodes and
+apply region-specific routing or filtering rules.
 
 This function takes no arguments.
 
@@ -34,12 +33,13 @@ This function takes no arguments.
 Use `spock_max_proto_version` to retrieve the maximum protocol version
 supported by Spock. 
 
-`spock_max_proto_version()`
+`spock.spock_max_proto_version()`
 
 Returns the maximum protocol version supported by the Spock extension.
 
-This function takes no arguments, and is defined in the public
-schema so must be invoked without the `spock.` prefix.
+This function takes no arguments. Like every Spock function, it's in the
+`spock` schema; call it as `spock.<function>()` unless `spock` is in your
+`search_path`.
 
 This function queries the Spock extension and returns the highest protocol
 version number it can use for replication communication. The protocol
@@ -57,12 +57,13 @@ different Spock releases.
 Use `spock_min_proto_version` to retrieve the minimum protocol version
 supported by Spock.
 
-`spock_min_proto_version()`
+`spock.spock_min_proto_version()`
 
 Returns the minimum protocol version supported by the Spock extension.
 
-This function takes no arguments, and is defined in the public
-schema so must be invoked without the `spock.` prefix.
+This function takes no arguments. Like every Spock function, it's in the
+`spock` schema; call it as `spock.<function>()` unless `spock` is in your
+`search_path`.
 
 This function queries the Spock extension and returns the lowest protocol
 version number it can use for replication communication. The protocol
@@ -90,28 +91,30 @@ This function takes no arguments.
 
 Use `spock_version` to retrieve the version string of the Spock extension.
 
-`spock_version()`
+`spock.spock_version()`
 
 Returns the version number of the Spock extension.
 
-This function takes no arguments, and is defined in the public
-schema so must be invoked without the `spock.` prefix.
+This function takes no arguments. Like every Spock function, it's in the
+`spock` schema; call it as `spock.<function>()` unless `spock` is in your
+`search_path`.
 
 This function queries the Spock extension and returns its version as a text
 string. The version string typically follows semantic versioning format
-(for example, "4.0.1" or "5.0.4").
+(for example, "6.0.0").
 
 ## spock_version_num
 
 Use `spock_version_num` to retrieve the version number of Spock as an
 integer. 
 
-`spock_version_num()`
+`spock.spock_version_num()`
 
 Returns the version number of the Spock extension as an integer.
 
-This function takes no arguments, and is defined in the public
-schema so must be invoked without the `spock.` prefix.
+This function takes no arguments. Like every Spock function, it's in the
+`spock` schema; call it as `spock.<function>()` unless `spock` is in your
+`search_path`.
 
 This function queries the Spock extension and returns its version encoded
 as an integer value. The integer format allows for easy version comparison
@@ -119,5 +122,5 @@ in SQL queries without string parsing.
 
 The integer typically represents the version in a format like XXYYZZ where
 XX is the major version, YY is the minor version, and ZZ is the patch
-version. For example, version 3.1.0 might be represented as 30100.
+version. For example, version 6.0.0 is represented as 60000.
 

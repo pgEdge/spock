@@ -4,7 +4,9 @@ spock.table_wait_for_sync()
 
 ### SYNOPSIS
 
+```sql
 spock.table_wait_for_sync (subscription_name name, relation regclass)
+```
 
 ### RETURNS
 
@@ -36,17 +38,28 @@ synchronization completes, so callers should ensure the subscription is
 actively processing and that there are no blocking issues preventing sync
 completion.
 
+The function raises an error if it runs in a transaction that uses the
+REPEATABLE READ or SERIALIZABLE isolation level, if the subscription is
+dropped while the function waits, or if the synchronization of the table
+fails while the table is set to stop on error. It also raises an error if
+the subscription has no synchronization status for the table, for example
+because the table was added to a replication set after the subscription
+was created and hasn't been synchronized.
+
 ### ARGUMENTS
 
-subscription_name
+The function accepts the following arguments:
 
-    The name of the subscription to monitor.
-
-relation
-
-    The name of the table to wait for, specified as a regclass (can
-    be schema-qualified).
+- `subscription_name` - The name of the subscription to monitor.
+- `relation` - The name of the table to wait for, specified as a regclass (can
+  be schema-qualified).
 
 ### EXAMPLE
 
-    SELECT spock.table_wait_for_sync('sub_n2_n1', 'public.mytable');
+```sql
+postgres=# SELECT spock.table_wait_for_sync('sub_n2_n1', 'public.mytable');
+ table_wait_for_sync
+---------------------
+
+(1 row)
+```

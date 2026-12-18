@@ -4,11 +4,17 @@ spock.repset_remove_partition()
 
 ### SYNOPSIS
 
+```sql
 spock.repset_remove_partition (parent regclass, partition regclass)
+```
 
 ### RETURNS
 
-The number of partitions removed from replication sets as an integer.
+An integer that counts each partition once for each replication set of the
+parent table that the function processed. When the partition parameter is
+NULL, the count includes partitions that were not members of the set. The
+function returns 0 if the parent table is not a partitioned table or is in
+no replication set.
 
 ### DESCRIPTION
 
@@ -29,26 +35,29 @@ Removing a partition from replication does not drop the partition table
 itself - it only removes the partition from the replication sets. The
 partition remains in the database and can still be accessed locally.
 
-The function returns the count of partitions that were actually removed
-from replication sets. If no partitions were removed (because they were not
-in any replication sets), it returns 0.
+If you name one partition, it must belong to every replication set that
+contains the parent; otherwise the function raises an error and removes
+nothing.
 
 This function modifies the Spock catalogs but does not modify any user data
 or PostgreSQL server configuration.
 
 ### ARGUMENTS
 
-parent
+The function accepts the following arguments:
 
-    The parent partitioned table whose partition(s) should be removed
-    from replication.
-
-partition
-
-    The specific partition to remove from replication. If NULL, all
-    partitions of the parent table are removed. Defaults to NULL.
+- `parent` - The parent partitioned table whose partition(s) should be removed
+  from replication.
+- `partition` - The specific partition to remove from replication. If NULL, all
+  partitions of the parent table are removed. Defaults to NULL.
 
 ### EXAMPLE
 
-    SELECT spock.repset_remove_partition('public.mytable',
-    'public.mytable_202012');
+```sql
+postgres=# SELECT spock.repset_remove_partition('public.mytable',
+'public.mytable_202012');
+ repset_remove_partition
+-------------------------
+                       1
+(1 row)
+```
