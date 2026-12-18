@@ -23,15 +23,16 @@ and a full re-sync of all subscriber tables.
 | 17 | Spock worker **or** native `sync_replication_slots` | Yields to native if enabled |
 | 18+ | Native `sync_replication_slots` (required) | Not registered |
 
-The mechanism changes with the version, but the requirement does not: a slot
-sync worker is running on every node of the cluster, primary and standby
-alike. It is started before the server knows which role it will hold, so on a
-primary it stays resident and idle, waking only to check whether the server
-has entered recovery. Spock's own worker is registered from
-`shared_preload_libraries` and occupies one `max_worker_processes` slot;
-PostgreSQL's native worker is a dedicated postmaster process outside that
-pool. Budget a worker for it on every node either way - see
-[Sizing Postgres Resources for Spock](sizing.md).
+On PostgreSQL 15 through 17, Spock registers its own worker from
+`shared_preload_libraries` on every node of the cluster, primary and standby
+alike, and the worker occupies one `max_worker_processes` slot. The worker
+starts before the server knows which role it will hold, so on a primary it
+stays resident and idle, waking only to check whether the server has entered
+recovery. On PostgreSQL 18 and later, Spock registers no worker; PostgreSQL's
+native slotsync worker runs only on a standby with
+`sync_replication_slots = on`, as a dedicated postmaster process outside the
+`max_worker_processes` pool. Budgeting one worker slot on every node works
+for every version - see [Sizing Postgres Resources for Spock](sizing.md).
 
 On **PostgreSQL 17+**, Spock marks every logical slot with the `FAILOVER` flag
 at creation time. This enables PostgreSQL's built-in slotsync worker to pick
@@ -67,8 +68,9 @@ Size these for your cluster rather than copying the numbers - see
 origins scale with the number of other nodes multiplied by the number of
 replicated databases in the instance, and `max_replication_slots` and
 `max_wal_senders` should be set to the same value. Note that a physical
-standby adds a slot to that value on the primary, and that a slot sync worker
-occupies one `max_worker_processes` slot on every node.
+standby adds a slot to that value on the primary, and that on PostgreSQL 15
+through 17, Spock's slot sync worker occupies one `max_worker_processes` slot
+on every node.
 
 On PostgreSQL 18, also size `max_active_replication_origins` (default 10) to at
 least the number of subscriptions this node applies - `(nodes - 1) x replicated
@@ -128,7 +130,7 @@ addition to the base settings.
 | `spock.pg_standby_slot_names` | primary | `''` | Physical slots that must confirm an LSN before logical replication advances. Optional. |
 | `spock.standby_slots_min_confirmed` | primary | `-1` | How many of those slots must confirm. `-1` means all. |
 | `spock.failover_slots_naptime` | standby | `1000` | Worker sleep between slot-sync passes, in ms (SIGHUP; range 1–3600000). |
-| `spock.failover_slots_feedback_naptime` | standby | `10000` | Shorter retry, in ms, while waiting for standby WAL feedback (SIGHUP; range 1–3600000). |
+| `spock.failover_slots_feedback_naptime` | standby | `10000` | Retry interval, in ms, while waiting for standby WAL feedback; takes effect only when lower than `spock.failover_slots_naptime` (SIGHUP; range 1–3600000). |
 | `spock.failover_slots_recreate_invalidated` | standby | `on` | Drop and recreate a synchronized slot whose copy was invalidated on the standby. `off` leaves it as it is and reports it once. PG15-17 only; ignored on PG17 with native slot sync and on PG18+ (SIGHUP). |
 | `spock.failover_slots_database` | standby | `''` | Database the worker connects to so it can decode each copy on the standby and give it a consistent snapshot. Off by default; without it, transactions can be lost after a promotion. PG16-17 only, ignored on PG18+; on PG16 it must be the slots' database (restart). |
 
@@ -172,6 +174,16 @@ primary_conninfo = 'host=<primary_host> port=5432 dbname=<dbname> user=replicato
 primary_slot_name = 'spock_standby_slot'
 hot_standby_feedback = on
 ```
+
+If you created the standby with `pg_basebackup -R`, its
+`postgresql.auto.conf` sets `primary_conninfo`, and that value overrides
+`postgresql.conf`. The generated value includes `dbname` only when the backup
+connection named a database (for example, `-d "dbname=<dbname>"`). Run
+`SHOW primary_conninfo;` on the standby; if the value has no `dbname`, add
+`dbname=<dbname>` to the generated line in `postgresql.auto.conf`, keeping its
+other options (such as `sslmode`), and then reload the standby's
+configuration. Without `dbname`, the standby logs `replication slot
+synchronization requires "dbname" to be specified in "primary_conninfo"`.
 
 ### 4. Verify slot synchronization
 
@@ -426,7 +438,8 @@ used as an output plugin unless it is listed there, and the default excludes
 member without this setting looks healthy while it is a replica and then fails
 to serve replication the moment it is promoted — the failure surfaces during a
 switchover, which is the worst time to find it. It is `PGC_SUSET`, so Patroni
-reloads it without a restart.
+reloads it without a restart. If the members already list other plugins, keep
+them and add `spock_output` to the list.
 
 Do not set it on a release that predates the fix: an unrecognised parameter
 stops the server from starting, and pushing one through the DCS stops *every*
@@ -576,7 +589,7 @@ primary it idles.
 | `spock.pg_standby_slot_names` | `''` | Physical slots that must confirm LSN before logical replication advances |
 | `spock.standby_slots_min_confirmed` | `-1` | How many slots from `pg_standby_slot_names` must confirm (`-1` = all) |
 | `spock.failover_slots_naptime` | `1000` | Worker sleep between slot-sync passes, in ms (SIGHUP; range 1–3600000) |
-| `spock.failover_slots_feedback_naptime` | `10000` | Shorter retry, in ms, while waiting for standby WAL feedback (SIGHUP; range 1–3600000) |
+| `spock.failover_slots_feedback_naptime` | `10000` | Retry interval, in ms, while waiting for standby WAL feedback; takes effect only when lower than `spock.failover_slots_naptime` (SIGHUP; range 1–3600000) |
 | `spock.failover_slots_recreate_invalidated` | `on` | Drop and recreate a synchronized slot whose copy was invalidated on the standby; `off` leaves it as it is and reports it once. PG15-17 only; ignored on PG17 with native slot sync and on PG18+ (SIGHUP) |
 | `spock.failover_slots_database` | `''` | Database the worker connects to so it can decode each copy on the standby and give it a consistent snapshot; off by default. PG16-17 only, ignored on PG18+; on PG16 the slots' database (restart) |
 
@@ -606,14 +619,19 @@ steps below run after the 6.0.0 binaries are installed.
 
 ### 1. Run the extension update
 
+Spock runs the extension update automatically when the node starts with the
+6.0.0 binaries; see
+[Restarting the Postgres Server](upgrading_spock.md#restarting-the-postgres-server).
+To run it yourself, use the following command in each database that has the
+extension:
+
 ```sql
 ALTER EXTENSION spock UPDATE TO '6.0.0';
 ```
 
-PostgreSQL walks the version chain (5.0.8 to 5.0.9 to 5.0.10 to 5.0.11 to
-5.0.12 to 5.0.13 to 5.0.14 to 5.0.15 to 6.0.0) and runs each step in order.
-The 5.0.15 to 6.0.0 step calls
-`spock.slot_enable_failover()` for you.
+PostgreSQL walks the version chain from the installed version (for example,
+5.0.14 to 5.0.15 to 6.0.0) and runs each step in order. The 5.0.15 to 6.0.0
+step calls `spock.slot_enable_failover()` for you.
 
 `spock.slot_enable_failover()` behaves as follows:
 
@@ -675,10 +693,10 @@ ORDER BY slot_name;
 ```sql
 SELECT pid, wait_event_type, wait_event, state
 FROM pg_stat_activity
-WHERE backend_type = 'slot sync worker';
+WHERE backend_type = 'slotsync worker';
 ```
 
-### Check spock worker is running (PG15/16)
+### Check spock worker is running (PG15-17)
 
 ```sql
 SELECT pid, application_name, state

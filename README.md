@@ -46,7 +46,7 @@
 
 ## Spock Multi-Master Replication for PostgreSQL - Prerequisites and Requirements
 
-The Spock extension provides multi-master replication for PostgreSQL versions 15, 16, 17, 18, and 19.  Take the following requirements into consideration as you design your cluster:
+The Spock extension provides multi-master replication for PostgreSQL versions 15, 16, 17, and 18, with preliminary support for PostgreSQL 19 (not for production use until PostgreSQL 19 is released). Take the following requirements into consideration as you design your cluster:
 
 * You will need to install the `Spock` extension on each node in your cluster.  If you're performing a major version upgrade, the old node can be running a recent version of pgLogical2 before upgrading it to become a Spock node.
 
@@ -108,25 +108,25 @@ For more information about the Spock extension's advanced functionality, visit t
 
 You will need to build the Spock extension on a patched PostgreSQL source tree to which you have applied version-specific `.diff` files from the `spock/patches/Postgres-version` directory. The high-level steps to build Postgres and the spock extension are:
 
-1. Get the [Postgres source](https://www.postgresql.org/docs/current/install-getsource.html).
+1. Install `git`, `patch`, Perl, and the Postgres build tools (`bison`, `flex`, and `pkg-config`), and get the [Postgres source](https://www.postgresql.org/docs/current/install-getsource.html).
 
-2. Copy the patch files to the base repository; the patches for each Postgres version are in a version-specific subdirectory of the [spock repo](https://github.com/pgEdge/spock/tree/main/patches).  Then, apply each patch, use the command:
-
-  `patch -p1 < path_to_patch/patch_name`
-
-   Note that you must apply the patches in the numerical order designated by their prefixes in the `spock` repository (for example, `pg16-015-patch-name`, then `pg16-020-patch-name`, then `pg16-025-patch-name`).
-
-3. `configure`, `make`, and `make install` the Postgres server as described in the [PostgreSQL documentation](https://www.postgresql.org/docs/current/install-make.html).
-
-4. When the build completes, add the location of your `pg_config` file to your `PATH` variable:
-
-  `export PATH=path_to_pg_config_file`
-
-5. Then, clone the `pgedge/spock` repository:
+2. In the Postgres source directory, clone the `pgedge/spock` repository:
 
    `git clone https://github.com/pgEdge/spock.git`
 
-6. Next, `make` and then `make install` spock.
+3. Apply every patch for your Postgres major version from the version-specific subdirectory of the [spock repo](https://github.com/pgEdge/spock/tree/main/patches), in the numerical order designated by their prefixes (for example, `pg16-015-attoptions.diff`, then `pg16-025-logical_commit_clock.diff`, then `pg16-030-per-subtrans-commit-ts.diff`). For PostgreSQL 18, for example:
+
+   `for p in spock/patches/18/*.diff; do patch -p1 < "$p"; done`
+
+4. `configure`, `make`, and `make install` the Postgres server as described in the [PostgreSQL documentation](https://www.postgresql.org/docs/current/install-make.html).
+
+5. When the build completes, add the directory that contains your `pg_config` file to your `PATH` variable:
+
+   `export PATH=/path/to/pg/bin:$PATH`
+
+6. Next, move into the `spock` directory, run `make`, and then install Spock. Pass the same `PG_CONFIG` to both commands; an exported `PG_CONFIG` otherwise overrides the one on your `PATH` for `make`. If Postgres is installed in a directory you can't write to, use `sudo` for the install, which resets `PATH`:
+
+   `cd spock && make PG_CONFIG=$(command -v pg_config) && sudo make install PG_CONFIG=$(command -v pg_config)`
 
 7. Then, update your Postgres `postgresql.conf` file with the following
    settings. Spock requires `track_commit_timestamp = on`; the server doesn't
@@ -290,5 +290,6 @@ You cannot roll back an upgrade because of changes to the catalog tables; before
 
 Then, to upgrade the version of spock that you use to manage your replication cluster, you can remove, build, and upgrade the spock extension like you would any other [PostgreSQL extension](https://www.postgresql.org/docs/17/extend-extensions.html#EXTEND-EXTENSIONS-UPDATES).
 
+You don't need to run `ALTER EXTENSION spock UPDATE` yourself. When the server restarts with the new Spock library, Spock runs it automatically in each database where the extension is installed. For details, see [Upgrading a Spock Installation](docs/upgrading_spock.md).
 
 To review the spock license, see the [PostgreSQL License](LICENSE.md).

@@ -9,89 +9,61 @@ Before you begin, ensure you have met the following prerequisites:
 - You must have administrative access to both nodes.
 - A basic familiarity with PostgreSQL and command-line operations is required.
 
-The installation process follows these steps.
+The installation process follows these steps:
 
-1. Add the pgEdge repository and install pgEdge Postgres with Spock.
-2. Configure PostgreSQL parameters for logical replication.
-3. Create the Spock extension on both nodes.
-4. Set up node definitions and bidirectional subscriptions.
-5. Enable automatic DDL replication across the cluster.
-6. Test the cluster to verify bidirectional replication works correctly.
+1. [Configuring the pgEdge Repository](#configuring-the-pgedge-repository).
+2. [Installing Postgres and Spock](#installing-postgres-and-spock), or
+   [Installing from Source](#installing-from-source-alternative-path).
+3. [Configuring PostgreSQL for Spock Replication](#configuring-postgresql-for-spock-replication).
+4. [Creating the Spock Extension](#creating-the-spock-extension).
+5. [Creating Nodes and Configuring Replication](#creating-nodes-and-configuring-replication),
+   including automatic DDL replication.
+6. [Verifying the Cluster](#verifying-the-cluster).
+7. [Testing Replication](#testing-replication).
 
-## Install pgEdge Enterprise Postgres (Recommended Path)
+## <a name="install-pgedge-enterprise-postgres-recommended-path"></a>Installing pgEdge Enterprise Postgres (Recommended Path)
 
 This section describes how to install pgEdge Enterprise Postgres with
-Spock using the pgEdge repository.
+Spock on each node from the pgEdge repository.
 
-First, on each node, add the pgEdge repository to your system. 
+### Configuring the pgEdge Repository
 
-For RHEL/Rocky Linux/AlmaLinux 10, first install EPEL:
+Spock's packages come from the pgEdge package repository. Access to the
+repository requires a
+[client certificate](https://docs.pgedge.com/enterprise/#obtaining-and-installing-a-repository-certificate)
+from pgEdge; each node must register for its own certificate. Configure the
+repository and install the certificate on each node by following the steps
+in the pgEdge Enterprise Postgres documentation:
 
-```bash
-sudo dnf -y install https://dl.fedoraproject.org/pub/epel/epel-release-latest-10.noarch.rpm
-```
+- For RHEL, Oracle Linux, AlmaLinux, and Rocky Linux, see
+  [Configuring the Repository on Enterprise Linux](https://docs.pgedge.com/enterprise/el/configure-repo/).
+- For Debian and Ubuntu, see
+  [Configuring the Repository on Debian and Ubuntu](https://docs.pgedge.com/enterprise/debian/configure-repo/).
 
-On RHEL 10, also enable the CodeReady Builder repository:
+The documentation details the platform requirements, disabling the PGDG
+repository, installing the repository package, and requesting and installing
+the certificate.
 
-```bash
-sudo subscription-manager repos --enable codeready-builder-for-rhel-10-$(arch)-rpms
-```
+### Installing Postgres and Spock
 
-On Rocky Linux 10 or AlmaLinux 10, enable the equivalent CRB repository instead:
-
-```bash
-sudo dnf config-manager --set-enabled crb
-```
-
-Version-specific commands for RHEL, OEL, Alma, and Rocky are available in the 
-[pgEdge Enterprise Postgres documentation](https://docs.pgedge.com/enterprise/el/configure-repo/).
-
-For Ubuntu/Debian:
-
-Before configuring local access to the pgedge repository, you should ensure that your system does 
-not contain any community Postgres packages. Then, install the platform-specific prerequisites 
-for your system with the commands:
-
-```bash
-sudo apt-get update
-sudo apt-get install -y curl
-sudo apt-get install -y gnupg2
-sudo apt-get install -y lsb-release
-```
-
-Then, create the repository with the commands:
-
-```bash
-sudo curl -sSL https://apt.pgedge.com/repodeb/pgedge-release_latest_all.deb -o /tmp/pgedge-release.deb
-sudo dpkg -i /tmp/pgedge-release.deb
-sudo rm -f /tmp/pgedge-release.deb
-sudo apt update
-```
-
-!!! note
-
-    For detailed information about using the pgEdge repository, see the 
-    [pgEdge Enterprise Postgres documentation](https://docs.pgedge.com/enterprise/).
-
-
-After creating the repository, install your preferred PostgreSQL version.
-The examples use PostgreSQL 18. If you switch to 15, 16, 17, or 19, update every versioned package, path, and service name in the snippets below.
+After the repository is enabled, install your preferred PostgreSQL version.
+The examples use PostgreSQL 18. If you switch to 15, 16, 17, or 19, update
+every versioned package, path, and service name in the snippets below.
 
 For RHEL/Rocky Linux/AlmaLinux:
 
 ```bash
-sudo dnf install -y pgedge-postgres18-server pgedge-postgres18-contrib pgedge-spock50_18
+sudo dnf install -y pgedge-postgresql18-server pgedge-postgresql18-contrib pgedge-spock60_18
 ```
 
 For Ubuntu/Debian:
 
 ```bash
-sudo apt install -y pgedge-postgresql-18 pgedge-postgresql-18-spock50
+sudo apt-get install -y pgedge-postgresql-18 pgedge-postgresql-18-spock60
 ```
 
-On each node, initialize the PostgreSQL database cluster.
-
-For RHEL/Rocky Linux/AlmaLinux:
+On Enterprise Linux, initialize the PostgreSQL database cluster and start
+the service on each node:
 
 ```bash
 sudo /usr/pgsql-18/bin/postgresql-18-setup initdb
@@ -99,12 +71,12 @@ sudo systemctl enable postgresql-18
 sudo systemctl start postgresql-18
 ```
 
-For Ubuntu/Debian:
+On Ubuntu or Debian, the package creates and starts the cluster
+automatically. To confirm that the cluster is running, use the following
+command:
 
 ```bash
-sudo /usr/lib/postgresql/18/bin/initdb -D /var/lib/postgresql/18/data
-sudo systemctl enable postgresql-18
-sudo systemctl start postgresql-18
+sudo pg_lsclusters
 ```
 
 In the following example, the `psql` command connects to PostgreSQL to
@@ -114,7 +86,7 @@ verify the installation:
 sudo -u postgres psql -U postgres -p 5432
 ```
 
-Once connected, confirm that you can see the configuration file locations.
+After you connect, confirm that you can see the configuration file locations.
 
 In the following example, the `SHOW` commands display the PostgreSQL
 configuration file locations:
@@ -139,80 +111,101 @@ postgres=# SHOW hba_file;
 (1 row)
 ```
 
-The pgEdge Enterprise Postgres installation automatically includes the
-following components:
+On Ubuntu and Debian, the data directory is `/var/lib/postgresql/18/main`, and
+`postgresql.conf` and `pg_hba.conf` are in `/etc/postgresql/18/main/`.
 
-- The latest minor version of your chosen Postgres version.
-- The Spock extension (pre-installed, ready to enable).
-- Spock functions and procedures.
-- ACE consistency monitoring.
-- Snowflake sequences.
-- pgBackRest for simplified backup and restore.
-- LOLOR large object support.
-- Management tools for active-active distributed clusters.
+These packages install PostgreSQL and Spock. Other pgEdge components, such as
+ACE, Snowflake sequences, LOLOR, and pgBackRest, are separate packages: install
+them individually, or install the `pgedge-enterprise-all_18` package
+(`pgedge-enterprise-all-18` on Ubuntu and Debian) to get every component.
 
-## Install from Source (Alternative Path)
+## Installing from Source (Alternative Path)
 
-If you need to build Spock from source instead of using pgEdge Enterprise
+If you prefer to build Spock from source instead of using pgEdge Enterprise
 Postgres, follow these steps.
 
-1. Download PostgreSQL source code from the [Postgres project](https://www.postgresql.org/ftp/source/)
+1. Install `git`, `patch`, Perl, and the PostgreSQL build tools (`bison`,
+    `flex`, and `pkg-config`); the PostgreSQL build uses Perl to regenerate
+    files that the Spock patches change. On Enterprise Linux, use the
+    following command:
+
+    ```bash
+    sudo dnf install -y bison flex patch git perl pkg-config
+    ```
+
+    On Ubuntu and Debian, use the following command:
+
+    ```bash
+    sudo apt-get install -y pkg-config bison flex patch git perl
+    ```
+
+2. Download PostgreSQL source code from the [Postgres project](https://www.postgresql.org/ftp/source/)
     and navigate to the source directory.
 
-2. Clone the Spock repository with the following command:
+3. Clone the Spock repository with the following command:
 
     ```bash
     git clone https://github.com/pgEdge/spock.git
     ```
 
-3. Apply the version-specific patches with the following command:
+4. Apply every patch for your PostgreSQL major version from
+    `spock/patches/<version>`, in order. In the following example, the command
+    applies the PostgreSQL 18 patches:
 
     ```bash
-    patch -p1 < spock/patches/version/patch_name
+    for p in spock/patches/18/*.diff; do patch -p1 < "$p"; done
     ```
 
-4. Configure, build, and install PostgreSQL as described in the
+5. Configure, build, and install PostgreSQL as described in the
     [Postgres documentation](https://www.postgresql.org/docs/current/installation.html).
 
-5. Add the `pg_config` file location to your PATH with this command:
+6. Add the directory that contains the `pg_config` file to your PATH with
+    this command:
 
     ```bash
-    export PATH=path_to_pg_config_file
+    export PATH=/path/to/pg/bin:$PATH
     ```
-
-6. Install the [jansson library](https://jansson.readthedocs.io/en/1.1/gettingstarted.html)
-    (required for Spock).
 
 7. Build and install Spock with the following commands:
 
     ```bash
     cd spock
-    make
-    make install
+    make PG_CONFIG=$(command -v pg_config)
+    sudo make install PG_CONFIG=$(command -v pg_config)
     ```
+
+    Pass the same `PG_CONFIG` to both commands; an exported `PG_CONFIG`
+    otherwise overrides the one on your `PATH` for `make`. If PostgreSQL is
+    installed in a directory you can write to, you can run `make install`
+    without `sudo`. With `sudo`, pass `PG_CONFIG`, because `sudo` resets
+    `PATH`.
 
 Repeat the installation process on both nodes.
 
 After building from source, use [initdb](https://www.postgresql.org/docs/18/app-initdb.html)
-to initialize a PostgreSQL cluster on each node.
+to initialize a PostgreSQL cluster on each node. The operating system user
+that runs `initdb` becomes the cluster's superuser. The examples in this
+guide connect as `postgres`, so run `initdb` as the `postgres` user, or use
+your user's name in place of `postgres` in the `psql -U` commands.
 
-## Configure PostgreSQL for Spock Replication
+## Configuring PostgreSQL for Spock Replication
 
 On each node, edit the `postgresql.conf` file and add the required
 parameters to the end of the file.
 
-In the following example, the configuration parameters enable logical
-replication and load the Spock extension:
+In the following example, the parameters enable logical replication, load
+the Spock extension, and turn on commit timestamps, which Spock requires to
+resolve conflicts:
 
-```sql
- wal_level = logical
+```ini
+wal_level = logical
 max_worker_processes = 20   # see the sizing guide
 max_replication_slots = 10  # two per subscriber, per replicated database,
                             # plus one per physical standby; 10 covers a
                             # four-node mesh replicating one database
 max_wal_senders = 10        # keep equal to max_replication_slots
 shared_preload_libraries = 'spock'
-track_commit_timestamp = on # needed for conflict resolution
+track_commit_timestamp = on
 listen_addresses = '*'
 output_plugin_libraries = 'pgoutput, test_decoding, spock_output'
                             # only on servers that have this parameter; see below
@@ -221,10 +214,11 @@ output_plugin_libraries = 'pgoutput, test_decoding, spock_output'
 !!! info "Sizing `max_worker_processes`"
 
     This parameter covers more than one worker per node: Spock runs a
-    supervisor, a slot sync worker (present on every node, primary or
-    standby), a manager for *every* connectable database in the instance
-    (including `postgres` and `template1`), an apply worker per subscription,
-    and a sync worker per subscription during table synchronization.
+    supervisor, a slot sync worker (on PostgreSQL 15 through 17, present on
+    every node, primary or standby), a manager for *every* connectable
+    database in the instance (including `postgres` and `template1`), an apply
+    worker per subscription, and a sync worker per subscription during table
+    synchronization.
     Subscriptions are created per database, so their count is the number of
     other nodes *multiplied by* the number of replicated databases. The pool
     is also shared with parallel query workers. See
@@ -232,14 +226,10 @@ output_plugin_libraries = 'pgoutput, test_decoding, spock_output'
 
 !!! note
 
-    Set `output_plugin_libraries` only if your server has that parameter — it
-    was added by a 2026 security fix and, without `spock_output` listed there,
-    logical decoding fails with `library "spock_output" may not be used as an
-    output plugin`. The check runs every time decoding starts, so it stops
-    established clusters after a minor-version upgrade too, and it applies to
-    every node. On older releases the parameter does not exist and setting it
-    stops the server from starting. See
-    [Configuring Spock](configuring.md) for how to check.
+    Set `output_plugin_libraries` only if your server supports that parameter
+    (PostgreSQL 15.19, 16.15, 17.11, 18.6, 19.0, and later minor releases); see
+    [Configuring Spock](configuring.md). If the parameter already lists other
+    plugins, keep them and add `spock_output` to the list.
 
 !!! note
 
@@ -255,19 +245,32 @@ output_plugin_libraries = 'pgoutput, test_decoding, spock_output'
       databases` in a full mesh - plus headroom.
 
 After modifying `postgresql.conf`, restart PostgreSQL using your
-OS-specific command.
+OS-specific command. For a source build, run
+`pg_ctl -D /path/to/data restart` as the user that owns the data directory,
+giving the full path with `sudo` (for example,
+`sudo -u postgres /path/to/pg/bin/pg_ctl -D /path/to/data restart`), because
+`sudo` resets `PATH`.
+For a package installation, use the following `systemctl` commands to
+restart and verify the PostgreSQL service.
 
-In the following example, the `systemctl` commands restart and verify
-the PostgreSQL service:
+On Enterprise Linux:
 
 ```bash
 sudo systemctl restart postgresql-18
 sudo systemctl status postgresql-18
 ```
 
+On Ubuntu or Debian, the service for the `18/main` cluster is
+`postgresql@18-main`:
+
+```bash
+sudo systemctl restart postgresql@18-main
+sudo systemctl status postgresql@18-main
+```
+
 Verify the service is active and running.
 
-On each node, modify the [`pg_hba.conf`](https://www.postgresql.org/docs/18/auth-pg-hba-conf.html)
+Then, on each node, modify the [`pg_hba.conf`](https://www.postgresql.org/docs/18/auth-pg-hba-conf.html)
 file to allow connections between the nodes.
 
 Add entries for both regular and replication connections. Replace
@@ -301,28 +304,34 @@ changes (no restart required):
 SELECT pg_reload_conf();
 ```
 
-## Create the Spock Extension
+## Creating the Spock Extension
 
 On each node, connect to PostgreSQL and create the Spock extension.
+
+In the following example, the `psql` command connects to PostgreSQL:
+
+```bash
+sudo -u postgres psql -U postgres -p 5432
+```
+
+For a source build, run `psql -U postgres -p 5432` without `sudo`, because
+`sudo` resets `PATH` and can't find the source build's `psql`.
 
 In the following example, the `CREATE EXTENSION` command creates the
 Spock extension:
 
 ```sql
-sudo -u postgres psql -U postgres -p 5432
-
 postgres=# CREATE EXTENSION spock;
 CREATE EXTENSION
-postgres=#
 ```
 
 !!! warning
 
     Spock uses the `spock` schema to provide replication functionality.
-    Do not delete, create, or modify files in the `spock` schema
+    Do not create, modify, or delete objects in the `spock` schema
     directly. Use Spock functions and procedures to manage replication.
 
-## Create Nodes and Configure Replication
+## Creating Nodes and Configuring Replication
 
 This section describes how to set up bidirectional replication between the two nodes.
 For this guide, the nodes are named `n1` and `n2`.
@@ -408,15 +417,23 @@ ALTER SYSTEM SET spock.include_ddl_repset = on;
 SELECT pg_reload_conf();
 ```
 
+If DDL replication is already on in your session, each `ALTER SYSTEM`
+command prints `WARNING: This DDL statement will not be replicated.` The
+warning is expected; `ALTER SYSTEM` changes only the node it runs on.
+
 These settings enable the following features:
 
-- DDL statements are automatically replicated through the default replication set.
-- New tables are automatically added to replication sets; tables with primary keys are added to the default set, and tables without primary keys are added to the default_insert_only set.
+- Automatic replication of DDL statements through the `default_insert_only`
+    replication set.
+- Automatic addition of new tables to replication sets; tables with
+    primary keys are added to the default set, and tables without primary
+    keys are added to the default_insert_only set.
 
-## Verify the Cluster
+## Verifying the Cluster
 
-On each node, use the following command to verify that nodes are properly
-configured.
+On each node, use the following commands to verify that nodes are properly
+configured. The examples use psql's expanded display; turn it on with `\x`
+before you run them.
 
 In the following example, the `SELECT` command displays the configured
 nodes:
@@ -427,7 +444,7 @@ SELECT * FROM spock.node;
 
 Expected output:
 
-```sql
+```
 postgres=# SELECT * FROM spock.node;
 -[ RECORD 1 ]----
 node_id   | 26863
@@ -441,7 +458,6 @@ node_name | n1
 location  |
 country   |
 info      |
-
 ```
 
 Then, use the following command to verify that subscriptions are active
@@ -456,23 +472,33 @@ SELECT * FROM spock.sub_show_status();
 
 Expected output:
 
-```sql
- postgres=# SELECT * FROM spock.sub_show_status();
--[ RECORD 1 ]-----+--------------------------------------------------------------------
-subscription_name | sub_n1
+```
+postgres=# SELECT * FROM spock.sub_show_status();
+-[ RECORD 1 ]-----+--------------------------------------------
+subscription_name | sub_n1_n2
 status            | replicating
 provider_node     | n2
-provider_dsn      | host=192.168.105.11 dbname=postgres user=postgres password=password
-slot_name         | spk_postgres_n2_sub_n1
+provider_dsn      | host=192.168.105.11 port=5432 dbname=postgres
+slot_name         | spk_postgres_n2_sub_n1_n2
 replication_sets  | {default,default_insert_only,ddl_sql}
 forward_origins   |
 ```
 
 The `status` field should display `replicating`.
 
-## Test Replication
+## Testing Replication
 
 Perform a simple replication test using the following steps.
+
+!!! note
+
+    For tables that both nodes write to, use a
+    [Snowflake sequence](managing/snowflake.md) for the key. A sequence added
+    to a replication set replicates only from the node where you add it, here
+    n1 to n2, so if both nodes insert for long enough, n1 reaches values that
+    n2 has already used. This test uses a replicated sequence because it's
+    quicker to set up. Spock also replicates sequence values in batches, so
+    the `id` that n2 assigns can be higher than the expected output shows.
 
 1. On n1, create a test table with the following commands:
 
@@ -485,6 +511,15 @@ Perform a simple replication test using the following steps.
     INSERT INTO test (message) VALUES ('Hello from n1');
     ```
 
+    Then add the table's sequence to the replication set, so that n2 starts
+    from n1's sequence values. Automatic DDL replication adds the `test` table
+    to a replication set, but not the sequence that `SERIAL` creates; without
+    this command, the insert in step 3 fails with a duplicate key error:
+
+    ```sql
+    SELECT spock.repset_add_seq('default', 'test_id_seq', true);
+    ```
+
 2. On n2, verify the table exists and contains the data with this query:
 
     ```sql
@@ -493,14 +528,22 @@ Perform a simple replication test using the following steps.
 
     Expected output:
 
-    ```sql
+    ```
     postgres=# SELECT * FROM test;
     -[ RECORD 1 ]------
     id      | 1
     message | Hello from n1
     ```
 
-3. On n2, insert a new row with the following command:
+3. Before you insert on n2, check that n2 has received the sequence; the
+    following query on n2 should return `t` in the `is_called` column. If it
+    returns `f`, wait a few seconds and run it again:
+
+    ```sql
+    SELECT last_value, is_called FROM test_id_seq;
+    ```
+
+    Then, on n2, insert a new row with the following command:
 
     ```sql
     INSERT INTO test (message) VALUES ('Hello from n2');
@@ -514,7 +557,7 @@ Perform a simple replication test using the following steps.
 
     Expected output:
 
-    ```sql
+    ```
     postgres=# SELECT * FROM test;
     -[ RECORD 1 ]------
     id      | 1
@@ -524,27 +567,36 @@ Perform a simple replication test using the following steps.
     message | Hello from n2
     ```
 
-Both messages should appear on both nodes, confirming that bidirectional replication is working.
-
-## Next Steps
-
-Your two-node Spock cluster is now operational. The following documents describe the next steps for configuring and managing the cluster.
-
-- The [Configuring Spock](configuring.md) document describes conflict resolution settings and advanced configuration options.
-- The [Spock Functions Reference](spock_functions/index.md) document provides detailed information about monitoring functions and replication management.
-- The [Managing DDL Replication](managing/spock_autoddl.md) document explains how to control automatic DDL replication behavior.
+Both messages should appear on both nodes, confirming that bidirectional
+replication is working.
 
 ## Troubleshooting
 
-If you encounter issues, review the following common problems and solutions.
+If you encounter issues, review the following common problems and
+solutions.
 
-- Check the `pg_hba.conf` entries and ensure the nodes can connect to each other if replication is not starting.
-- Verify that `max_replication_slots` and `max_wal_senders` are set to sufficient values when a subscription is stuck initializing. A subscription that is synchronizing needs a second slot and walsender on the provider in addition to those held by its apply stream; see [Sizing Postgres Resources for Spock](sizing.md).
-- If DDL is not replicating, confirm that the automatic DDL replication settings are enabled on both nodes.
-- If errors are not clear, review the PostgreSQL logs for detailed error messages.
+- If a subscription stays `initializing` or `down` and the provider's log shows
+  `library "spock_output" may not be used as an output plugin`, add
+  `spock_output` to `output_plugin_libraries` on every node; see
+  [Configuring PostgreSQL for Spock Replication](#configuring-postgresql-for-spock-replication).
+- If replication doesn't start, check the `pg_hba.conf` entries and make sure
+  the nodes can connect to each other.
+- If a subscription is stuck initializing, verify that
+  `max_replication_slots` and `max_wal_senders` are set to sufficient values.
+  A subscription that is synchronizing needs a second slot and walsender on
+  the provider in addition to those held by its apply stream; see
+  [Sizing Postgres Resources for Spock](sizing.md).
+- If DDL isn't replicating, confirm that the automatic DDL replication
+  settings are enabled on both nodes.
+- If an error isn't clear, review the PostgreSQL logs for detailed error
+  messages.
 
 For more information, see the following resources:
 
-- The [Spock Functions Reference](spock_functions/index.md) document provides detailed function documentation.
-- The [Advanced Configuration Options](configuring.md) document describes additional configuration parameters.
-- The [Managing DDL Replication](managing/spock_autoddl.md) document explains DDL replication features.
+- The [Using Advanced Configuration Options](configuring.md)
+  document describes conflict resolution settings and other configuration
+  parameters.
+- The [Function List](spock_functions/index.md) document describes the Spock
+  functions for monitoring and managing replication.
+- The [Using Automatic DDL Replication](managing/spock_autoddl.md) document
+  explains how to control automatic DDL replication.
