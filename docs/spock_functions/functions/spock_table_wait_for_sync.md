@@ -49,4 +49,8 @@ relation
 
 ### EXAMPLE
 
-    SELECT spock.table_wait_for_sync('sub_n2_n1', 'public.mytable');
+    postgres=# SELECT spock.table_wait_for_sync('sub_n2_n1', 'public.mytable');
+     table_wait_for_sync
+    ---------------------
+
+    (1 row)

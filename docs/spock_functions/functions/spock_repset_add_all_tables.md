@@ -9,10 +9,12 @@ synchronize_data boolean)
 
 ### RETURNS
 
-  - true if all tables were successfully added to the replication set.
+  - true when the call completes. The function skips unlogged and
+     temporary tables and system relations in the named schemas, so `true`
+     doesn't mean that every table was added.
 
-  - false if the call has invalid parameters, insufficient privileges, or
-    the operation fails.
+  - The function raises an error instead of returning false if the call has
+    invalid parameters or the operation fails.
 
 ### DESCRIPTION
 
@@ -24,14 +26,17 @@ are added; tables created afterward must be added separately using
 spock.repset_add_table().
 
 The synchronize_data parameter controls whether existing table data is
-immediately synchronized to subscribers. When set to true, a full table copy
-is initiated for each table on all subscribers subscribed to the replication
-set.
+immediately synchronized to subscribers. When set to true, Spock queues a
+copy of each table that the call adds, other than partitions, for the
+subscribers of the set; tables already in the set aren't copied again.
 
 This function writes metadata into the Spock catalogs to track which tables
 are part of the replication set.
 
-This command must be executed by a superuser.
+Spock doesn't check for superuser privileges when you run this command;
+access is controlled by privileges on schema `spock`. By default, only
+superusers and the role that created the extension can use that schema. You
+also need `USAGE` on each schema in `schema_names`.
 
 ### ARGUMENTS
 

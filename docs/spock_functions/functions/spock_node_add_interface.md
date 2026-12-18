@@ -28,7 +28,9 @@ describes how other nodes should connect to this node.
 This function writes metadata into the Spock catalogs but does not modify
 PostgreSQL server configuration or networking settings.
 
-This command must be executed by a superuser.
+Spock doesn't check for superuser privileges when you run this command;
+access is controlled by privileges on schema `spock`. By default, only
+superusers and the role that created the extension can use that schema.
 
 ### ARGUMENTS
 

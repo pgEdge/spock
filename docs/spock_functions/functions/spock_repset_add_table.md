@@ -16,7 +16,8 @@ spock.repset_add_table (
 ### RETURNS
 
     - true if the table was successfully added to the replication set.
-    - false if the table was already a member of the replication set.
+    - The function raises an error instead of returning false if the table
+      is already a member of the replication set or can't be added.
 
 ### DESCRIPTION
 
@@ -39,7 +40,9 @@ child partitions are automatically included in the replication set.
 This function writes metadata into the Spock catalogs and does not modify
 PostgreSQL configuration.
 
-This command must be executed by a superuser.
+Spock doesn't check for superuser privileges when you run this command;
+access is controlled by privileges on schema `spock`. By default, only
+superusers and the role that created the extension can use that schema.
 
 ### ARGUMENTS
 
@@ -74,29 +77,49 @@ include_partitions
 
 ### EXAMPLE
 
+Each example assumes that `public.accounts` isn't yet a member of
+`demo_repset`; adding a table that's already a member raises an error.
+
 The following command adds a table named public.accounts to the demo_repset 
 replication set with full replication:
 
-    SELECT spock.repset_add_table('demo_repset', 'public.accounts');
+    postgres=# SELECT spock.repset_add_table('demo_repset', 'public.accounts');
+     repset_add_table
+    ------------------
+     t
+    (1 row)
 
 The following command adds a table named public.accounts to the demo_repset 
 replication set, and synchronizes existing data:
 
-    SELECT spock.repset_add_table('demo_repset',
+    postgres=# SELECT spock.repset_add_table('demo_repset',
         'public.accounts',
         synchronize_data := true);
+     repset_add_table
+    ------------------
+     t
+    (1 row)
 
 The following command adds only specific columns (id and balance) from the
 public.accounts table to the demo_repset replication set, and filters the
 rows:
 
-    SELECT spock.repset_add_table('demo_repset',
+    postgres=# SELECT spock.repset_add_table('demo_repset',
         'public.accounts',
         columns := ARRAY['id','balance'],
         row_filter := 'balance > 0');
+     repset_add_table
+    ------------------
+     t
+    (1 row)
 
-**WARNING: Use caution when synchronizing data with a valid row filter.**
-Using `sync_data=true` with a valid `row_filter` is usually a one_time
-operation for a table. Executing it again with a modified `row_filter`
-won't synchronize data to subscriber. You may need to call
-`spock.alter_sub_resync_table()` to fix it.
+**WARNING: Use caution when synchronizing data with a valid row filter.** Using
+`synchronize_data=true` with a valid `row_filter` is usually a one-time
+operation for a table. To change the filter, remove the table with
+`spock.repset_remove_table()`, add it again with the new `row_filter`, and then
+call `spock.sub_resync_table()` on each subscriber. By default,
+`spock.sub_resync_table()` truncates the subscriber table with `CASCADE`, which
+also empties every table that references it, directly or through a chain of
+foreign keys, and Spock doesn't resynchronize those tables; rows that exist
+only on the subscriber are also lost, so copy any you need to keep before you
+resynchronize; see [spock.sub_resync_table](spock_sub_resync_table.md).

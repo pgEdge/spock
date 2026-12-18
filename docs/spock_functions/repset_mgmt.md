@@ -24,13 +24,13 @@ To create a replication set with Spock, connect to the server with psql and
 use the `spock.repset_create` command:
 
 ```sql
-SELECT spock.repset_create(replication_set_name, replicate_insert,
+SELECT spock.repset_create(set_name, replicate_insert,
     replicate_update, replicate_delete, replicate_truncate)
 ```
 
 Parameters include:
 
-- `replication_set_name` is the name of the replication set.
+- `set_name` is the name of the replication set.
 
 Use the four remaining parameters to specify the content type to replicate:
 
@@ -46,7 +46,7 @@ Use the four remaining parameters to specify the content type to replicate:
 For example, the following command:
 
 ```sql
-SELECT spock.repset_create(accts, true, true, true, false)
+SELECT spock.repset_create('accts', true, true, true, false);
 ```
 
 Adds a replication set named `accts` that replicates all statements except
@@ -58,43 +58,36 @@ To add a table to a replication set with Spock, connect to the server with
 psql and invoke the `spock.repset_add_table` command:
 
 ```sql
-SELECT spock.repset_add_table(replication_set_name, table_name, db_name,
-    synchronize_data, columns, row_filter, include_partitions, pg_version)
+SELECT spock.repset_add_table(set_name, relation, synchronize_data,
+    columns, row_filter, include_partitions)
 ```
 
 Parameters include:
 
-- `replication_set_name` is the name of an existing replication set.
-- `table_name` is the name or name pattern of the table(s) to be added to the
-  set (for example `*` for all tables or `public.*` for all tables in public
-  schema).
-- `db_name` is the name of the database in which the table resides.
+- `set_name` is the name of an existing replication set.
+- `relation` is the name or OID of the table to be added to the set. To add
+  all of the tables in a schema, use `spock.repset_add_all_tables`.
 - `synchronize_data` is a boolean value that instructs the server to
   synchronize table data on all related subscribers; the default is `false`.
 - `columns` specifies a list of columns to replicate.
 - use `row_filter` to provide a row filtering expression; this value defaults
-  to `None`.
+  to `NULL`.
 - `include_partitions` is a boolean value; specify `true` to include all
   partitions; the default is `true`.
-- `pg_version` is the PostgreSQL version; if you have only one version
-  installed, this will default to the installed version; if you have more
-  than one version installed, you should include the version on which the
-  replication set resides.
 
 For example, the following command:
 
 ```sql
-SELECT spock.repset_add_table(accts, payables, accounting)
+SELECT spock.repset_add_table('accts', 'payables');
 ```
 
-Adds a table named `payables` to a replication set named `accts` in the
-`accounting` database. Since no columns are specified, all columns will be
-replicated.
+Adds a table named `payables` to a replication set named `accts`. Since no
+columns are specified, all columns will be replicated.
 
 ## Removing a Table from a Replication Set
 
-To drop a replication set with Spock, connect to the server with psql and
-invoke the `spock.repset_remove_table` command:
+To remove a table from a replication set, connect to the server with psql
+and invoke the `spock.repset_remove_table` command:
 
 ```sql
 SELECT spock.repset_remove_table(set_name, relation)
@@ -108,7 +101,7 @@ Parameters include:
 For example, the following command:
 
 ```sql
-SELECT spock.repset_remove_table(accts, payables)
+SELECT spock.repset_remove_table('accts', 'payables');
 ```
 
 Removes a table named `payables` from a replication set named `accts`.
@@ -138,52 +131,63 @@ Parameters:
 Use `spock.repset_alter` to change the parameters of an existing replication
 set.
 
-`spock.repset_alter(set_name name, replicate_inserts bool,
-replicate_updates bool, replicate_deletes bool, replicate_truncate bool)`
+`spock.repset_alter(set_name name, replicate_insert bool,
+replicate_update bool, replicate_delete bool, replicate_truncate bool)`
 
 Parameters:
 
 - `set_name` is the name of an existing replication set that will be modified by this function.
-- `replicate_insert` is `true` if `INSERT` statements are replicated; the default is `true`.
-- `replicate_update` is `true` if `UPDATE` statements are replicated; the default is `true`.
-- `replicate_delete` is `true` if `DELETE` statements are replicated; the default is `true`.
-- `replicate_truncate` is `true` if `TRUNCATE` statements are replicated; the default is `true`.
+- `replicate_insert` is `true` if `INSERT` statements are replicated; the default is `NULL`, which leaves the setting unchanged.
+- `replicate_update` is `true` if `UPDATE` statements are replicated; the default is `NULL`, which leaves the setting unchanged.
+- `replicate_delete` is `true` if `DELETE` statements are replicated; the default is `NULL`, which leaves the setting unchanged.
+- `replicate_truncate` is `true` if `TRUNCATE` statements are replicated; the default is `NULL`, which leaves the setting unchanged.
 
 ### spock.repset_drop
 
 Use `spock.repset_drop` to remove the specified replication set.
 
-`spock.repset_drop(set_name text)`
+`spock.repset_drop(set_name name, ifexists bool)`
 
 Parameters:
 
 - `set_name` is the name of an existing replication set.
+- `ifexists` tells Spock not to raise an error if the replication set does
+  not exist when set to `true`; the default is `false`.
 
 ### spock.repset_add_table
 
 Use `spock.repset_add_table` to add a table to a replication set.
 
-`spock.repset_add_table(set_name name, relation regclass, sync_data boolean,
-columns text[], row_filter text)`
+`spock.repset_add_table(set_name name, relation regclass,
+synchronize_data boolean, columns text[], row_filter text,
+include_partitions boolean)`
 
 Parameters:
 
 - `set_name` is the name of an existing replication set.
 - `relation` is the name or OID of the table to be added to the set.
-- `sync_data` is `true` if the table data is to be synchronized on all
-  subscribers which are subscribed to the specified replication set; the
+- `synchronize_data` is `true` if the table data is to be synchronized on
+  all subscribers which are subscribed to the specified replication set; the
   default is `false`.
 - `columns` is the list of columns to replicate. Normally when all columns
   should be replicated, this will be set to `NULL` (the default).
 - `row_filter` is a row filtering expression; the default is `NULL` (no
   filtering).
+- `include_partitions` is `true` if all partitions of a partitioned table
+  are added; the default is `true`.
 
 !!! warning
     Use caution when synchronizing data with a valid row filter. Using
-    `sync_data=true` with a valid `row_filter` is usually a one-time
-    operation for a table. Executing it again with a modified `row_filter`
-    won't synchronize data to subscriber. You may need to call
-    `spock.alter_sub_resync_table()` to fix it.
+    `synchronize_data=true` with a valid `row_filter` is usually a one-time
+    operation for a table. To change the filter, remove the table with
+    `spock.repset_remove_table()`, add it again with the new `row_filter`, and
+    then call `spock.sub_resync_table()` on each subscriber. By default,
+    `spock.sub_resync_table()` truncates the subscriber table with `CASCADE`,
+    which also empties every table that references it, directly or through a
+    chain of foreign keys, and Spock doesn't resynchronize those tables; rows
+    that exist only on the subscriber are also lost, so copy any you need to
+    keep before you resynchronize; see
+    [spock.sub_resync_table](functions/spock_sub_resync_table.md).
 
 ### spock.repset_add_all_tables
 
@@ -191,7 +195,7 @@ Use `spock.repset_add_all_tables` to add all tables in the specified schemas
 to the replication set.
 
 `spock.repset_add_all_tables(set_name name, schema_names text[],
-sync_data boolean)`
+synchronize_data boolean)`
 
 Only existing tables are added; tables that will be created in the future
 will not be added automatically.
@@ -201,41 +205,45 @@ Parameters:
 - `set_name` is the name of an existing replication set.
 - `schema_names` is an array of names of existing schemas from which tables
   should be added.
-- `sync_data` instructs Spock to synchronize the table data on all nodes
-  which are subscribed to the given replication set when set to `true`; the
-  default is `false`.
+- `synchronize_data` instructs Spock to synchronize the data of each newly
+  added table, other than partitions, on all nodes which are subscribed to
+  the given replication set when set to `true`; the default is `false`.
 
 ### spock.repset_remove_table
 
 Use `spock.repset_remove_table` to remove a table from a replication set.
 
-`spock.repset_remove_table(set_name name, relation regclass)`
+`spock.repset_remove_table(set_name name, relation regclass,
+include_partitions boolean)`
 
 Parameters:
 
 - `set_name` is the name of an existing replication set.
 - `relation` is the name or OID of the table to be removed from the set.
+- `include_partitions` is `true` if all partitions of a partitioned table
+  are removed; the default is `true`.
 
 ### spock.repset_add_seq
 
 Use `spock.repset_add_seq` to add a sequence to a replication set.
 
-`spock.repset_add_seq(set_name name, relation regclass, sync_data boolean)`
+`spock.repset_add_seq(set_name name, relation regclass,
+synchronize_data boolean)`
 
 Parameters:
 
 - `set_name` is the name of an existing replication set.
 - `relation` is the name or OID of the sequence to be added to the set.
-- `sync_data` instructs Spock to synchronize the table data on all nodes
-  which are subscribed to the given replication set when set to `true`; the
-  default is `false`.
+- `synchronize_data` instructs Spock to synchronize the sequence value on
+  all nodes which are subscribed to the given replication set when set to
+  `true`; the default is `false`.
 
 ### spock.repset_add_all_seqs
 
 Use `spock.repset_add_all_seqs` to add all sequences from the given schemas.
 
 `spock.repset_add_all_seqs(set_name name, schema_names text[],
-sync_data boolean)`
+synchronize_data boolean)`
 
 Only existing sequences are added; any sequences that will be created in the
 future will not be added automatically.
@@ -245,8 +253,8 @@ Parameters:
 - `set_name` is the name of an existing replication set.
 - `schema_names` is an array of names of existing schemas from which tables
   should be added.
-- `sync_data` specify `true` to synchronize the sequence value immediately;
-  the default is `false`.
+- `synchronize_data` specify `true` to synchronize the value of each newly
+  added sequence; the default is `false`.
 
 ### spock.repset_remove_seq
 

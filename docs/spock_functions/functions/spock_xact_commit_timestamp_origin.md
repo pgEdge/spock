@@ -45,4 +45,8 @@ xid
 
 ### EXAMPLE
 
-    SELECT * FROM spock.xact_commit_timestamp_origin('12345'::xid);
+    postgres=# SELECT * FROM spock.xact_commit_timestamp_origin('12345'::xid);
+               timestamp           | roident
+    -------------------------------+---------
+     2026-12-16 14:53:39.429454+00 |       0
+    (1 row)

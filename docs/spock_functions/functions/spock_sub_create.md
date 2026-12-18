@@ -35,7 +35,9 @@ recommended; see the warning in
 This function writes metadata into the Spock catalogs and initiates a
 replication connection to the provider.
 
-This command must be executed by a superuser.
+Spock doesn't check for superuser privileges when you run this command;
+access is controlled by privileges on schema `spock`. By default, only
+superusers and the role that created the extension can use that schema.
 
 ### ARGUMENTS
 
@@ -51,8 +53,8 @@ provider_dsn
 
 replication_sets
 
-    An array of replication set names to subscribe to. Accepted values
-    are default, default_insert_only, ddl_sql.
+    An array of replication set names to subscribe to. Each set must exist
+    on the provider. The default is `{default,default_insert_only,ddl_sql}`.
 
 synchronize_structure
 
@@ -93,11 +95,26 @@ skip_schema
 
 ### EXAMPLE
 
-    SELECT spock.sub_create('sub_n2_n1',
-        'host=127.0.0.1 port=5432 dbname=postgres');
+The following examples show two ways to create a subscription named
+`sub_n2_n1`; run only one of them. The first example uses the default
+replication sets and options:
 
-    SELECT spock.sub_create('sub_n2_n1',
+    postgres=# SELECT spock.sub_create('sub_n2_n1',
+        'host=127.0.0.1 port=5432 dbname=postgres');
+     sub_create
+    ------------
+     1248781941
+    (1 row)
+
+The second example names the replication set and copies the provider's
+structure and data:
+
+    postgres=# SELECT spock.sub_create('sub_n2_n1',
         'host=10.0.0.10 port=5432 dbname=postgres',
         replication_sets := '{default}',
         synchronize_structure := true,
         synchronize_data := true);
+     sub_create
+    ------------
+     1248781941
+    (1 row)

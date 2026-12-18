@@ -1,6 +1,6 @@
 ## NAME
 
-`spock.repset-add-partition ()`
+`spock.repset_add_partition()`
 
 ### SYNOPSIS
 
@@ -14,8 +14,9 @@ spock.repset_add_partition (
   - 0 if the parent table is not a partitioned table or if all partitions
     are already in the replication sets.
 
-  - A positive integer indicating the count of partitions successfully
-    added to replication sets.
+  - A positive integer indicating the number of partition and replication
+    set pairs added. A partition added to two replication sets counts
+    twice.
 
 ### DESCRIPTION
 
@@ -33,7 +34,9 @@ partition are replicated.
 This function writes metadata into the Spock catalogs and does not modify
 PostgreSQL configuration.
 
-This command must be executed by a superuser.
+Spock doesn't check for superuser privileges when you run this command;
+access is controlled by privileges on schema `spock`. By default, only
+superusers and the role that created the extension can use that schema.
 
 ### ARGUMENTS
 

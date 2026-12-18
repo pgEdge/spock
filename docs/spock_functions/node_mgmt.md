@@ -39,7 +39,7 @@ and have a default of `null`.
 For example, the following command:
 
 ```sql
-SELECT spock.node_create(n1, ‘host=178.12.15.12 user=carol dbname=accounting’)
+SELECT spock.node_create('n1', 'host=178.12.15.12 user=carol dbname=accounting');
 ```
 
 Creates a node named `n1` that connects to the `accounting` database on
@@ -63,7 +63,7 @@ Parameters include:
 For example, the following command:
 
 ```sql
-SELECT spock.node_drop(n1, true)
+SELECT spock.node_drop('n1', true);
 ```
 
 Drops a node named `n1`. If the node does not exist, an error message will
@@ -77,7 +77,8 @@ You can add and remove nodes dynamically with the following SQL functions.
 
 Use `spock.node_create` to create a replication node.
 
-`spock.node_create(node_name name, dsn text)`
+`spock.node_create(node_name name, dsn text, location text, country text,
+info jsonb)`
 
 Parameters:
 
@@ -85,6 +86,8 @@ Parameters:
   database.
 - `dsn` is the connection string to the node. For nodes that are supposed to
   be providers, this should be reachable from the subscription nodes.
+- `location`, `country`, and `info` are optional labels for the node; the
+  default for each is `NULL`.
 
 ### spock.node_drop
 
@@ -106,7 +109,8 @@ Use `spock.node_add_interface` to add an additional interface to a node.
 `spock.node_add_interface(node_name name, interface_name name, dsn text)`
 
 When a node is created, the interface for it is also created using the `dsn`
-specified in the `create_node` command, and with the same name as the node.
+specified in the `spock.node_create` command, and with the same name as the
+node.
 This interface allows adding alternative interfaces with different connection
 strings to an existing node.
 

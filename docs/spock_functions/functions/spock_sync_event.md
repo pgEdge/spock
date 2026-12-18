@@ -6,7 +6,7 @@ replication stream and returns its Log Sequence Number (LSN).
 ## Synopsis
 
 ```sql
-spock.sync_event()
+spock.sync_event(transactional boolean DEFAULT false)
 ```
 
 ## Returns
@@ -21,9 +21,9 @@ replication stream and returns its LSN.
 
 This function inserts a special synchronization marker into the logical
 replication stream at the current write position. The returned LSN identifies
-this marker's location in the write-ahead log and can be used with functions
-like `spock.wait_slot_confirm_lsn()` to verify that subscribers have processed
-replication up to this point.
+this marker's location in the provider's write-ahead log. On a subscriber,
+pass the LSN to the `spock.wait_for_sync_event()` procedure to wait until the
+subscriber has received and applied replication up to this point.
 
 Synchronization events are useful for coordinating activities across multiple
 nodes in a replication topology. By creating a sync event on a provider and
@@ -38,7 +38,21 @@ This function modifies the replication stream by inserting a sync marker.
 
 ## Arguments
 
-The function takes no arguments.
+The function accepts the following argument:
+
+- `transactional` - If `false` (the default), Spock writes the marker
+  immediately, outside the calling transaction, so the marker persists even if
+  the transaction rolls back. If `true`, Spock writes the marker when the
+  calling transaction commits, in order with the transaction's changes.
+  `spock.wait_for_sync_event` can still return `true` before that transaction
+  commits, because any other transaction that changes data and commits later on
+  that provider also moves the subscriber past the marker's LSN. While the
+  transaction is open, other calls to `spock.sync_event` on that node wait
+  until it commits or rolls back. If the transaction rolls back, Spock discards
+  the marker; `spock.wait_for_sync_event` then returns `true` after the
+  subscriber applies a later transaction or non-transactional marker from that
+  provider, or returns `false` when its timeout expires. This argument was
+  added in Spock 5.0.7.
 
 ## Example
 

@@ -19,9 +19,10 @@ subscription on hold and disconnecting from the provider.
 The function accepts the following arguments:
 
 - `subscription_name` - The name of an existing subscription.
-- `immediate` - If `true`, the subscription is stopped immediately; otherwise
-  the subscription will be stopped only at the end of the current transaction.
-  The default is `false`.
+- `immediate` - If `true`, the function stops the subscription's apply
+  worker immediately, and raises an error when you call it inside a
+  transaction block; otherwise the subscription will be stopped only at the
+  end of the current transaction. The default is `false`.
 
 ## Example
 

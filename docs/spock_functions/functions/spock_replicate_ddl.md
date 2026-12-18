@@ -4,6 +4,12 @@ spock.replicate_ddl()
 
 ### SYNOPSIS
 
+The function has two forms: one takes a single DDL statement, and the other
+takes an array of statements and runs each one in turn.
+
+spock.replicate_ddl (command text, replication_sets text[], search_path text,
+role text)
+
 spock.replicate_ddl (command text[], replication_sets text[], search_path text,
 role text)
 
@@ -12,7 +18,8 @@ role text)
   - true if the DDL command was successfully executed and queued for
     replication.
 
-  - false if the command execution fails or replication queueing fails.
+  - The function raises an error instead of returning false if the command
+    execution or replication queueing fails.
 
 When called with a text array, returns a set of boolean values, one for
 each command in the array.

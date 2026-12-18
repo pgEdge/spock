@@ -12,12 +12,13 @@ The country code configured for the node as text, or `??` if not set.
 
 ### DESCRIPTION
 
-Returns the spock.country property that was set during node creation. You can
-modify the property after configuration; modification requires a server
-restart to apply the change.
+Returns the value of the `spock.country` configuration parameter. This
+parameter is unrelated to the `country` argument of `spock.node_create`. The
+default value is `??`, and you can change the parameter by reloading the
+server configuration.
 
 This function retrieves the value of the spock.country configuration
-parameter for the current session. The country code is typically used in
+parameter. The country code is typically used in
 multi-region or geo-distributed replication topologies to identify the
 geographic location of nodes and apply region-specific routing or filtering
 rules.
