@@ -270,7 +270,7 @@ sub dump_state {
         for my $q (
             "SELECT spock.spock_version()",
             "SELECT subscription_name, status, provider_node, slot_name FROM spock.sub_show_status()",
-            "SELECT sub_name, sub_enabled, sub_slot_name, sub_sync_structure, sub_sync_data FROM spock.subscription",
+            "SELECT sub_name, sub_enabled, sub_slot_name, sub_replication_sets FROM spock.subscription",
             "SELECT * FROM spock.local_sync_status",
             "SELECT external_id, remote_lsn, local_lsn FROM pg_replication_origin_status",
             "SELECT slot_name, active, confirmed_flush_lsn, restart_lsn FROM pg_replication_slots",
