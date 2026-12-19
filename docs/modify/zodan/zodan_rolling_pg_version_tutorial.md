@@ -21,11 +21,12 @@ on to the next node.
 
 In this tutorial, a three-node cluster running PostgreSQL 16 (`n1`,
 `n2`, `n3`) rolls forward to PostgreSQL 18, becoming `n1b`, `n2b`, and
-`n3b` in turn. The Spock version is not part of this rollout: `add_node`
-refuses a replacement node whose Spock major.minor version differs from
-any existing node's, so install the same Spock version on the
-replacement node, and move the cluster to a newer Spock version
-separately, as described in [Upgrading Spock](../../upgrading_spock.md).
+`n3b` in turn. `add_node` refuses a replacement node whose Spock
+major.minor version is older than any existing node's, so install the
+same or a newer Spock version on each replacement node. A newer one
+moves the cluster to that Spock version as part of the same rollout;
+otherwise move it separately, as described in [Upgrading
+Spock](../../upgrading_spock.md).
 
 !!! Warning
 
