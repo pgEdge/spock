@@ -148,6 +148,15 @@ CALL spock.add_node(
 The `spock.add_node` function executes the steps required to add a node to
 the cluster; a detailed explanation of the steps performed follows below.
 
+!!! note
+
+    If the cluster uses lolor, check after `spock.add_node()` returns that
+    the lolor tables are in the `default` replication set on the new node
+    before applications use large objects there. See [Check the lolor
+    Tables in the default Set on
+    n4](#check-the-lolor-tables-in-the-default-set-on-n4) and [Using LOLOR
+    to Manage Large Objects](../../managing/lolor.md).
+
 Should a problem occur during this process, you can source the
 `zodremove.sql` script and call the `spock.remove_node` procedure to
 remove the node or reverse partially completed steps. The
@@ -1307,6 +1316,36 @@ FROM spock.repset_diff(
     'host=127.0.0.1 dbname=inventory port=5435 user=pgedge password=1safepassword');
 -- Expected: no rows
 ```
+
+### Check the lolor Tables in the default Set on n4
+
+Skip this step if the lolor extension is not installed on n4. The lolor
+tables must be in the `default` replication set on every node. Check that
+they are in the set on n4:
+
+```sql
+-- On n4
+SELECT nspname, relname, set_name
+FROM spock.tables
+WHERE nspname = 'lolor';
+-- Each table must show default in set_name
+```
+
+If a lolor table is in no replication set, add it to `default` on n4:
+
+```sql
+-- On n4, for each lolor table missing from the set
+SELECT spock.repset_add_table('default', 'lolor.pg_largeobject');
+SELECT spock.repset_add_table('default', 'lolor.pg_largeobject_metadata');
+
+-- With lolor 2.0 and later, also add:
+SELECT spock.repset_add_table('default', 'lolor.pg_largeobject_description');
+```
+
+Confirm this on n4 before applications use large objects there. Otherwise,
+large objects created, changed or unlinked on n4 are not replicated to the
+other nodes. If lolor was not already configured on every node, add the
+same tables to `default` on each node that has the extension installed.
 
 ### Enable Disabled Subscriptions
 
