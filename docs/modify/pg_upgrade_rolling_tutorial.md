@@ -285,7 +285,7 @@ our example. Finish all steps for one node before starting the next.
     in the node-by-node procedure in [Upgrading
     Spock](../upgrading_spock.md). Finish the rollout on every node
     before adding a node with Zodan: `add_node` requires the new
-    node's Spock major.minor version to be the same as every existing
+    node's Spock version to be the same as or newer than every existing
     node's.
 
 5. Initialize a new data directory on the target PostgreSQL version.

@@ -46,6 +46,7 @@ test: 028_subscriber_failover_no_replay
 test: 033_zodan_lolor_add_node
 test: 039_no_replay_mode_leak
 test: 045_lsn_from_commit_ts
+test: 099_zodan_mixed_version
 
 # Regression tests
 test: 103_manager_worker_dboid_race

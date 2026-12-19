@@ -166,8 +166,10 @@ Before starting the node addition, check the Spock version on every node
 (n1, n2, n3, and n4):
 
 - Every node must run Spock 5.0.9 or later.
-- The major.minor version must be the same on every node; patch versions
-  may differ.
+- Patch versions may differ.
+- The new node may run a newer major.minor version than the existing
+  nodes (for example, a 5.1 node joining 5.0 nodes), but never an older
+  one.
 
 !!! info
 
