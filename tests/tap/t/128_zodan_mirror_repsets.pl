@@ -4,7 +4,8 @@ use Test::More;
 use lib '.';
 use lib 't';
 use SpockTest qw(create_cluster destroy_cluster system_or_bail system_maybe
-                 get_test_config cross_wire scalar_query);
+                 get_test_config cross_wire scalar_query
+                 log_offset log_since);
 
 # Z0DAN add_node must give the new node the source node's replication sets:
 # the set definitions, which tables are in which set, and each table's row
@@ -122,6 +123,17 @@ is($n1_sets,
 
 # --- The join ----------------------------------------------------------------
 
+# In Phase 10, n1 and n2 each subscribe to n3, which pauses n3's apply
+# workers while the slot is created on n3.  If the slots had to wait for
+# add_node's own transaction, which runs five seconds per node, a short pause
+# timeout on n3 would run out.  An apply worker that then commits makes the
+# subscription fail, but only if a change arrives in that window, so the
+# test looks for the timeout itself.
+ok(psql_ok(3, "ALTER SYSTEM SET spock.pause_timeout = 4")
+   && psql_ok(3, "SELECT pg_reload_conf()"),
+   'spock.pause_timeout is 4s on n3');
+my $n3_log_start = log_offset(3);
+
 system_or_bail("$PG/psql", '-X', '-p', $cfg->{node_ports}[2], '-d', $DB,
                '-v', 'ON_ERROR_STOP=1', '-f', '../../samples/Z0DAN/zodan.sql');
 pass('Z0DAN procedures loaded on n3');
@@ -130,6 +142,8 @@ my ($rc, $out) = psql_capture(3,
     "CALL spock.add_node('n1', '" . dsn(1) . "', 'n3', '" . dsn(3) . "', "
     . "true, 'CA', 'USA', '{}'::jsonb)");
 is($rc, 0, 'add_node of n3 succeeded') or diag($out);
+unlike(log_since(3, $n3_log_start), qr/apply worker pause timed out/,
+   'no apply worker pause on n3 ran out during the join');
 like($out, qr/Replication sets on n3 match n1/, 'add_node reports that the sets match');
 
 # --- The sets on n3 ------------------------------------------------------------
