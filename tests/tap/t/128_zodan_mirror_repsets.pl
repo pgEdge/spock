@@ -15,6 +15,10 @@ use SpockTest qw(create_cluster destroy_cluster system_or_bail system_maybe
 #     to the new node,
 #   - a table in no set on the source was replicated out of the new node,
 #   - row filters were lost.
+# add_node also refuses, before it changes anything, a new node that already
+# has a schema in which the source replicates tables or sequences the new
+# node lacks: Z0DAN would skip that schema, and the source's changes to them
+# would fail to apply on the new node.
 
 my $cfg  = get_test_config();
 my $PG   = $cfg->{pg_bin};
@@ -121,6 +125,34 @@ is($n1_sets,
    'default:mr_default:,default:mr_filtered:(id<100),mr_set:mr_custom:',
    'n1 memberships as set up');
 
+# mr_skip holds a table and a sequence that n1 replicates.  The names do not
+# start with mr_, so memberships() leaves them out.
+ok(psql_ok(1, "CREATE SCHEMA mr_skip; "
+             . "CREATE TABLE mr_skip.skip_t (id int PRIMARY KEY, v text); "
+             . "CREATE SEQUENCE mr_skip.skip_seq"),
+   'schema mr_skip with a table and a sequence created on n1');
+ok(psql_ok(1, "SELECT spock.repset_add_seq('default', 'mr_skip.skip_seq')"),
+   'mr_skip.skip_seq added to default on n1');
+
+# --- A schema the new node already has ----------------------------------------
+
+system_or_bail("$PG/psql", '-X', '-p', $cfg->{node_ports}[2], '-d', $DB,
+               '-v', 'ON_ERROR_STOP=1', '-f', '../../samples/Z0DAN/zodan.sql');
+pass('Z0DAN procedures loaded on n3');
+
+ok(psql_ok(3, "CREATE SCHEMA mr_skip"), 'n3 already has an empty schema mr_skip');
+my ($rc, $out) = psql_capture(3,
+    "CALL spock.add_node('n1', '" . dsn(1) . "', 'n3', '" . dsn(3) . "', "
+    . "true, 'CA', 'USA', '{}'::jsonb)");
+isnt($rc, 0, 'add_node refuses n3 while it has schema mr_skip');
+like($out, qr/schemas that already exist on new node n3: mr_skip\.skip_seq, mr_skip\.skip_t\./,
+     'the error names the table and the sequence in mr_skip');
+unlike($out, qr/Phase 2:/, 'add_node stopped before Phase 2');
+is(scalar_query(3, "SELECT count(*) FROM spock.node"), '0', 'n3 has no spock node');
+is(scalar_query(1, "SELECT count(*) FROM pg_replication_slots WHERE slot_name LIKE '%n3%'"),
+   '0', 'n1 has no slot for n3');
+ok(psql_ok(3, "DROP SCHEMA mr_skip"), 'mr_skip dropped on n3');
+
 # --- The join ----------------------------------------------------------------
 
 # In Phase 10, n1 and n2 each subscribe to n3, which pauses n3's apply
@@ -134,17 +166,22 @@ ok(psql_ok(3, "ALTER SYSTEM SET spock.pause_timeout = 4")
    'spock.pause_timeout is 4s on n3');
 my $n3_log_start = log_offset(3);
 
-system_or_bail("$PG/psql", '-X', '-p', $cfg->{node_ports}[2], '-d', $DB,
-               '-v', 'ON_ERROR_STOP=1', '-f', '../../samples/Z0DAN/zodan.sql');
-pass('Z0DAN procedures loaded on n3');
-
-my ($rc, $out) = psql_capture(3,
+($rc, $out) = psql_capture(3,
     "CALL spock.add_node('n1', '" . dsn(1) . "', 'n3', '" . dsn(3) . "', "
     . "true, 'CA', 'USA', '{}'::jsonb)");
 is($rc, 0, 'add_node of n3 succeeded') or diag($out);
 unlike(log_since(3, $n3_log_start), qr/apply worker pause timed out/,
    'no apply worker pause on n3 ran out during the join');
 like($out, qr/Replication sets on n3 match n1/, 'add_node reports that the sets match');
+is(scalar_query(3, "SELECT string_agg(rs.set_name || ':' || c.relname, ',' ORDER BY c.relname) "
+                 . "FROM (SELECT set_id, set_reloid AS oid FROM spock.replication_set_table "
+                 . "      UNION ALL SELECT set_id, set_seqoid FROM spock.replication_set_seq) m "
+                 . "JOIN spock.replication_set rs ON rs.set_id = m.set_id "
+                 . "JOIN spock.local_node ln ON rs.set_nodeid = ln.node_id "
+                 . "JOIN pg_class c ON c.oid = m.oid "
+                 . "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'mr_skip'"),
+   'default:skip_seq,default:skip_t',
+   'once mr_skip was gone, the join created and copied its table and sequence');
 
 # --- The sets on n3 ------------------------------------------------------------
 

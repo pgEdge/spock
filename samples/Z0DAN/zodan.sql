@@ -1944,6 +1944,61 @@ BEGIN
         END IF;
     END;
 
+    -- Check that the source replicates nothing in a schema that the new node
+    -- already has, unless the new node has that table or sequence too.  The
+    -- subscription from the source skips such schemas (skip_schema), so the
+    -- structure and data sync would not create those relations, Phase 8 could
+    -- not add them to the replication sets, and changes to them from the
+    -- source would fail to apply on the new node.  The schema list is the one
+    -- create_sub() puts into skip_schema.
+    DECLARE
+        new_schemas text[];
+        new_rels    text[];
+        skipped     text;
+    BEGIN
+        SELECT coalesce(array_agg(t.nspname), ARRAY[]::text[]) INTO new_schemas
+          FROM dblink(new_node_dsn,
+                   'SELECT schema_name FROM information_schema.schemata
+                     WHERE schema_name NOT IN (''information_schema'', ''pg_catalog'', ''pg_toast'', ''spock'', ''public'', ''lolor'')
+                       AND schema_name NOT LIKE ''pg_temp_%''
+                       AND schema_name NOT LIKE ''pg_toast_temp_%''') AS t(nspname text);
+
+        SELECT coalesce(array_agg(t.relname), ARRAY[]::text[]) INTO new_rels
+          FROM dblink(new_node_dsn, format(
+                   'SELECT quote_ident(n.nspname) || ''.'' || quote_ident(c.relname)
+                      FROM pg_catalog.pg_class c
+                      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                     WHERE n.nspname = ANY (%L::text[])
+                       AND c.relkind IN (''r'', ''p'', ''S'')', new_schemas)) AS t(relname text);
+
+        SELECT string_agg(DISTINCT t.relname, ', ' ORDER BY t.relname) INTO skipped
+          FROM dblink(src_dsn,
+                   'SELECT n.nspname, quote_ident(n.nspname) || ''.'' || quote_ident(c.relname)
+                      FROM spock.replication_set_table rst
+                      JOIN spock.replication_set rs ON rs.set_id = rst.set_id
+                      JOIN spock.local_node ln ON rs.set_nodeid = ln.node_id
+                      JOIN pg_catalog.pg_class c ON c.oid = rst.set_reloid
+                      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                    UNION ALL
+                    SELECT n.nspname, quote_ident(n.nspname) || ''.'' || quote_ident(c.relname)
+                      FROM spock.replication_set_seq rss
+                      JOIN spock.replication_set rs ON rs.set_id = rss.set_id
+                      JOIN spock.local_node ln ON rs.set_nodeid = ln.node_id
+                      JOIN pg_catalog.pg_class c ON c.oid = rss.set_seqoid
+                      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace')
+               AS t(nspname text, relname text)
+         WHERE t.nspname = ANY (new_schemas)
+           AND t.relname <> ALL (new_rels);
+
+        IF skipped IS NOT NULL THEN
+            RAISE NOTICE '    [FAILED] %', rpad('Source replicates relations in schemas ' || new_node_name || ' already has', 60, ' ');
+            RAISE EXCEPTION 'Exiting add_node: the source node replicates tables or sequences in schemas that already exist on new node %: %. add_node leaves those schemas out of the structure and data sync, so these would not exist on the new node, and changes to them from the source would fail to apply there.', new_node_name, skipped
+                USING HINT = 'Drop those schemas on the new node so that add_node creates them, or remove these tables and sequences from the source''s replication sets.';
+        ELSE
+            RAISE NOTICE '    OK: %', rpad('Checking schemas ' || new_node_name || ' already has', 120, ' ');
+        END IF;
+    END;
+
     -- Check that new node has all users that source node has
     DECLARE
         missing_users text := '';
