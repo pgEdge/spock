@@ -113,7 +113,9 @@ is($sub_status, 't', 'Subscription is enabled');
 
 # Test 13: Insert more data and verify replication
 system_or_bail "$pg_bin/psql", '-p', $node_ports->[0], '-d', $dbname, '-c', "INSERT INTO test_subscription_data (name, value) VALUES ('test3', 300)";
-system_or_bail "$pg_bin/psql", '-q', '-p', $node_ports->[1], '-d', $dbname, '-c', "SELECT spock.sub_wait_for_sync('test_subscription')";
+# sub_wait_for_sync() returns once the initial sync is done, which it already
+# is; wait for n1's slots to confirm the insert instead.
+system_or_bail "$pg_bin/psql", '-q', '-p', $node_ports->[0], '-d', $dbname, '-c', "SELECT spock.wait_slot_confirm_lsn(NULL, NULL)";
 
 my $count_subscriber_updated = `$pg_bin/psql -p $node_ports->[1] -d $dbname -t -c "SELECT COUNT(*) FROM test_subscription_data"`;
 chomp($count_subscriber_updated);
