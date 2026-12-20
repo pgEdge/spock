@@ -128,6 +128,12 @@ from that section first. A role that cannot log in but owns a table is not notic
 the structure copy fails on n4, after the slots and subscriptions have
 been created.
 
+If the cluster replicates large objects with lolor, install the lolor
+extension on n4 before calling `spock.add_node()`, and make sure its lolor
+tables are empty. `spock.add_node()` checks this and aborts if either
+requirement is not met. See [Validate Prerequisites](#validate-prerequisites)
+and [Check lolor, if the Cluster Uses It](#check-lolor-if-the-cluster-uses-it).
+
 Then, use `spock.add_node()` from the new node to create the node
 definition. In the following example, the `spock.add_node` procedure adds node `n4` to
 the cluster:
@@ -1331,7 +1337,8 @@ WHERE nspname = 'lolor';
 -- Each table must show default in set_name
 ```
 
-If a lolor table is in no replication set, add it to `default` on n4:
+If a lolor table is missing from `default`, including one that belongs to
+another replication set, add it to `default` on n4:
 
 ```sql
 -- On n4, for each lolor table missing from the set
