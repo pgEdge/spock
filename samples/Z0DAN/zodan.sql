@@ -2632,6 +2632,15 @@ BEGIN
     -- Get all existing nodes (excluding new node)
     CALL spock.get_spock_nodes(src_dsn, verb);
 
+    -- Commit before creating the subscriptions.  Each one makes its node
+    -- pause this node's apply workers and create a slot here, and creating
+    -- a slot waits for every transaction on this node that has an xid.
+    -- add_node's own transaction has one, from the temp table above and the
+    -- earlier phases, so without this commit the slots wait for the end of
+    -- this procedure, five seconds per node, and the pause runs out
+    -- (spock.pause_timeout) before they are created.
+    COMMIT;
+
     -- For each existing node (excluding new node), create subscription TO the new node
     FOR rec IN SELECT * FROM temp_spock_nodes WHERE node_name != new_node_name LOOP
 	    sub_name := spock.gen_sub_name(new_node_name, rec.node_name);
