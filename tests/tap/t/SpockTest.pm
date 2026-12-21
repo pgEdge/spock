@@ -436,11 +436,29 @@ sub cross_wire {
         );
     }
 
-    # Step 3: Wait for cross-wiring to complete
-    system_or_bail 'sleep', '10';
+    # Step 3: Wait for every subscription to finish its initial sync
+    for (my $i = 0; $i < $num_nodes; $i++) {
+        for (my $j = 0; $j < $num_nodes; $j++) {
+            next if $i == $j;
+            wait_for_cross_wired_sub($i + 1,
+                "sub_$node_names->[$i]_$node_names->[$j]");
+        }
+    }
 
     pass($test_name);
     return 1;
+}
+
+# The subscriptions of a cross-wired pair sync from each other at the same
+# time.  Each sync pauses the other node's apply workers, which cannot pause
+# while they run their own sync, so a sync can wait for the whole of
+# spock.pause_timeout before it goes on.  A fixed sleep can end before the
+# syncs do, and a test that then runs DDL races the structure sync.  Wait
+# until the subscription replicates instead.
+sub wait_for_cross_wired_sub {
+    my ($node_num, $sub_name) = @_;
+    BAIL_OUT("subscription $sub_name on n$node_num is not replicating after 180s")
+        unless wait_for_sub_status($node_num, $sub_name, 'replicating', 180);
 }
 
 # Cross-wire only the first 2 nodes (n1 and n2)
@@ -464,8 +482,9 @@ sub cross_wire_first_two {
         }
     }
 
-    # Wait for cross-wiring to complete
-    system_or_bail 'sleep', '10';
+    # Wait for every subscription to finish its initial sync
+    wait_for_cross_wired_sub(1, 'sub_n1_n2');
+    wait_for_cross_wired_sub(2, 'sub_n2_n1');
 
     pass($test_name);
     return 1;
