@@ -136,6 +136,29 @@ my $standby_datadir = '/tmp/tmp_spock_inval_standby';
 my $standby_logdir  = "$standby_datadir/pg_log";
 my $standby_logpath = "$standby_logdir/standby.log";
 
+# The standby's log is the only place the worker says why it made a copy
+# persistent or kept it pending, so keep it with the test's other logs.
+sub save_standby_log
+{
+    foreach my $src ("$standby_datadir/startup.log", glob("$standby_logdir/*"))
+    {
+        next unless -f $src;
+        (my $base = $src) =~ s{.*/}{};
+        system('cp', $src,
+            "$config->{log_dir}/111_failover_slot_invalidated_resync_$base");
+    }
+}
+
+# The standby's slots, for a failed check.
+sub standby_slots
+{
+    return qport($standby_port,
+        "SELECT string_agg(slot_name || ' tmp=' || temporary || ' '
+                           || coalesce(wal_status, '') || ' restart='
+                           || coalesce(restart_lsn::text, ''), '; ')
+         FROM pg_replication_slots");
+}
+
 system("rm -rf $standby_datadir 2>/dev/null");
 system_or_bail("$pg_bin/pg_basebackup",
     '-D', $standby_datadir,
@@ -297,6 +320,7 @@ my $pending = wait_until(60, 2, sub {
          WHERE slot_name = '$slot_name'") eq 't';
 });
 ok($pending, "recreated copy of '$slot_name' waits as a temporary slot");
+diag(standby_slots()) unless $pending;
 
 # The canary's copy is recreated too.  Its own slot on n1 moves, so it must
 # become persistent and keep following even though '$slot_name' is stalled
@@ -484,6 +508,7 @@ is($stalled_created, 0, "copy of '$stalled' was never made persistent");
 # ---------- cleanup ----------
 
 system("$pg_bin/pg_ctl stop -D $standby_datadir -m immediate >/dev/null 2>&1");
+save_standby_log();
 system("rm -rf $standby_datadir 2>/dev/null");
 psql_or_bail(1, "SELECT pg_drop_replication_slot('$canary')");
 psql_or_bail(1, "SELECT pg_drop_replication_slot('$stalled')");
