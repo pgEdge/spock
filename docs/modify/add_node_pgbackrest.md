@@ -175,8 +175,11 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
     subscription's replication slot after `spock.sub_create()` returns, and a
     transaction committed on `n1`, `n2`, or `n3` before that slot exists never
     reaches `n4`. Then remove read-only mode from `n1`, `n2`, and `n3`,
-    allowing them to resume normal operations, and allow writes on `n4`. You
-    can now restore any database or role settings that you removed in step 5.
+    allowing them to resume normal operations, and allow writes on `n4`. To let
+    clients connect to `n4`, remove the application-role restriction from its
+    `pg_hba.conf`, keeping the Spock connection rules, and then reload the
+    configuration with `SELECT pg_reload_conf();`. You can now restore any
+    database or role settings that you removed in step 5.
 
 16. Verify that all nodes (`n1`, `n2`, `n3`, and `n4`) are properly
     configured and synchronized within the cluster. Ensure that
