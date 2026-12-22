@@ -83,6 +83,9 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
     If it returns `f`, the timeout expired; don't continue until the call
     returns `t`.
 
+    If `n1` has Spock in more than one database, do this step in every
+    database before you go on to step 6.
+
     !!! warning
 
         Superusers are exempt from read-only mode, and a superuser's writes
@@ -98,9 +101,13 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
    `n1` on `n4`. Also change or disable `archive_command` on `n4`; the
    copied command archives `n4`'s WAL into `n1`'s pgBackRest stanza.
 
-8. Start `n4`, allowing the node to become a replica of `n1`. This step
-   ensures that `n4` contains all transactions from `n1`. Before you
-   promote `n4`, wait until `pg_last_wal_replay_lsn()` on `n4` reaches the
+8. Don't allow clients to connect to n4 until step 15. Before you start `n4`,
+   configure its `pg_hba.conf` to reject application roles but keep allowing
+   the Spock connections from `n1`, `n2`, and `n3`, including replication
+   connections, and from `n4` itself to its own DSN; step 14 needs them. Then
+   start `n4`, allowing the node to become a replica of `n1`. This step
+   ensures that `n4` contains all transactions from `n1`. Before you promote
+   `n4`, wait until `pg_last_wal_replay_lsn()` on `n4` reaches the
    `pg_current_wal_lsn()` value on `n1`.
 
 9. Promote `n4` to the role of primary node or configure the node as a
@@ -118,12 +125,13 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
     EXTENSION` reports objects that depend on Spock, such as a view on a Spock
     table, drop them first and recreate them after step 13; `CASCADE` would
     drop them without notice. If `n1` has Spock in more than one database, run
-    `DROP EXTENSION spock;` in each of those databases on `n4` before you drop
-    the origins, and repeat steps 5 and 13 through 15 for each of those
-    databases. Run the following commands on `n4`:
+    `DROP EXTENSION spock;` on `n4` in each database before you drop the
+    origins, and do steps 13 and 14 in each database; remove read-only mode in
+    step 15 only after every subscription in every database shows
+    `replicating`. Run the following commands on `n4`:
 
     ```sql
-    DROP EXTENSION spock;
+    DROP EXTENSION IF EXISTS spock;
     SELECT pg_drop_replication_slot(slot_name)
       FROM pg_replication_slots WHERE slot_name LIKE 'spk\_%';
     SELECT pg_replication_origin_drop(roname)
@@ -169,8 +177,11 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
     subscription's replication slot after `spock.sub_create()` returns, and a
     transaction committed on `n1`, `n2`, or `n3` before that slot exists never
     reaches `n4`. Then remove read-only mode from `n1`, `n2`, and `n3`,
-    allowing them to resume normal operations, and allow writes on `n4`. You
-    can now restore any database or role settings that you removed in step 5.
+    allowing them to resume normal operations, and allow writes on `n4`. To let
+    clients connect to `n4`, remove the application-role restriction from its
+    `pg_hba.conf`, keeping the Spock connection rules, and then reload the
+    configuration with `SELECT pg_reload_conf();`. You can now restore any
+    database or role settings that you removed in step 5.
 
 16. Verify that all nodes (`n1`, `n2`, `n3`, and `n4`) are properly
     configured and synchronized within the cluster. Ensure that

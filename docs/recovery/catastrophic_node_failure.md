@@ -323,25 +323,59 @@ show which survivor is behind. Every survivor's subscription to n1 can show
 `replicating` while it is behind.
 
 To find the survivor that is behind, compare the position that each survivor
-applied from n1. Run the following query on each surviving node:
+applied from n1. Each subscription records this position in a replication
+origin that has the same name as the subscription's slot. Run the following
+query on each surviving node:
 
 ```sql
-SELECT n.node_name AS origin, p.remote_commit_lsn, p.remote_commit_ts
-  FROM spock.progress AS p
-  JOIN spock.node AS n ON n.node_id = p.remote_node_id
+SELECT s.sub_name, s.sub_replication_sets, o.remote_lsn,
+       (SELECT bool_and(l.sync_status = 'r')
+          FROM spock.local_sync_status AS l
+         WHERE l.sync_subid = s.sub_id) AS sync_complete
+  FROM spock.subscription AS s
+  JOIN spock.node AS n ON n.node_id = s.sub_origin
+  LEFT JOIN pg_replication_origin_status AS o
+    ON o.external_id = s.sub_slot_name
  WHERE n.node_name = 'n1';
 ```
 
-The `remote_commit_lsn` column is the position in n1's WAL of the last
-transaction from n1 that the node applied, so you can compare it across
-survivors. A survivor with a lower value than the others is behind; the
-survivors with the highest value received the most of n1's transactions. Don't
-use [`spock.lag_tracker`](../monitoring/lag_tracking.md) for this comparison.
-After n1 fails, nothing more arrives from n1, so its `replication_lag_bytes`
-and `replication_lag` values stop changing; a survivor that is behind can show
-zero lag. If a subscription uses `apply_delay`, compare after the delay has
-passed. A higher position doesn't prove a survivor has every row; before you
-choose the source of truth, check `spock.exception_log` on each survivor for n1
+!!! hint
+
+    A row with an empty `remote_lsn` means that the subscription has no
+    recorded position; it never initialized, or its replication origin is
+    missing. Investigate that survivor before you choose a source of truth,
+    and don't choose it as the source.
+
+The query returns one row for each subscription from n1, with the replication
+sets that it subscribes to. A survivor can have more than one subscription from
+n1, for example one for each replication set, so match the rows across
+survivors by replication set and compare each set separately; a survivor can be
+ahead for one replication set and behind for another. The `remote_lsn` column
+is the position in n1's WAL of the last transaction from n1 that the
+subscription applied, so you can compare it across survivors. A survivor with a
+lower value than the others is behind; the survivors with the highest value
+received the most of n1's transactions. Choose as the source a survivor that
+has the highest `remote_lsn` for every replication set that n1 replicates; a
+survivor with no row for a set has no recorded position for that set, so its
+`remote_lsn` can't show that it has that set's changes. If no survivor does,
+reconcile the survivors for the sets where they differ before you choose one.
+For applied transactions, the replication origin advances in the same commit
+as the data. During the initial table copy,
+Spock advances the origin to the copy's snapshot position before it copies the
+data, so a survivor that is still copying can show the highest position while
+it is missing rows. The `sync_complete` column is `t` only when the
+subscription and each of its tables have finished synchronizing; don't choose
+a survivor whose subscription from n1 hasn't finished its initial sync as the
+source of truth.
+
+Don't use `spock.progress` for this comparison. Spock keeps it in shared memory
+and updates it after the commit, so it can trail the replication origin. Don't
+use [`spock.lag_tracker`](../monitoring/lag_tracking.md) either. After n1
+fails, nothing more arrives from n1, so its `replication_lag_bytes` and
+`replication_lag` values stop changing; a survivor that is behind can show zero
+lag. If a subscription uses `apply_delay`, compare after the delay has passed.
+A higher position doesn't prove a survivor has every row; before you choose the
+source of truth, check `spock.exception_log` on each survivor for n1
 transactions that were discarded, and reconcile those rows by hand if you find
 any.
 
@@ -413,7 +447,10 @@ What these options do:
 
 - `--nodes n2,n3,n4` – Compare n2 with two nodes that have full data.
   `table-diff` compares at most three nodes in one run; to check n5 as
-  well, run the command again with `--nodes n2,n3,n5`.
+  well, run the command again with `--nodes n2,n3,n5`. Include the
+  survivor that you chose in Phase 1 in the `--nodes` list, because
+  `table-repair` acts only on the rows captured in the diff file; if you
+  chose n5, list it in place of n4.
 - `--against-origin n1` – Only consider rows whose origin ID is n1, so you
   don't mix in later local writes on the survivors.
 - `--until 2026-02-11T14:30:00Z` – Only consider rows committed at or
@@ -472,7 +509,8 @@ of these diff files using same source of truth (e.g. n3).
 
 If you have multiple tables, you can script the diff step. The following
 example loops through a list of table names (customize the list to
-match your schema):
+match your schema); `NODES` must include the survivor that you chose in
+Phase 1:
 
 ```bash
 FAILURE_UNTIL="2026-02-11T14:30:00Z"
@@ -505,9 +543,10 @@ ID and commit timestamp it had on the source of truth, so n2's replication
 metadata stays correct.
 
 Choose one node as the source of truth for repair. In our scenario, n3 (and
-n4 and n5) have the complete data, so we chose n3. You can let ACE
-auto-select the source of truth based on which survivor has the highest
-origin LSN for n1, or you can set it explicitly with `--source-of-truth n3`.
+n4 and n5) have the complete data, so we chose n3. Always set
+`--source-of-truth` to the survivor that you chose in Phase 1. ACE's
+automatic selection reads only the origin and slot LSNs, so it can pick a
+survivor that Phase 1 ruled out, such as one still in its initial copy.
 
 ### Repair Command for Each Table
 
@@ -531,9 +570,8 @@ the diff filename and table name with the ones from your `table-diff` run:
   too.
 - `--recovery-mode` – Required when the diff was created with
   `--against-origin`; tells ACE this is a catastrophic-failure recovery.
-- `--source-of-truth n3` – Use n3's copy of the data to repair n2. You can
-  omit this and let ACE choose the survivor with the highest LSN for n1,
-  but if there are ties or missing LSNs, you must specify the source.
+- `--source-of-truth n3` – Use n3's copy of the data to repair n2. Always
+  set this to the survivor that you chose in Phase 1.
 - `--preserve-origin` – Preserves the origin ID and commit timestamp for
   each repaired row (to microsecond precision). Repaired rows on n2 will
   show the same origin ID and commit time as on the source of truth, so
@@ -632,18 +670,24 @@ diff. The `--against-origin` diff doesn't include rows that n1 deleted but
 another node wrote. To repair them, pause application writes, wait until the
 in-flight transactions finish and commit or roll back each prepared transaction
 on every survivor (use the two queries in step 5 of [Adding a Node with
-pgBackRest](../modify/add_node_pgbackrest.md)), confirm that n3 has applied
-every other survivor's writes (run `spock.sync_event()` on each other survivor,
-n2, n4, and n5, and wait for each LSN with `spock.wait_for_sync_event()` on
-n3), check `spock.exception_log` on n3 for discarded transactions from any
-survivor and reconcile those rows by hand, run the full-table diff again, and
-repair with that file using `--source-of-truth n3 --preserve-origin`, without
-`--recovery-mode`; for example, `./ace table-repair --diff-file=<file> --nodes
-n2,n3,n4 --source-of-truth n3 --preserve-origin mycluster public.products`. Use
-the same `--nodes` list as the diff file; ACE repairs only the nodes you list,
-so repair a difference that the `n2,n3,n5` diff found with `--nodes n2,n3,n5`.
+pgBackRest](../modify/add_node_pgbackrest.md)), confirm that the survivor
+you chose in Phase 1 has applied every other survivor's writes (run
+`spock.sync_event()` on each other survivor and wait for each LSN with
+`spock.wait_for_sync_event()` on the chosen survivor), check
+`spock.exception_log` on the chosen survivor for discarded transactions from
+any survivor and reconcile those rows by hand, run the full-table diff again
+with the chosen survivor in `--nodes`, and repair with that file using
+`--source-of-truth` set to the chosen survivor and `--preserve-origin`, without
+`--recovery-mode`. For example, where n3 stands for the survivor that you chose
+in Phase 1 (replace it only in `--source-of-truth` if you chose another node),
+run `./ace table-repair --diff-file=<file> --nodes n2,n3,n4 --source-of-truth
+n3 --preserve-origin mycluster public.products`. Set `--nodes` to the same list
+as the diff file, which must include the chosen survivor; if it doesn't, run
+the diff again with a list that does, such as `--nodes n2,n3,n5` for n5. ACE
+repairs only the nodes you list, so repair a difference that the `n2,n3,n5`
+diff found with `--nodes n2,n3,n5`.
 Pausing writes and catching up first matters, because a standard repair deletes
-rows from n2 that haven't reached n3 yet. See the
+rows from n2 that haven't reached the chosen survivor yet. See the
 [Troubleshooting](#troubleshooting) section for common causes and remedies.
 
 ```mermaid
@@ -775,11 +819,10 @@ for details.
 
 ### When to Specify --source-of-truth
 
-If you omit `--source-of-truth`, ACE will try to pick the survivor with the
-highest origin LSN for n1. If LSN information is missing on the survivors
-or there's a tie, ACE will ask you to specify the source. In that case,
-choose any node that you know has the most complete data set (in our
-example, n3, n4, or n5).
+Always specify `--source-of-truth` and set it to the survivor that you chose
+in Phase 1 (in our example, n3). Don't omit it; ACE's automatic selection
+reads only the origin and slot LSNs, so it can pick a survivor that Phase 1
+ruled out.
 
 ### Catastrophic Failure vs. Network Partition
 
@@ -839,8 +882,8 @@ origin ID.
 
 If no node has such rows, skip the repair, but still validate the table in
 Phase 4; n1 can have deleted rows that other nodes wrote. If n2 has none but
-the other survivors do, run `table-diff` for that table without
-`--against-origin` and `--until`, and then run `table-repair` with
+the other survivors do, run `table-diff` for that table with n3 in `--nodes`,
+without `--against-origin` and `--until`, and then run `table-repair` with
 `--source-of-truth n3` and `--preserve-origin`, without `--recovery-mode`.
 Before that diff, pause application writes, wait for in-flight transactions to
 finish, commit or roll back prepared transactions, and confirm that n3 has
@@ -862,8 +905,10 @@ unavailable while ACE is still running repairs, stop the repair immediately
 and switch to a different fully-synchronized survivor before continuing.
 
 1. Confirm which remaining nodes still have complete data; run the
-   `spock.progress` query from [Phase 1](#phase-1-assess-the-damage) on each
-   one for every failed node, and compare the positions.
+   replication origin query from [Phase 1](#phase-1-assess-the-damage) on
+   each one for every failed node, and compare the positions for each
+   replication set. Skip any survivor with an empty `remote_lsn` or a
+   `sync_complete` value that isn't `t`.
 2. Pick a new source of truth (e.g., n4 or n5) and re-run `table-repair`
    with `--source-of-truth n4` for any tables that were not yet fully
    repaired.
