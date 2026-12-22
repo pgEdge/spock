@@ -98,12 +98,14 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
    `n1` on `n4`. Also change or disable `archive_command` on `n4`; the
    copied command archives `n4`'s WAL into `n1`'s pgBackRest stanza.
 
-8. Start `n4`, allowing the node to become a replica of `n1`. This step
-   ensures that `n4` contains all transactions from `n1`. Before you
-   promote `n4`, wait until `pg_last_wal_replay_lsn()` on `n4` reaches the
-   `pg_current_wal_lsn()` value on `n1`. Don't allow clients to connect to n4
-   until step 15; for example, permit only administrator connections in
-   `n4`'s `pg_hba.conf` until then.
+8. Don't allow clients to connect to n4 until step 15. Before you start `n4`,
+   configure its `pg_hba.conf` to reject application roles but keep allowing
+   the Spock connections from `n1`, `n2`, and `n3`, including replication
+   connections, and from `n4` itself to its own DSN; step 14 needs them. Then
+   start `n4`, allowing the node to become a replica of `n1`. This step
+   ensures that `n4` contains all transactions from `n1`. Before you promote
+   `n4`, wait until `pg_last_wal_replay_lsn()` on `n4` reaches the
+   `pg_current_wal_lsn()` value on `n1`.
 
 9. Promote `n4` to the role of primary node or configure the node as a
     standalone node with Spock disabled. This step finalizes `n4` as the new
