@@ -88,6 +88,9 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
     If a call returns `f`, the timeout expired; don't continue until the
     call returns `t`.
 
+    If `n1` has Spock in more than one database, do this step in every
+    database before you go on to step 6.
+
 6. Terminate all ongoing transactions on `n1`, `n2`, and `n3`. This
    prevents any long-running queries from interfering during the
    configuration changes.
@@ -123,12 +126,11 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
     removes only Spock's catalog; your tables and data stay. If `DROP
     EXTENSION` reports objects that depend on Spock, such as a view on a Spock
     table, drop them first and recreate them after step 13; `CASCADE` would
-    drop them without notice. If `n1` has Spock in more than one database, do
-    step 5 in every database before step 6; on `n4`, run `DROP EXTENSION
-    spock;` in each database before you drop the origins, and do steps 13 and
-    14 in each database; remove read-only mode in step 15 only after every
-    subscription in every database shows `replicating`. Run the following
-    commands on `n4`:
+    drop them without notice. If `n1` has Spock in more than one database, run
+    `DROP EXTENSION spock;` on `n4` in each database before you drop the
+    origins, and do steps 13 and 14 in each database; remove read-only mode in
+    step 15 only after every subscription in every database shows
+    `replicating`. Run the following commands on `n4`:
 
     ```sql
     DROP EXTENSION spock;
