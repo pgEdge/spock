@@ -42,18 +42,22 @@ The function accepts the following arguments:
 
 - `subscription_name` - The name of an existing subscription.
 - `options` - A JSON object whose keys are the option names to change.
-  Unrecognised keys raise an error. Supported keys: forward_origins A JSON
-  array of origin names whose transactions the subscriber should apply or
-  receive based on their origin. The only accepted element is the string "all".
-  Pass an empty array ([]) to disable origin forwarding. See
-  [Origin Forwarding](../sub_mgmt.md#origin-forwarding) for the restriction on
-  combining this with other enabled subscriptions. apply_delay A PostgreSQL
-  interval string (e.g. "2 seconds", "500ms", "0") that sets how long the apply
-  worker waits before applying each transaction. The value must be a string;
-  passing a bare number raises an error. skip_schema A JSON array of schema
-  names to exclude from the initial structure and data synchronization; the
-  apply worker doesn't use this list, and `spock.sub_alter_sync()` doesn't
-  apply it. Pass an empty array ([]) to clear the exclusion list.
+  Unrecognised keys raise an error. Supported keys:
+
+    - `forward_origins` - A JSON array of origin names whose transactions the
+      subscriber should apply or receive based on their origin. The only
+      accepted element is the string `"all"`. Pass an empty array (`[]`) to
+      disable origin forwarding. See
+      [Origin Forwarding](../sub_mgmt.md#origin-forwarding) for the
+      restriction on combining this with other enabled subscriptions.
+    - `apply_delay` - A PostgreSQL interval string (for example,
+      `"2 seconds"`, `"500ms"`, or `"0"`) that sets how long the apply worker
+      waits before applying each transaction. The value must be a string;
+      passing a bare number raises an error.
+    - `skip_schema` - A JSON array of schema names to exclude from the
+      initial structure and data synchronization; the apply worker doesn't
+      use this list, and `spock.sub_alter_sync()` doesn't apply it. Pass an
+      empty array (`[]`) to clear the exclusion list.
 
 ### EXAMPLE
 
