@@ -2352,10 +2352,12 @@ spock_replication_set_add_all_relations(Name repset_name,
 
 			/*
 			 * Only add logged relations which are not system relations
-			 * (catalog, toast). Include partitioned tables as well.
+			 * (catalog, toast). A partitioned table counts as a table, never
+			 * as a sequence.
 			 */
-			if ((reltup->relkind != RELKIND_PARTITIONED_TABLE &&
-				 reltup->relkind != relkind) ||
+			if ((reltup->relkind != relkind &&
+				 !(relkind == RELKIND_RELATION &&
+				   reltup->relkind == RELKIND_PARTITIONED_TABLE)) ||
 				reltup->relpersistence != RELPERSISTENCE_PERMANENT ||
 				IsSystemClass(reloid, reltup))
 				continue;
