@@ -166,8 +166,11 @@ SELECT spock.sub_disable('test_subscription', true);
 -- Wait for the end of this operation
 DO $$
 BEGIN
-    WHILE EXISTS (SELECT 1 FROM pg_replication_slots WHERE active = 'true')
-	LOOP
+    FOR i IN 1..600 LOOP
+        IF NOT EXISTS (SELECT 1 FROM pg_replication_slots WHERE active = 'true') THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.1);
     END LOOP;
 END;$$;
 
