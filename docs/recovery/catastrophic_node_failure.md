@@ -328,7 +328,7 @@ origin that has the same name as the subscription's slot. Run the following
 query on each surviving node:
 
 ```sql
-SELECT s.sub_name, o.remote_lsn,
+SELECT s.sub_name, s.sub_replication_sets, o.remote_lsn,
        (SELECT bool_and(l.sync_status = 'r')
           FROM spock.local_sync_status AS l
          WHERE l.sync_subid = s.sub_id) AS sync_complete
@@ -346,14 +346,19 @@ SELECT s.sub_name, o.remote_lsn,
     missing. Investigate that survivor before you choose a source of truth,
     and don't choose it as the source.
 
-The query returns one row for each subscription from n1. A survivor can have
-more than one subscription from n1, for example one for each replication set,
-so compare each subscription from n1 separately; a survivor can be ahead for
-one replication set and behind for another. The `remote_lsn` column is the
-position in n1's WAL of the last transaction from n1 that the subscription
-applied, so you can compare it across survivors. A survivor with a lower value
-than the others is behind; the survivors with the highest value received the
-most of n1's transactions. For applied transactions, the replication
+The query returns one row for each subscription from n1, with the replication
+sets that it subscribes to. A survivor can have more than one subscription from
+n1, for example one for each replication set, so match the rows across
+survivors by replication set and compare each set separately; a survivor can be
+ahead for one replication set and behind for another. The `remote_lsn` column
+is the position in n1's WAL of the last transaction from n1 that the
+subscription applied, so you can compare it across survivors. A survivor with a
+lower value than the others is behind; the survivors with the highest value
+received the most of n1's transactions. Choose as the source a survivor that
+has the highest `remote_lsn` for every replication set that n1 replicates; a
+survivor with no row for a set has none of that set's changes from n1. If no
+survivor does, reconcile the survivors for the sets where they differ before
+you choose one. For applied transactions, the replication
 origin advances in the same commit as the data. During the initial table copy,
 Spock advances the origin to the copy's snapshot position before it copies the
 data, so a survivor that is still copying can show the highest position while
@@ -536,6 +541,8 @@ Choose one node as the source of truth for repair. In our scenario, n3 (and
 n4 and n5) have the complete data, so we chose n3. You can let ACE
 auto-select the source of truth based on which survivor has the highest
 origin LSN for n1, or you can set it explicitly with `--source-of-truth n3`.
+If the survivors have more than one subscription from n1, set it explicitly
+to the survivor that you chose in Phase 1.
 
 ### Repair Command for Each Table
 
@@ -891,9 +898,9 @@ and switch to a different fully-synchronized survivor before continuing.
 
 1. Confirm which remaining nodes still have complete data; run the
    replication origin query from [Phase 1](#phase-1-assess-the-damage) on
-   each one for every failed node, and compare the positions. Skip any
-   survivor with an empty `remote_lsn` or a `sync_complete` value that
-   isn't `t`.
+   each one for every failed node, and compare the positions for each
+   replication set. Skip any survivor with an empty `remote_lsn` or a
+   `sync_complete` value that isn't `t`.
 2. Pick a new source of truth (e.g., n4 or n5) and re-run `table-repair`
    with `--source-of-truth n4` for any tables that were not yet fully
    repaired.
