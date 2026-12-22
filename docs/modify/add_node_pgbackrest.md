@@ -131,7 +131,7 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
     `replicating`. Run the following commands on `n4`:
 
     ```sql
-    DROP EXTENSION spock;
+    DROP EXTENSION IF EXISTS spock;
     SELECT pg_drop_replication_slot(slot_name)
       FROM pg_replication_slots WHERE slot_name LIKE 'spk\_%';
     SELECT pg_replication_origin_drop(roname)

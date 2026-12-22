@@ -447,7 +447,10 @@ What these options do:
 
 - `--nodes n2,n3,n4` – Compare n2 with two nodes that have full data.
   `table-diff` compares at most three nodes in one run; to check n5 as
-  well, run the command again with `--nodes n2,n3,n5`.
+  well, run the command again with `--nodes n2,n3,n5`. Include the
+  survivor that you chose in Phase 1 in the `--nodes` list, because
+  `table-repair` acts only on the rows captured in the diff file; if you
+  chose n5, list it in place of n4.
 - `--against-origin n1` – Only consider rows whose origin ID is n1, so you
   don't mix in later local writes on the survivors.
 - `--until 2026-02-11T14:30:00Z` – Only consider rows committed at or
@@ -506,7 +509,8 @@ of these diff files using same source of truth (e.g. n3).
 
 If you have multiple tables, you can script the diff step. The following
 example loops through a list of table names (customize the list to
-match your schema):
+match your schema); `NODES` must include the survivor that you chose in
+Phase 1:
 
 ```bash
 FAILURE_UNTIL="2026-02-11T14:30:00Z"
@@ -671,14 +675,17 @@ you chose in Phase 1 has applied every other survivor's writes (run
 `spock.sync_event()` on each other survivor and wait for each LSN with
 `spock.wait_for_sync_event()` on the chosen survivor), check
 `spock.exception_log` on the chosen survivor for discarded transactions from
-any survivor and reconcile those rows by hand, run the full-table diff again,
-and repair with that file using `--source-of-truth` set to the chosen survivor
-and `--preserve-origin`, without `--recovery-mode`. For example, where n3
-stands for the survivor that you chose in Phase 1 (replace it if you chose
-another node), run `./ace table-repair --diff-file=<file> --nodes n2,n3,n4
---source-of-truth n3 --preserve-origin mycluster public.products`. Use
-the same `--nodes` list as the diff file; ACE repairs only the nodes you list,
-so repair a difference that the `n2,n3,n5` diff found with `--nodes n2,n3,n5`.
+any survivor and reconcile those rows by hand, run the full-table diff again
+with the chosen survivor in `--nodes`, and repair with that file using
+`--source-of-truth` set to the chosen survivor and `--preserve-origin`, without
+`--recovery-mode`. For example, where n3 stands for the survivor that you chose
+in Phase 1 (replace it only in `--source-of-truth` if you chose another node),
+run `./ace table-repair --diff-file=<file> --nodes n2,n3,n4 --source-of-truth
+n3 --preserve-origin mycluster public.products`. Set `--nodes` to the same list
+as the diff file, which must include the chosen survivor; if it doesn't, run
+the diff again with a list that does, such as `--nodes n2,n3,n5` for n5. ACE
+repairs only the nodes you list, so repair a difference that the `n2,n3,n5`
+diff found with `--nodes n2,n3,n5`.
 Pausing writes and catching up first matters, because a standard repair deletes
 rows from n2 that haven't reached the chosen survivor yet. See the
 [Troubleshooting](#troubleshooting) section for common causes and remedies.
@@ -875,8 +882,8 @@ origin ID.
 
 If no node has such rows, skip the repair, but still validate the table in
 Phase 4; n1 can have deleted rows that other nodes wrote. If n2 has none but
-the other survivors do, run `table-diff` for that table without
-`--against-origin` and `--until`, and then run `table-repair` with
+the other survivors do, run `table-diff` for that table with n3 in `--nodes`,
+without `--against-origin` and `--until`, and then run `table-repair` with
 `--source-of-truth n3` and `--preserve-origin`, without `--recovery-mode`.
 Before that diff, pause application writes, wait for in-flight transactions to
 finish, commit or roll back prepared transactions, and confirm that n3 has
