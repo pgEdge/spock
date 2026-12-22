@@ -1,7 +1,9 @@
 results
 regression_output
 tmp_check
-spock_create_subscriber
+/utils/spock_create_subscriber/spock_create_subscriber
+/utils/spock_create_subscriber/.deps/
+/utils/spock_create_subscriber/spock_fe.c
 .vimrc
 *.o
 *.so
@@ -31,3 +33,6 @@ cluster-upgrade/
 # tests/valgrind/run-valgrind.sh output
 tests/valgrind/output/
 tests/valgrind/__pycache__/
+
+# Server logs written by the TAP tests of spock_create_subscriber
+spock_create_subscriber_postgres.log
