@@ -4,15 +4,20 @@ spock.sub_add_repset()
 
 ### SYNOPSIS
 
+```sql
 spock.sub_add_repset (subscription_name name, replication_set name)
+```
 
 ### RETURNS
 
-  - true if the replication set was successfully added.
+- true if the replication set was successfully added.
 
-  - Raises an ERROR if the subscription does not exist, the replication
-    set is already attached, or the call has invalid parameters or
-    insufficient privileges.
+- false if the replication set is already attached to the subscription;
+  the function changes nothing.
+
+- Raises an ERROR if the subscription does not exist, or the call has
+  invalid parameters or insufficient privileges. The function doesn't
+  check that the replication set exists on the provider.
 
 ### DESCRIPTION
 
@@ -31,23 +36,25 @@ This function writes metadata into the Spock catalogs.
 
 Returns NULL if any argument is NULL.
 
-This command must be executed by a superuser.
+Spock doesn't check for superuser privileges in this function. Any role with
+`USAGE` on schema `spock` can call it; by default, only superusers have that
+privilege.
 
 ### ARGUMENTS
 
-subscription_name
+The function accepts the following arguments:
 
-    The name of an existing subscription.
-
-replication_set
-
-    The name of the replication set to add to the subscription.
+- `subscription_name` - The name of an existing subscription.
+- `replication_set` - The name of the replication set to add to the
+  subscription.
 
 ### EXAMPLE
 
-The following example adds a replication set named audit_only to a 
+The following example adds a replication set named audit_only to a
 subscription named sub_n2_n1:
 
-    postgres=# SELECT spock.sub_add_repset('sub_n2_n1', 'audit_only');
-    -[ RECORD 1 ]--+--
-    sub_add_repset | t
+```sql
+postgres=# SELECT spock.sub_add_repset('sub_n2_n1', 'audit_only');
+-[ RECORD 1 ]--+--
+sub_add_repset | t
+```

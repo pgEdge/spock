@@ -4,7 +4,9 @@ spock.node_refresh_info()
 
 ### SYNOPSIS
 
+```sql
 spock.node_refresh_info (p_node_name name DEFAULT NULL)
+```
 
 ### RETURNS
 
@@ -47,34 +49,45 @@ best-effort basis: a node that fails to refresh for any reason logs a
 `WARNING` and does not stop the others from being refreshed, and the
 overall return value is `false` if any node failed.
 
-This command must be executed by a superuser.
+By default, only a superuser can run this command, because it calls the
+internal function `spock.node_refresh_info_one()`, which is revoked from
+`PUBLIC`.
 
 ### ARGUMENTS
 
-p_node_name
+The function accepts the following arguments:
 
-    Optional. The name of a single peer node to refresh. If omitted (or
-    NULL), every node other than the local one is refreshed.
+- `p_node_name` - Optional. The name of a single peer node to refresh. If
+  omitted (or NULL), every node other than the local one is refreshed.
 
 ### EXAMPLE
 
 After assigning a custom tiebreaker on `n1` to resolve a collision:
 
-    n1=# UPDATE spock.node SET info = COALESCE(info, '{}'::jsonb) ||
-           '{"tiebreaker": 42}' WHERE node_name = 'n1';
+```sql
+n1=# UPDATE spock.node SET info = COALESCE(info, '{}'::jsonb) ||
+       '{"tiebreaker": 42}' WHERE node_name = 'n1';
+UPDATE 1
+```
 
-Refresh that on every other node:
+The change propagates automatically to every node that subscribes to `n1`
+directly. If a node's cached row missed the update, for example because the
+transaction carrying it was skipped, refresh the row on that node:
 
-    n2=# SELECT spock.node_refresh_info('n1');
-     node_refresh_info
-    --------------------
-     t
-    (1 row)
+```sql
+n2=# SELECT spock.node_refresh_info('n1');
+ node_refresh_info
+-------------------
+ t
+(1 row)
+```
 
 Or refresh everything this node knows about in one call:
 
-    n3=# SELECT spock.node_refresh_info();
-     node_refresh_info
-    --------------------
-     t
-    (1 row)
+```sql
+n3=# SELECT spock.node_refresh_info();
+ node_refresh_info
+-------------------
+ t
+(1 row)
+```
