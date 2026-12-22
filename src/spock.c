@@ -963,6 +963,15 @@ spock_supervisor_main(Datum main_arg)
 			CommitTransactionCommand();
 		}
 
+		/*
+		 * Give back the exception log entries of dropped databases.  Done on
+		 * every wakeup, not only when subscriptions changed: a worker that
+		 * finds the log full just wakes us.
+		 */
+		StartTransactionCommand();
+		spock_exception_log_reclaim_dropped_dbs();
+		CommitTransactionCommand();
+
 		rc = WaitLatch(&MyProc->procLatch,
 					   WL_LATCH_SET | WL_TIMEOUT | WL_POSTMASTER_DEATH,
 					   180000L);
