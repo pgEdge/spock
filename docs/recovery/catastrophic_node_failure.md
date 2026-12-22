@@ -356,10 +356,11 @@ subscription applied, so you can compare it across survivors. A survivor with a
 lower value than the others is behind; the survivors with the highest value
 received the most of n1's transactions. Choose as the source a survivor that
 has the highest `remote_lsn` for every replication set that n1 replicates; a
-survivor with no row for a set has none of that set's changes from n1. If no
-survivor does, reconcile the survivors for the sets where they differ before
-you choose one. For applied transactions, the replication
-origin advances in the same commit as the data. During the initial table copy,
+survivor with no row for a set has no recorded position for that set, so its
+`remote_lsn` can't show that it has that set's changes. If no survivor does,
+reconcile the survivors for the sets where they differ before you choose one.
+For applied transactions, the replication origin advances in the same commit
+as the data. During the initial table copy,
 Spock advances the origin to the copy's snapshot position before it copies the
 data, so a survivor that is still copying can show the highest position while
 it is missing rows. The `sync_complete` column is `t` only when the
@@ -538,11 +539,10 @@ ID and commit timestamp it had on the source of truth, so n2's replication
 metadata stays correct.
 
 Choose one node as the source of truth for repair. In our scenario, n3 (and
-n4 and n5) have the complete data, so we chose n3. You can let ACE
-auto-select the source of truth based on which survivor has the highest
-origin LSN for n1, or you can set it explicitly with `--source-of-truth n3`.
-If the survivors have more than one subscription from n1, set it explicitly
-to the survivor that you chose in Phase 1.
+n4 and n5) have the complete data, so we chose n3. Always set
+`--source-of-truth` to the survivor that you chose in Phase 1. ACE's
+automatic selection reads only the origin and slot LSNs, so it can pick a
+survivor that Phase 1 ruled out, such as one still in its initial copy.
 
 ### Repair Command for Each Table
 
@@ -566,9 +566,8 @@ the diff filename and table name with the ones from your `table-diff` run:
   too.
 - `--recovery-mode` – Required when the diff was created with
   `--against-origin`; tells ACE this is a catastrophic-failure recovery.
-- `--source-of-truth n3` – Use n3's copy of the data to repair n2. You can
-  omit this and let ACE choose the survivor with the highest LSN for n1,
-  but if there are ties or missing LSNs, you must specify the source.
+- `--source-of-truth n3` – Use n3's copy of the data to repair n2. Always
+  set this to the survivor that you chose in Phase 1.
 - `--preserve-origin` – Preserves the origin ID and commit timestamp for
   each repaired row (to microsecond precision). Repaired rows on n2 will
   show the same origin ID and commit time as on the source of truth, so
@@ -810,11 +809,10 @@ for details.
 
 ### When to Specify --source-of-truth
 
-If you omit `--source-of-truth`, ACE will try to pick the survivor with the
-highest origin LSN for n1. If LSN information is missing on the survivors
-or there's a tie, ACE will ask you to specify the source. In that case,
-choose any node that you know has the most complete data set (in our
-example, n3, n4, or n5).
+Always specify `--source-of-truth` and set it to the survivor that you chose
+in Phase 1 (in our example, n3). Don't omit it; ACE's automatic selection
+reads only the origin and slot LSNs, so it can pick a survivor that Phase 1
+ruled out.
 
 ### Catastrophic Failure vs. Network Partition
 
