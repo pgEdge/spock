@@ -328,19 +328,39 @@ origin that has the same name as the subscription's slot. Run the following
 query on each surviving node:
 
 ```sql
-SELECT s.sub_name, o.remote_lsn
+SELECT s.sub_name, o.remote_lsn,
+       (SELECT bool_and(l.sync_status = 'r')
+          FROM spock.local_sync_status AS l
+         WHERE l.sync_subid = s.sub_id) AS sync_complete
   FROM spock.subscription AS s
   JOIN spock.node AS n ON n.node_id = s.sub_origin
-  JOIN pg_replication_origin_status AS o ON o.external_id = s.sub_slot_name
+  LEFT JOIN pg_replication_origin_status AS o
+    ON o.external_id = s.sub_slot_name
  WHERE n.node_name = 'n1';
 ```
 
-The query returns one row for each subscription from n1. The `remote_lsn`
-column is the position in n1's WAL of the last transaction from n1 that the
-node applied, so you can compare it across survivors. A survivor with a lower
-value than the others is behind; the survivors with the highest value received
-the most of n1's transactions. The replication origin advances in the same
-commit as the applied data, so the position is exact.
+!!! hint
+
+    A row with an empty `remote_lsn` means that the subscription has no
+    recorded position; it never initialized, or its replication origin is
+    missing. Investigate that survivor before you choose a source of truth,
+    and don't choose it as the source.
+
+The query returns one row for each subscription from n1. A survivor can have
+more than one subscription from n1, for example one for each replication set,
+so compare each subscription from n1 separately; a survivor can be ahead for
+one replication set and behind for another. The `remote_lsn` column is the
+position in n1's WAL of the last transaction from n1 that the subscription
+applied, so you can compare it across survivors. A survivor with a lower value
+than the others is behind; the survivors with the highest value received the
+most of n1's transactions. For applied transactions, the replication
+origin advances in the same commit as the data. During the initial table copy,
+Spock advances the origin to the copy's snapshot position before it copies the
+data, so a survivor that is still copying can show the highest position while
+it is missing rows. The `sync_complete` column is `t` only when the
+subscription and each of its tables have finished synchronizing; don't choose
+a survivor whose subscription from n1 hasn't finished its initial sync as the
+source of truth.
 
 Don't use `spock.progress` for this comparison. Spock keeps it in shared memory
 and updates it after the commit, so it can trail the replication origin. Don't
@@ -871,7 +891,9 @@ and switch to a different fully-synchronized survivor before continuing.
 
 1. Confirm which remaining nodes still have complete data; run the
    replication origin query from [Phase 1](#phase-1-assess-the-damage) on
-   each one for every failed node, and compare the positions.
+   each one for every failed node, and compare the positions. Skip any
+   survivor with an empty `remote_lsn` or a `sync_complete` value that
+   isn't `t`.
 2. Pick a new source of truth (e.g., n4 or n5) and re-run `table-repair`
    with `--source-of-truth n4` for any tables that were not yet fully
    repaired.

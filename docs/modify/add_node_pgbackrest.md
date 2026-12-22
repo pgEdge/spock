@@ -101,7 +101,9 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
 8. Start `n4`, allowing the node to become a replica of `n1`. This step
    ensures that `n4` contains all transactions from `n1`. Before you
    promote `n4`, wait until `pg_last_wal_replay_lsn()` on `n4` reaches the
-   `pg_current_wal_lsn()` value on `n1`.
+   `pg_current_wal_lsn()` value on `n1`. Don't allow clients to connect to n4
+   until step 15; for example, permit only administrator connections in
+   `n4`'s `pg_hba.conf` until then.
 
 9. Promote `n4` to the role of primary node or configure the node as a
     standalone node with Spock disabled. This step finalizes `n4` as the new
@@ -117,10 +119,12 @@ fourth node (`n4`) to a three-node cluster (`n1`, `n2`, and `n3`).
     removes only Spock's catalog; your tables and data stay. If `DROP
     EXTENSION` reports objects that depend on Spock, such as a view on a Spock
     table, drop them first and recreate them after step 13; `CASCADE` would
-    drop them without notice. If `n1` has Spock in more than one database, run
-    `DROP EXTENSION spock;` in each of those databases on `n4` before you drop
-    the origins, and repeat steps 5 and 13 through 15 for each of those
-    databases. Run the following commands on `n4`:
+    drop them without notice. If `n1` has Spock in more than one database, do
+    step 5 in every database before step 6; on `n4`, run `DROP EXTENSION
+    spock;` in each database before you drop the origins, and do steps 13 and
+    14 in each database; remove read-only mode in step 15 only after every
+    subscription in every database shows `replicating`. Run the following
+    commands on `n4`:
 
     ```sql
     DROP EXTENSION spock;
