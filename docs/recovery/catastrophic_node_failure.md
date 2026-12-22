@@ -323,25 +323,33 @@ show which survivor is behind. Every survivor's subscription to n1 can show
 `replicating` while it is behind.
 
 To find the survivor that is behind, compare the position that each survivor
-applied from n1. Run the following query on each surviving node:
+applied from n1. Each subscription records this position in a replication
+origin that has the same name as the subscription's slot. Run the following
+query on each surviving node:
 
 ```sql
-SELECT n.node_name AS origin, p.remote_commit_lsn, p.remote_commit_ts
-  FROM spock.progress AS p
-  JOIN spock.node AS n ON n.node_id = p.remote_node_id
+SELECT s.sub_name, o.remote_lsn
+  FROM spock.subscription AS s
+  JOIN spock.node AS n ON n.node_id = s.sub_origin
+  JOIN pg_replication_origin_status AS o ON o.external_id = s.sub_slot_name
  WHERE n.node_name = 'n1';
 ```
 
-The `remote_commit_lsn` column is the position in n1's WAL of the last
-transaction from n1 that the node applied, so you can compare it across
-survivors. A survivor with a lower value than the others is behind; the
-survivors with the highest value received the most of n1's transactions. Don't
-use [`spock.lag_tracker`](../monitoring/lag_tracking.md) for this comparison.
-After n1 fails, nothing more arrives from n1, so its `replication_lag_bytes`
-and `replication_lag` values stop changing; a survivor that is behind can show
-zero lag. If a subscription uses `apply_delay`, compare after the delay has
-passed. A higher position doesn't prove a survivor has every row; before you
-choose the source of truth, check `spock.exception_log` on each survivor for n1
+The query returns one row for each subscription from n1. The `remote_lsn`
+column is the position in n1's WAL of the last transaction from n1 that the
+node applied, so you can compare it across survivors. A survivor with a lower
+value than the others is behind; the survivors with the highest value received
+the most of n1's transactions. The replication origin advances in the same
+commit as the applied data, so the position is exact.
+
+Don't use `spock.progress` for this comparison. Spock keeps it in shared memory
+and updates it after the commit, so it can trail the replication origin. Don't
+use [`spock.lag_tracker`](../monitoring/lag_tracking.md) either. After n1
+fails, nothing more arrives from n1, so its `replication_lag_bytes` and
+`replication_lag` values stop changing; a survivor that is behind can show zero
+lag. If a subscription uses `apply_delay`, compare after the delay has passed.
+A higher position doesn't prove a survivor has every row; before you choose the
+source of truth, check `spock.exception_log` on each survivor for n1
 transactions that were discarded, and reconcile those rows by hand if you find
 any.
 
@@ -862,8 +870,8 @@ unavailable while ACE is still running repairs, stop the repair immediately
 and switch to a different fully-synchronized survivor before continuing.
 
 1. Confirm which remaining nodes still have complete data; run the
-   `spock.progress` query from [Phase 1](#phase-1-assess-the-damage) on each
-   one for every failed node, and compare the positions.
+   replication origin query from [Phase 1](#phase-1-assess-the-damage) on
+   each one for every failed node, and compare the positions.
 2. Pick a new source of truth (e.g., n4 or n5) and re-run `table-repair`
    with `--source-of-truth n4` for any tables that were not yet fully
    repaired.
