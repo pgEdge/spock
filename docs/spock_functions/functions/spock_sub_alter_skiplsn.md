@@ -35,12 +35,8 @@ Spock doesn't check for superuser privileges in this function. Any role with
 privilege.
 
 ### ARGUMENTS
-```sql
-subscription_name
-    The name of an existing subscription.
-lsn
-    The commit LSN of the remote transaction to skip.
-```
+- `subscription_name` - The name of an existing subscription.
+- `lsn` - The commit LSN of the remote transaction to skip.
 
 ### EXAMPLE
 
