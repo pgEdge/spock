@@ -21,8 +21,8 @@ since 6.0.0-beta.2 and will be removed at general availability.  The
   Update to beta 2 first, as its
   [release notes](https://github.com/pgEdge/spock/blob/v6.0.0-beta.2/docs/spock_release_notes.md)
   describe, then install rc.1.  Or rebuild the node.
-* **From 5.0.x:** the upgrade now starts at 5.0.15.  5.0.11 to 5.0.14 still
-  upgrade in one `ALTER EXTENSION spock UPDATE`, through 5.0.15.
+* **From 5.0.x:** the upgrade now starts at 5.1.0.  5.0.11 to 5.0.15 still
+  upgrade in one `ALTER EXTENSION spock UPDATE`, through 5.1.0.
 
 ### Changes since beta 2
 
@@ -1194,9 +1194,9 @@ above under *Logical Slot Failover* and *Bug fixes specific to 6.0*.
 
 ### Upgrading
 
-The upgrade from 5.0.15 to 6.0.0 is a single `ALTER EXTENSION spock UPDATE`
-once the binaries are swapped.  Earlier 5.0.x releases upgrade in the same
-single step, through 5.0.15.  The upgrade:
+The upgrade from 5.1.0 to 6.0.0 is a single `ALTER EXTENSION spock UPDATE`
+once the binaries are swapped.  5.0.x releases upgrade in the same single
+step, through 5.1.0.  The upgrade:
 
 * drops the legacy `spock.progress` table and recreates it as a view,
 * replaces the `spock.lag_tracker` view definition,
@@ -1250,6 +1250,11 @@ The apply worker now restarts and tries again after a temporary error such
 as a deadlock or lock timeout.  If the problem never clears, expect the
 worker to restart every `spock.restart_delay_default` (5 seconds by default)
 instead of a disabled subscription or a discarded transaction.
+
+## Spock 5.1.0
+
+### Upgrade Notes
+* Upgrade notes for 5.1.0 will be added before the release.
 
 ## Spock 5.0.15
 

@@ -20,26 +20,24 @@ sequentially and perform the following steps:
    node.
 
 A detailed description of each step in the upgrade process is provided below.
-If you're upgrading from Spock 5.0.x, also read
-[Upgrading from Spock 5.0.x to 6.0](#upgrading-from-spock-50x-to-60) before you
+If you're upgrading from Spock 5.0.x or 5.1.0, also read
+[Upgrading from Spock 5.x to 6.0](#upgrading-from-spock-5x-to-60) before you
 start.
 
-## Upgrading from Spock 5.0.x to 6.0
+## Upgrading from Spock 5.x to 6.0
 
-You can upgrade a Spock 5.0.x cluster to 6.0 one node at a time, without
-downtime. Spock 6.0 speaks replication protocol 5 and still accepts
+You can upgrade a Spock 5.0.x or 5.1.0 cluster to 6.0 one node at a time,
+without downtime. Spock 6.0 speaks replication protocol 5 and still accepts
 protocol 4, which Spock 5.x speaks, so a 6.0 node can replicate to and from
 5.x nodes while the cluster is mixed; features that need protocol 5 turn on
 only when both sides of a subscription run 6.0.
 
 Before you upgrade, check the following:
 
-- Spock updates a node from any 5.0.x release when the node restarts with
-  the 6.0 binaries; the update runs each upgrade script in order through
-  5.0.15, and then the 5.0.15 to 6.0.0 script (see
-  [Restarting the Postgres Server](#restarting-the-postgres-server)). Spock
-  6.0.0 has no upgrade script from Spock 5.1.0, so a 5.1.0 node can't be
-  upgraded to 6.0 this way yet.
+- Spock updates a node from 5.1.0 or any 5.0.x release when the node
+  restarts with the 6.0 binaries; the update runs each upgrade script in
+  order through 5.1.0, and then the 5.1.0 to 6.0.0 script (see
+  [Restarting the Postgres Server](#restarting-the-postgres-server)).
 - On a server whose PostgreSQL release has the `output_plugin_libraries`
   parameter, add `spock_output` to `output_plugin_libraries` on every node,
   physical standbys included, or logical decoding fails. Keep the plugins
@@ -136,7 +134,7 @@ The installation copies the following files:
 - `spock.so` to `$(pg_config --pkglibdir)/`.
 - `spock.control` to `$(pg_config --sharedir)/extension/`.
 - the `spock--6.0.0.sql` install script and the upgrade scripts, such as
-  `spock--5.0.15--6.0.0.sql`, to `$(pg_config --sharedir)/extension/`.
+  `spock--5.1.0--6.0.0.sql`, to `$(pg_config --sharedir)/extension/`.
 
 Next, you should verify that the updated Spock files are installed. You can
 use the following commands to confirm the version update.
@@ -156,7 +154,7 @@ ls -l $(pg_config --sharedir)/extension/spock.control
 Check that an upgraded .sql file exists; for example:
 
 ```bash
-ls -l $(pg_config --sharedir)/extension/spock--5.0.15--6.0.0.sql
+ls -l $(pg_config --sharedir)/extension/spock--5.1.0--6.0.0.sql
 ```
 
 ## Restarting the Postgres Server

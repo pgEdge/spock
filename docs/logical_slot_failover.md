@@ -630,7 +630,7 @@ ALTER EXTENSION spock UPDATE TO '6.0.0';
 ```
 
 PostgreSQL walks the version chain from the installed version (for example,
-5.0.14 to 5.0.15 to 6.0.0) and runs each step in order. The 5.0.15 to 6.0.0
+5.0.15 to 5.1.0 to 6.0.0) and runs each step in order. The 5.1.0 to 6.0.0
 step calls `spock.slot_enable_failover()` for you.
 
 `spock.slot_enable_failover()` behaves as follows:
