@@ -147,6 +147,16 @@ regresscheck:
 
 check: install regresscheck
 
+# Earlier builds installed direct 5.0.x to 6.0.0 upgrade scripts.  Every
+# 5.0.x node must update through 5.1.0, but PostgreSQL prefers the shortest
+# path, so a leftover one would skip that step.  No 5.0.x to 6.0.0 script
+# ships any more, so install removes all of them.
+install: remove-obsolete-scripts
+
+.PHONY: remove-obsolete-scripts
+remove-obsolete-scripts:
+	rm -f '$(DESTDIR)$(datadir)/$(datamoduledir)/'$(EXTENSION)--5.0.*--6.0.0.sql
+
 # runs TAP tests
 
 # PGXS doesn't support TAP tests yet.

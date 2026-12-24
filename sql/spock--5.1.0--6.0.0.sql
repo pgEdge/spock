@@ -1,7 +1,11 @@
-/* spock--5.0.15--6.0.0.sql */
+/* spock--5.1.0--6.0.0.sql */
 
 -- complain if script is sourced in psql, rather than via ALTER EXTENSION
 \echo Use "ALTER EXTENSION spock UPDATE TO '6.0.0'" to load this file. \quit
+
+-- A 5.0.x node reaches this script through spock--5.0.15--5.1.0.sql.  When
+-- that script gains statements, check that none of them creates or changes
+-- an object this script creates, or the update from 5.0.x fails here.
 
 -- Drop functions removed from the 6.0.0 fresh install (present since 5.0.0 but no longer needed)
 DROP FUNCTION IF EXISTS spock.convert_column_to_int8(regclass, smallint);
