@@ -157,6 +157,18 @@ Check that an upgraded .sql file exists; for example:
 ls -l $(pg_config --sharedir)/extension/spock--5.1.0--6.0.0.sql
 ```
 
+Check that no direct 5.0.x to 6.0.0 script is left from an earlier
+installation; this command should report that no such file exists:
+
+```bash
+ls $(pg_config --sharedir)/extension/spock--5.0.*--6.0.0.sql
+```
+
+Spock 6.0 ships no such script, and `make install` removes them, but a
+package does not remove one that a source installation left in the same
+PostgreSQL. If one is there, delete it: PostgreSQL would take it as a
+shorter update path and skip 5.1.0.
+
 ## Restarting the Postgres Server
 
 Then, use pg_ctl to start the Postgres postmaster process, again as the
