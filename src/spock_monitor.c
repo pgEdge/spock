@@ -1881,7 +1881,7 @@ spock_monitor_summary_workers(Datum *values, bool *nulls)
 	values[MS_WORKER_SLOTS] = Int32GetDatum(SpockCtx->total_workers);
 	values[MS_WORKER_SLOTS_USED] = Int32GetDatum(slots_used);
 	values[MS_APPLY_PAUSED] =
-		BoolGetDatum(pg_atomic_read_u32(&SpockCtx->pause_apply) != 0);
+		BoolGetDatum(spock_apply_pause_active());
 	values[MS_CHANNEL_STATS_CAPACITY] = Int32GetDatum(spock_stats_max_entries);
 	values[MS_CHANNEL_STATS_USED] =
 		Int64GetDatum(SpockHash ? hash_get_num_entries(SpockHash) : 0);

@@ -704,11 +704,15 @@ action_error_callback(void *arg)
 static void
 maybe_pause_for_slot_creation(void)
 {
-	if (pg_atomic_read_u32(&SpockCtx->pause_apply) != 0)
+	uint32		pause;
+
+	while ((pause = pg_atomic_read_u32(&SpockCtx->pause_apply)) & 1)
 	{
+		bool		timed_out = false;
+
 		MyApplyWorker->paused = true;
 		ConditionVariablePrepareToSleep(&SpockCtx->pause_cv);
-		while (pg_atomic_read_u32(&SpockCtx->pause_apply) != 0)
+		while (pg_atomic_read_u32(&SpockCtx->pause_apply) == pause)
 		{
 			if (ConditionVariableTimedSleep(&SpockCtx->pause_cv,
 											spock_pause_timeout * 1000L,
@@ -716,12 +720,23 @@ maybe_pause_for_slot_creation(void)
 			{
 				elog(WARNING, "SPOCK: apply worker pause timed out after %ds, resuming",
 					 spock_pause_timeout);
-				pg_atomic_write_u32(&SpockCtx->pause_apply, 0);
+				spock_end_apply_pause(pause);
+				timed_out = true;
 				break;
 			}
 		}
 		ConditionVariableCancelSleep();
+
+		/* This ends the pause for every worker, so wake the others too. */
+		if (timed_out)
+			ConditionVariableBroadcast(&SpockCtx->pause_cv);
 		MyApplyWorker->paused = false;
+
+		/*
+		 * A new pause can have started before the line above and counted this
+		 * worker as paused, so check the flag again before going on.
+		 */
+		pg_memory_barrier();
 	}
 }
 
