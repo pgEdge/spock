@@ -3269,17 +3269,26 @@ end_apply_pause_cb(int code, Datum arg)
  * for add_node.  Sets a shared memory flag that workers check between
  * transactions; workers sleep on a ConditionVariable until resumed.
  *
- * After this function returns, all apply workers have finished their current
- * transaction and are paused, so pg_replication_origin_status reflects only
- * committed state that is visible in any new snapshot.
+ * After this function returns, no apply worker is applying a transaction or
+ * will start one, so for every subscription whose initial sync is done,
+ * pg_replication_origin_status reflects only committed state that is visible
+ * in any new snapshot.
+ *
+ * A worker that has not started to apply is not waited for: it is starting,
+ * running its initial sync, or connecting to its provider.  It checks the
+ * flag before it applies anything.  Waiting for it would make two nodes that
+ * sync from each other at the same time wait for each other until the
+ * timeout.  Its sync goes on during the pause and moves its replication
+ * origin before the copied rows are committed, so a caller must not use the
+ * origin status of a subscription that is not ready in its snapshot; see
+ * read_progress_info().
  *
  * A worker counts as paused only once it has set its flag.  One without a
  * transaction id is not taken as idle: it can have received BEGIN and commit
  * later.  So a worker that does not reach a pause point makes this wait run
- * for spock.pause_timeout and fail: one sleeping on apply_delay, running its
- * own initial sync, waiting for a table resync, or connecting to a peer that
- * is down.  That is deliberate.  The sync then reads spock.progress under
- * its snapshot, which is safe without a pause.
+ * for spock.pause_timeout and fail: one sleeping on apply_delay or waiting
+ * for a table resync.  That is deliberate.  The sync then reads
+ * spock.progress under its snapshot, which is safe without a pause.
  */
 Datum
 spock_pause_apply_workers(PG_FUNCTION_ARGS)
@@ -3289,7 +3298,10 @@ spock_pause_apply_workers(PG_FUNCTION_ARGS)
 	TimestampTz start = GetCurrentTimestamp();
 	uint32		pause;
 
-	/* Signal apply workers to pause at their next between-transaction point. */
+	/*
+	 * Signal apply workers to pause at their next between-transaction point.
+	 * The barrier pairs with the one in spock_apply_main().
+	 */
 	pause = spock_start_apply_pause();
 	pg_memory_barrier();
 
@@ -3315,10 +3327,10 @@ spock_pause_apply_workers(PG_FUNCTION_ARGS)
 	PG_ENSURE_ERROR_CLEANUP(end_apply_pause_cb, UInt32GetDatum(pause));
 	{
 		/*
-		 * Wait until every apply worker in this database has set its paused
-		 * flag.  A worker only does that between transactions, so one inside a
-		 * remote transaction, whether or not it has an xid yet, is waited for
-		 * until it commits.
+		 * Wait until every worker that applies in this database has set its
+		 * paused flag.  A worker only does that between transactions, so one
+		 * inside a remote transaction, whether or not it has an xid yet, is
+		 * waited for until it commits.
 		 */
 		for (;;)
 		{
@@ -3333,6 +3345,10 @@ spock_pause_apply_workers(PG_FUNCTION_ARGS)
 				if (w->dboid != MyDatabaseId)
 					continue;
 				if (w->proc == NULL)
+					continue;
+
+				/* Not applying yet; it checks the flag before it does. */
+				if (!w->worker.apply.applying)
 					continue;
 
 				if (w->worker.apply.paused)

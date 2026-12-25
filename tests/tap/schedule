@@ -70,3 +70,4 @@ test: 130_sync_standby_subscriber
 test: 132_exception_log_shared_entry
 test: 134_exception_log_stale_local_tuple
 test: 162_pause_timeout_wakes_workers
+test: 163_pause_skips_initial_sync

@@ -461,6 +461,7 @@ ensure_replication_origin(char *slot_name)
  * snapshot, as before.
  *
  * The result is the caller's to PQclear(); NULL when it could not be read.
+ * A missing privilege is an error.
  */
 static PGresult *
 read_progress_info(PGconn *origin_conn, bool workers_paused,
@@ -473,6 +474,12 @@ read_progress_info(PGconn *origin_conn, bool workers_paused,
 	 * applied, so the new node resumes from there and re-applies, rather
 	 * than skips, what only the others had.  A subscription whose origin has
 	 * no status yet has applied nothing and counts as 0/0.
+	 *
+	 * So does one whose initial copy is not done in the snapshot.  The pause
+	 * does not stop an initial sync, which moves its origin to the new slot's
+	 * position before the rows it copies are committed, so that position can
+	 * be past what the snapshot contains.  The rows are committed before the
+	 * status moves past data, and nothing is applied until it is ready.
 	 */
 	const char	   *pausedQuery =
 		"SELECT p.node_id, p.remote_node_id, p.remote_commit_ts, "
@@ -483,7 +490,12 @@ read_progress_info(PGconn *origin_conn, bool workers_paused,
 		"FROM spock.progress p "
 		"JOIN spock.subscription sub ON sub.sub_origin = p.remote_node_id "
 		"                           AND sub.sub_target = p.node_id "
-		"JOIN pg_replication_origin o ON o.roname = sub.sub_slot_name "
+		"LEFT JOIN spock.local_sync_status ss ON ss.sync_subid = sub.sub_id "
+		"                           AND ss.sync_nspname IS NULL "
+		"                           AND ss.sync_relname IS NULL "
+		"                           AND ss.sync_status IN ('c', 'u', 'r') "
+		"LEFT JOIN pg_replication_origin o ON o.roname = sub.sub_slot_name "
+		"                           AND ss.sync_subid IS NOT NULL "
 		"LEFT JOIN pg_replication_origin_status ros ON ros.local_id = o.roident "
 		"WHERE p.node_id = %u AND p.remote_node_id <> %u "
 		"GROUP BY p.node_id, p.remote_node_id, p.remote_commit_ts, "
@@ -506,6 +518,17 @@ read_progress_info(PGconn *origin_conn, bool workers_paused,
 
 	if (PQresultStatus(res) != PGRES_TUPLES_OK)
 	{
+		const char *sqlstate = PQresultErrorField(res, PG_DIAG_SQLSTATE);
+
+		/* Going on would apply again what the copy already holds. */
+		if (workers_paused && sqlstate != NULL &&
+			strcmp(sqlstate, "42501") == 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+					 errmsg("SPOCK: could not read the replication progress of the origin: %s",
+							PQresultErrorField(res, PG_DIAG_MESSAGE_PRIMARY)),
+					 errhint("The role that connects to the origin needs SELECT on spock.progress, spock.subscription, spock.local_sync_status, pg_replication_origin and pg_replication_origin_status.")));
+
 		elog(WARNING, "SPOCK: Cannot adjust spock.progress - %s",
 			 PQresultErrorMessage(res));
 		PQclear(res);

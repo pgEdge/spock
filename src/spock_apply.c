@@ -5064,9 +5064,11 @@ spock_apply_main(Datum main_arg)
 	 * it.  What keeps replay mode from leaking into a replacement worker is
 	 * that every caller of spock_worker_register() hands it a zeroed
 	 * SpockWorker.  Assert that here so the dependency is stated where it
-	 * matters.
+	 * matters.  The same goes for applying, which must be false until this
+	 * worker may apply changes, or a pause waits for its initial sync.
 	 */
 	Assert(!MyApplyWorker->use_try_block);
+	Assert(!MyApplyWorker->applying);
 
 	/* Load correct apply API. */
 	if (spock_use_spi)
@@ -5191,6 +5193,15 @@ spock_apply_main(Datum main_arg)
 
 	/* Commits applied by a previous worker may still be unflushed on standby */
 	queue_startup_sync_hold(origin_startpos);
+
+	/*
+	 * From here on spock_pause_apply_workers() has to wait for this worker.
+	 * It sets its flag and then reads "applying"; do the reverse here, so
+	 * that either it sees this worker or this worker sees the flag.
+	 */
+	MyApplyWorker->applying = true;
+	pg_memory_barrier();
+	maybe_pause_for_slot_creation();
 
 	apply_work(streamConn);
 
