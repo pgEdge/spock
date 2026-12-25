@@ -8,8 +8,11 @@ since 6.0.0-beta.2 and will be removed at general availability.  The
 
 ### Upgrading from a beta
 
-* **From beta 2:** the catalog has not changed.  Install the rc.1 binaries
-  and restart each node.  No `ALTER EXTENSION` is needed.
+* **From beta 2:** install the rc.1 binaries and restart each node.  No
+  `ALTER EXTENSION` is needed.  The catalog is the same except for the body
+  of `spock.read_peer_progress()`, which a node created with a beta keeps.
+  rc.1 does not call that function, but a beta node does when it joins, so
+  install rc.1 on a new node before you add it.
 * **Zodan:** `add_node` and the procedures it uses come from
   `samples/Z0DAN/zodan.sql`, which is loaded into the database by hand, so
   new binaries do not update it.  Load the rc.1 `zodan.sql` again on the
@@ -995,7 +998,9 @@ or `NOTHING` is also rejected.
 * `spock.apply_group_progress()` — set-returning health view (backs
   `spock.progress`).
 * `spock.read_peer_progress(slot, provider_node_id, subscriber_node_id)`
-  — used by zodan when importing a slot snapshot.
+  returns the replication position of each peer, for a caller that has paused the
+  apply workers and imported a slot snapshot.  Spock reads the positions
+  itself when a node is added and does not call this function.
 * `spock.get_subscription_stats(subid)` /
   `spock.reset_subscription_stats(subid)` — per-subscription conflict
   statistics (reading them needs PostgreSQL 18 or later).

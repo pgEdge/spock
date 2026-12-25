@@ -106,28 +106,42 @@ BEGIN
     RETURN NEXT;
 
     /*
-     * Emit one progress row per peer.  With apply workers paused,
-     * ros.remote_lsn is exact: it reflects only committed transactions
-     * whose effects are visible in the slot snapshot.
+     * Emit one progress row per peer, as spock_create_slot_and_read_progress()
+     * does.  With apply workers paused, ros.remote_lsn is exact for a
+     * subscription whose initial copy is done in this snapshot.
+     *
+     * An initial sync is not stopped by the pause and moves its origin before
+     * the rows it copies are committed, so a subscription that is still
+     * copying counts as 0/0, like one whose origin has no status yet.  Of several
+     * subscriptions from the same peer, the lowest position is the only one
+     * that all of them have applied.
      */
     FOR rec IN (
         SELECT p.dbid, p.node_id, p.remote_node_id,
                p.remote_commit_ts, p.prev_remote_ts,
-               p.remote_commit_lsn      AS grp_remote_commit_lsn,
                p.remote_insert_lsn,
                p.received_lsn, p.last_updated_ts, p.updated_by_decode,
-               ros.remote_lsn           AS ros_remote_lsn,
-               sub.sub_slot_name        AS sub_slot_name
+               min(COALESCE(ros.remote_lsn, '0/0'::pg_lsn)) AS resume_lsn
         FROM   spock.subscription sub
         JOIN   spock.progress p
                ON  p.remote_node_id = sub.sub_origin
                AND p.node_id        = sub.sub_target
-        JOIN   pg_replication_origin o
+        LEFT JOIN spock.local_sync_status ss
+               ON  ss.sync_subid    = sub.sub_id
+               AND ss.sync_nspname  IS NULL
+               AND ss.sync_relname  IS NULL
+               AND ss.sync_status   IN ('c', 'u', 'r')
+        LEFT JOIN pg_replication_origin o
                ON  o.roname = sub.sub_slot_name
+               AND ss.sync_subid IS NOT NULL
         LEFT JOIN pg_replication_origin_status ros
                ON  ros.local_id = o.roident
         WHERE  sub.sub_target = p_provider_node_id
           AND  sub.sub_origin <> p_subscriber_node_id
+        GROUP BY p.dbid, p.node_id, p.remote_node_id,
+                 p.remote_commit_ts, p.prev_remote_ts,
+                 p.remote_insert_lsn,
+                 p.received_lsn, p.last_updated_ts, p.updated_by_decode
     ) LOOP
         v_n_peers := v_n_peers + 1;
 
@@ -138,7 +152,7 @@ BEGIN
         remote_node_id    := rec.remote_node_id;
         remote_commit_ts  := rec.remote_commit_ts;
         prev_remote_ts    := rec.prev_remote_ts;
-        remote_commit_lsn := COALESCE(rec.ros_remote_lsn, '0/0'::pg_lsn);
+        remote_commit_lsn := rec.resume_lsn;
         remote_insert_lsn := rec.remote_insert_lsn;
         received_lsn      := rec.received_lsn;
         last_updated_ts   := rec.last_updated_ts;
