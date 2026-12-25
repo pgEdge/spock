@@ -1,56 +1,80 @@
 # Using Spock in Read-Only Mode
 
-Spock supports operating a cluster in read-only mode for non-superuser roles.
-Read-only status is managed using a `postgresql.conf` parameter named
-`spock.readonly`.
+Spock can run a node in read-only mode, which the `spock.readonly` setting
+controls. In Spock 5, read-only mode applies to every role, including
+superusers.
 
-This parameter can be used to enable or disable the read-only mode for a
-cluster. Read-only mode restricts non-superusers to read-only
-operations, while superusers can still perform both read and write
-operations regardless of the setting.
+## Choosing a Read-Only Setting
 
-Read-only mode is implemented by filtering SQL statements:
+The following table describes the values of `spock.readonly`:
 
-- `SELECT` statements are allowed if they do not call functions that write.
-- DML (`INSERT`, `UPDATE`, `DELETE`) and DDL statements including
-  `TRUNCATE` are forbidden entirely.
-- DCL statements `GRANT` and `REVOKE` are also forbidden.
+| Value  | Description |
+|--------|-------------|
+| `off`  | No restrictions. This is the default. |
+| `user` | Blocks writes from every SQL session, including superuser sessions. Spock's apply workers continue to apply replicated row changes, but reject replicated DDL. |
+| `all`  | Blocks writes from every SQL session, and also stops the apply workers, so the node stops applying inbound replication. |
+
+In read-only mode, Spock allows only the following statements:
+
+- `SELECT` statements.
+- `COPY ... TO` statements.
+- `EXPLAIN`, `SET`, and `SHOW` statements.
+- `PREPARE`, `EXECUTE`, and `DEALLOCATE` statements.
+- transaction control statements, such as `BEGIN` and `COMMIT`.
+- `ALTER SYSTEM` statements.
+
+Spock rejects every other statement, including DML, DDL, `TRUNCATE`,
+`GRANT`, and `REVOKE`, with the error
+`spock: invalid statement for a read-only cluster`. Spock also refuses to
+resynchronize a table with `spock.sub_resync_table` while `spock.readonly`
+is `user` or `all`.
+
+!!! warning
+
+    In `user` mode, the apply workers reject replicated DDL with the same
+    error, record the failure in `spock.exception_log`, and skip the DDL
+    statement. Spock does not reapply the skipped statement after you turn
+    read-only mode off, so the node's schema no longer matches the other
+    nodes. Later replicated rows that depend on the skipped DDL also fail
+    on this node; Spock records them in `spock.exception_log` and discards
+    them. Use `all` mode instead when other nodes might replicate DDL; in
+    `all` mode, Spock queues inbound changes, including DDL, and applies
+    them when read-only mode ends.
 
 !!! note
 
-    Databases are in read-only mode for SQL queries only. The Postgres
-    core does not know about read-only mode, so some functions (like the 
-    `SELECT lo_open()` call to C functions), as well as the checkpointer, 
-    background writer, WAL writer, and the autovacuum launcher are still
-    running. This means that not all files are read-only and that in
-    some cases Postgres may still write to disk.
+    Read-only mode applies to SQL statements only. The PostgreSQL core does
+    not know about read-only mode, so some functions (such as calls to the
+    `lo_open()` C function), the checkpointer, the background writer, the WAL
+    writer, and the autovacuum launcher keep running. Some files are not
+    read-only, and in some cases PostgreSQL still writes to disk.
 
 ## Setting Read-Only Mode
 
-You can control read-only mode by setting the `spock.readonly` parameter in
-the `postgresql.conf` file. This allows you to easily manage the cluster's
-read-only status through standard PostgreSQL configuration mechanisms.
-
-The valid settings are:
-
-- `all` - All databases are read-only for non-superusers and read-write
-  for superusers.
-- `user` - Each database is dependent on individual privileges to determine
-  if a reader has write access.
-- `off` - All databases are read-write to all users.
-
-After modifying the property setting, you must restart the server to apply .
-
-To query the current status of the cluster, use the SQL `SHOW` command. In the
-following example, the `SHOW` command displays the current read-only mode
-setting:
+Only a superuser can change `spock.readonly`, and the change takes effect
+without a restart. To set read-only mode for the node, use `ALTER SYSTEM`
+and reload the configuration:
 
 ```sql
-postgres=# SHOW spock.readonly;
--[ RECORD 1 ]--+----
-spock.readonly | on
+ALTER SYSTEM SET spock.readonly = 'user';
+SELECT pg_reload_conf();
 ```
 
-This command returns `on` if the cluster is in read-only mode and `off` if
-the cluster is not.
+To return the node to normal operation, use the following commands:
 
+```sql
+ALTER SYSTEM SET spock.readonly = 'off';
+SELECT pg_reload_conf();
+```
+
+Spock allows `ALTER SYSTEM` in read-only mode, so a superuser can always
+turn read-only mode off. A superuser can also turn it off for a single
+session, for example to make a repair, with `SET spock.readonly = off;`.
+
+To display the current setting, use the `SHOW` command:
+
+```sql
+SHOW spock.readonly;
+```
+
+The command returns `off`, `user`, or `all`.
