@@ -67,6 +67,7 @@ test: 125_add_node_progress_snapshot
 test: 126_add_node_progress_pause_expired
 test: 128_zodan_mirror_repsets
 test: 130_sync_standby_subscriber
+test: 131_sync_standby_mutual_subscribers
 test: 132_exception_log_shared_entry
 test: 134_exception_log_stale_local_tuple
 test: 162_pause_timeout_wakes_workers
