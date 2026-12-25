@@ -656,12 +656,16 @@ read_provider_progress(PGconn *origin_conn)
  * Leaves conn in an open REPEATABLE READ transaction with the slot's
  * snapshot imported; caller must call spock_release_slot_snapshot()
  * after the COPY phase completes.
+ *
+ * *workers_paused is true while this has a pause that it has not ended, so
+ * that the caller can end it when this fails.
  */
 static char *
 spock_create_slot_and_read_progress(PGconn *conn, PGconn *repl_conn,
 									const char *slot_name,
 									Oid origin_node_id, Oid subscriber_node_id,
-									XLogRecPtr *lsn_out, List **progress_out)
+									XLogRecPtr *lsn_out, List **progress_out,
+									volatile bool *workers_paused)
 {
 	StringInfoData query;
 	PGresult   *res;
@@ -671,9 +675,9 @@ spock_create_slot_and_read_progress(PGconn *conn, PGconn *repl_conn,
 	int			rno;
 	bool		progress_in_shmem = false;
 	bool		can_pause_apply_workers;
-	bool		workers_paused = false;
 	bool		read_origin_status;
 
+	*workers_paused = false;
 	initStringInfo(&query);
 
 	/*
@@ -740,7 +744,7 @@ spock_create_slot_and_read_progress(PGconn *conn, PGconn *repl_conn,
 		 */
 		res = PQexec(conn, "SELECT spock.pause_apply_workers()");
 		if (PQresultStatus(res) == PGRES_TUPLES_OK)
-			workers_paused = true;
+			*workers_paused = true;
 		else
 			elog(WARNING, "could not pause apply workers on origin: %s",
 				 PQerrorMessage(conn));
@@ -829,6 +833,13 @@ spock_create_slot_and_read_progress(PGconn *conn, PGconn *repl_conn,
 	 * the others had.  An origin with no status yet has applied nothing and
 	 * counts as 0/0.
 	 *
+	 * So does the origin of a subscription whose initial copy is not done in
+	 * the snapshot.  The pause does not stop an initial sync, which moves its
+	 * origin to the new slot's position before the rows it copies are
+	 * committed, so that position can be past what the snapshot contains. The
+	 * rows are committed before the status moves past data, and nothing is
+	 * applied until it is ready.
+	 *
 	 * The other columns come from spock.progress.  They seed lag tracking
 	 * only and are replaced by the first replicated message;
 	 * remote_insert_lsn is clamped to the resume LSN so it never reads as
@@ -841,7 +852,7 @@ spock_create_slot_and_read_progress(PGconn *conn, PGconn *repl_conn,
 	 * progress in shared memory, which no snapshot bounds, so it is read from
 	 * the origin status as above and the check decides.
 	 */
-	read_origin_status = workers_paused || progress_in_shmem;
+	read_origin_status = *workers_paused || progress_in_shmem;
 	if (read_origin_status)
 	{
 		appendStringInfo(&query,
@@ -853,7 +864,12 @@ spock_create_slot_and_read_progress(PGconn *conn, PGconn *repl_conn,
 						 "FROM spock.subscription sub "
 						 "JOIN spock.progress p ON p.remote_node_id = sub.sub_origin "
 						 "                     AND p.node_id = sub.sub_target "
-						 "JOIN pg_replication_origin o ON o.roname = sub.sub_slot_name "
+						 "LEFT JOIN spock.local_sync_status ss ON ss.sync_subid = sub.sub_id "
+						 "                     AND ss.sync_nspname IS NULL "
+						 "                     AND ss.sync_relname IS NULL "
+						 "                     AND ss.sync_status IN ('c', 'u', 'r') "
+						 "LEFT JOIN pg_replication_origin o ON o.roname = sub.sub_slot_name "
+						 "                     AND ss.sync_subid IS NOT NULL "
 						 "LEFT JOIN pg_replication_origin_status ros ON ros.local_id = o.roident "
 						 "WHERE sub.sub_target = %u AND sub.sub_origin <> %u "
 						 "GROUP BY p.remote_node_id, p.remote_commit_ts, "
@@ -927,8 +943,9 @@ spock_create_slot_and_read_progress(PGconn *conn, PGconn *repl_conn,
 	 * that lacks the function or where the pause failed, so there is nothing
 	 * to resume there either.
 	 */
-	if (workers_paused)
+	if (*workers_paused)
 	{
+		*workers_paused = false;
 		res = PQexec(conn, "SELECT spock.resume_apply_workers()");
 		if (PQresultStatus(res) != PGRES_TUPLES_OK)
 			elog(WARNING, "could not resume apply workers on origin: %s",
@@ -1664,6 +1681,7 @@ spock_sync_subscription(SpockSubscription *sub)
 		PGconn	   *origin_conn_repl;
 		char	   *snapshot;
 		List	   *progress_entries_list = NIL;
+		volatile bool workers_paused = false;
 
 		elog(INFO, "initializing subscriber %s", sub->name);
 
@@ -1719,7 +1737,8 @@ spock_sync_subscription(SpockSubscription *sub)
 														   MySubscription->origin->id,
 														   MySubscription->target->id,
 														   &lsn,
-														   &progress_entries_list);
+														   &progress_entries_list,
+														   &workers_paused);
 		}
 		PG_CATCH();
 		{
@@ -1743,13 +1762,21 @@ spock_sync_subscription(SpockSubscription *sub)
 			/*
 			 * Best-effort resume of apply workers on the remote node. If the
 			 * connection is broken this will fail silently — the workers'
-			 * CV timeout will recover them.
+			 * CV timeout will recover them.  Without a pause of our own there
+			 * is nothing to resume, and it could end that of another sync.
 			 */
-			if (origin_conn && PQstatus(origin_conn) == CONNECTION_OK)
+			if (workers_paused && origin_conn &&
+				PQstatus(origin_conn) == CONNECTION_OK)
 			{
-				PGresult   *rres = PQexec(origin_conn,
-										  "SELECT spock.resume_apply_workers()");
+				PGresult   *rres;
 
+				/* End the snapshot transaction, which may have failed. */
+				rres = PQexec(origin_conn, "ROLLBACK");
+				if (rres)
+					PQclear(rres);
+
+				rres = PQexec(origin_conn,
+							  "SELECT spock.resume_apply_workers()");
 				if (rres)
 					PQclear(rres);
 			}

@@ -5469,6 +5469,13 @@ spock_apply_main(Datum main_arg)
 	MyApplyWorker = &MySpockWorker->worker.apply;
 
 	/*
+	 * applying lives in shared memory.  It must be false until this worker
+	 * may apply changes, or a pause waits for its initial sync.  Every caller
+	 * of spock_worker_register() hands it a zeroed SpockWorker.
+	 */
+	Assert(!MyApplyWorker->applying);
+
+	/*
 	 * The apply worker is not a regular backend and has no client query
 	 * string. Initialize debug_query_string to NULL so that LOG reports do
 	 * not print arbitrary memory contents.
@@ -5572,6 +5579,15 @@ spock_apply_main(Datum main_arg)
 
 	/* Commits applied by a previous worker may still be unflushed on standby */
 	queue_startup_sync_hold(origin_startpos);
+
+	/*
+	 * From here on spock_pause_apply_workers() has to wait for this worker.
+	 * It sets its flag and then reads "applying"; do the reverse here, so
+	 * that either it sees this worker or this worker sees the flag.
+	 */
+	MyApplyWorker->applying = true;
+	pg_memory_barrier();
+	maybe_pause_for_slot_creation();
 
 	apply_work(streamConn);
 
