@@ -704,11 +704,15 @@ action_error_callback(void *arg)
 static void
 maybe_pause_for_slot_creation(void)
 {
-	if (pg_atomic_read_u32(&SpockCtx->pause_apply) != 0)
+	uint32		pause;
+
+	while ((pause = pg_atomic_read_u32(&SpockCtx->pause_apply)) & 1)
 	{
+		bool		timed_out = false;
+
 		MyApplyWorker->paused = true;
 		ConditionVariablePrepareToSleep(&SpockCtx->pause_cv);
-		while (pg_atomic_read_u32(&SpockCtx->pause_apply) != 0)
+		while (pg_atomic_read_u32(&SpockCtx->pause_apply) == pause)
 		{
 			if (ConditionVariableTimedSleep(&SpockCtx->pause_cv,
 											spock_pause_timeout * 1000L,
@@ -716,12 +720,23 @@ maybe_pause_for_slot_creation(void)
 			{
 				elog(WARNING, "SPOCK: apply worker pause timed out after %ds, resuming",
 					 spock_pause_timeout);
-				pg_atomic_write_u32(&SpockCtx->pause_apply, 0);
+				spock_end_apply_pause(pause);
+				timed_out = true;
 				break;
 			}
 		}
 		ConditionVariableCancelSleep();
+
+		/* This ends the pause for every worker, so wake the others too. */
+		if (timed_out)
+			ConditionVariableBroadcast(&SpockCtx->pause_cv);
 		MyApplyWorker->paused = false;
+
+		/*
+		 * A new pause can have started before the line above and counted this
+		 * worker as paused, so check the flag again before going on.
+		 */
+		pg_memory_barrier();
 	}
 }
 
@@ -5454,6 +5469,13 @@ spock_apply_main(Datum main_arg)
 	MyApplyWorker = &MySpockWorker->worker.apply;
 
 	/*
+	 * applying lives in shared memory.  It must be false until this worker
+	 * may apply changes, or a pause waits for its initial sync.  Every caller
+	 * of spock_worker_register() hands it a zeroed SpockWorker.
+	 */
+	Assert(!MyApplyWorker->applying);
+
+	/*
 	 * The apply worker is not a regular backend and has no client query
 	 * string. Initialize debug_query_string to NULL so that LOG reports do
 	 * not print arbitrary memory contents.
@@ -5557,6 +5579,15 @@ spock_apply_main(Datum main_arg)
 
 	/* Commits applied by a previous worker may still be unflushed on standby */
 	queue_startup_sync_hold(origin_startpos);
+
+	/*
+	 * From here on spock_pause_apply_workers() has to wait for this worker.
+	 * It sets its flag and then reads "applying"; do the reverse here, so
+	 * that either it sees this worker or this worker sees the flag.
+	 */
+	MyApplyWorker->applying = true;
+	pg_memory_barrier();
+	maybe_pause_for_slot_creation();
 
 	apply_work(streamConn);
 

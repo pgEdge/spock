@@ -4663,33 +4663,65 @@ spock_node_info_emit(PG_FUNCTION_ARGS)
 }
 
 /*
+ * End the given pause of the apply workers and wake all workers that sleep on
+ * it.
+ */
+static void
+end_apply_pause(uint32 pause)
+{
+	spock_end_apply_pause(pause);
+	ConditionVariableBroadcast(&SpockCtx->pause_cv);
+}
+
+static void
+end_apply_pause_cb(int code, Datum arg)
+{
+	end_apply_pause(DatumGetUInt32(arg));
+}
+
+/*
  * spock_pause_apply_workers
  *
  * Temporarily pause all apply workers in this database during slot creation
  * for add_node.  Sets a shared memory flag that workers check between
  * transactions; workers sleep on a ConditionVariable until resumed.
  *
- * After this function returns, all apply workers have finished their current
- * transaction and are paused, so pg_replication_origin_status reflects only
- * committed state that is visible in any new snapshot.
+ * After this function returns, no apply worker is applying a transaction or
+ * will start one, so for every subscription whose initial sync is done,
+ * pg_replication_origin_status reflects only committed state that is visible
+ * in any new snapshot.
+ *
+ * A worker that has not started to apply is not waited for: it is starting,
+ * running its initial sync, or connecting to its provider.  It checks the
+ * flag before it applies anything.  Waiting for it would make two nodes that
+ * sync from each other at the same time wait for each other until the
+ * timeout.  Its sync goes on during the pause and moves its replication
+ * origin before the copied rows are committed, so a caller must not use the
+ * origin status of a subscription that is not ready in its snapshot; see
+ * spock_create_slot_and_read_progress().
  *
  * A worker counts as paused only once it has set its flag.  One without a
  * transaction id is not taken as idle: it can have received BEGIN and commit
  * later.  So a worker that does not reach a pause point makes this wait run
- * for spock.pause_timeout and fail: one sleeping on apply_delay, running its
- * own initial sync, waiting for a table resync, or connecting to a peer that
- * is down.  That is deliberate.  The sync then goes on without the pause and
- * refuses the progress it read if a worker committed past the slot.
+ * for spock.pause_timeout and fail: one sleeping on apply_delay or waiting
+ * for a table resync.  That is deliberate.  The sync then goes on without the
+ * pause and refuses the progress it read if a worker committed past the slot.
  */
 Datum
 spock_pause_apply_workers(PG_FUNCTION_ARGS)
 {
 	int			i;
 	int			max_wait_ms = spock_pause_timeout * 1000;
-	int			waited_ms = 0;
+	TimestampTz start = GetCurrentTimestamp();
+	uint32		pause;
+	long		waited_ms;
 
-	/* Signal apply workers to pause at their next between-transaction point. */
-	pg_atomic_write_u32(&SpockCtx->pause_apply, 1);
+	/*
+	 * Signal apply workers to pause at their next between-transaction point.
+	 * The barrier pairs with the one in spock_apply_main().
+	 */
+	pause = spock_start_apply_pause();
+	pg_memory_barrier();
 
 	/*
 	 * Wake idle workers so they see the flag now, not at their next timeout.
@@ -4707,57 +4739,83 @@ spock_pause_apply_workers(PG_FUNCTION_ARGS)
 	}
 
 	/*
-	 * Wait until every apply worker in this database has set its paused flag.
-	 * A worker only does that between transactions, so one inside a remote
-	 * transaction, whether or not it has an xid yet, is waited for until it
-	 * commits.
+	 * If this fails or is interrupted, the caller does not resume the
+	 * workers, so end the pause here.
 	 */
-	while (waited_ms < max_wait_ms)
+	PG_ENSURE_ERROR_CLEANUP(end_apply_pause_cb, UInt32GetDatum(pause));
 	{
-		bool		all_paused = true;
-
-		for (i = 0; i < SpockCtx->total_workers; i++)
+		/*
+		 * Wait until every worker that applies in this database has set its
+		 * paused flag.  A worker only does that between transactions, so one
+		 * inside a remote transaction, whether or not it has an xid yet, is
+		 * waited for until it commits.
+		 */
+		for (;;)
 		{
-			SpockWorker *w = &SpockCtx->workers[i];
+			bool		all_paused = true;
 
-			if (w->worker_type != SPOCK_WORKER_APPLY)
-				continue;
-			if (w->dboid != MyDatabaseId)
-				continue;
-			if (w->proc == NULL)
-				continue;
+			for (i = 0; i < SpockCtx->total_workers; i++)
+			{
+				SpockWorker *w = &SpockCtx->workers[i];
 
-			if (w->worker.apply.paused)
-				continue;
+				if (w->worker_type != SPOCK_WORKER_APPLY)
+					continue;
+				if (w->dboid != MyDatabaseId)
+					continue;
+				if (w->proc == NULL)
+					continue;
 
-			/* Not at its pause point yet. */
-			all_paused = false;
-			break;
+				/* Not applying yet; it checks the flag before it does. */
+				if (!w->worker.apply.applying)
+					continue;
+
+				if (w->worker.apply.paused)
+					continue;
+
+				/* Not at its pause point yet. */
+				all_paused = false;
+				break;
+			}
+
+			/*
+			 * The pause is shared, so another call or a worker whose own
+			 * pause ran out can have ended it, and a new one can have started
+			 * since.  Check that after the workers: one that is on its way
+			 * out can still look paused.
+			 */
+			pg_memory_barrier();
+			if (pg_atomic_read_u32(&SpockCtx->pause_apply) != pause)
+				ereport(ERROR,
+						(errcode(ERRCODE_LOCK_NOT_AVAILABLE),
+						 errmsg("the pause ended before all apply workers had paused"),
+						 errdetail("Another sync resumed the apply workers, or the pause of one of them timed out."),
+						 errhint("Increase spock.pause_timeout if apply workers have long-running transactions.")));
+
+			if (all_paused)
+				break;
+
+			CHECK_FOR_INTERRUPTS();
+
+			if (TimestampDifferenceExceeds(start, GetCurrentTimestamp(),
+										   max_wait_ms))
+				ereport(ERROR,
+						(errcode(ERRCODE_LOCK_NOT_AVAILABLE),
+						 errmsg("timed out waiting for apply workers to pause after %d seconds",
+								spock_pause_timeout),
+						 errhint("Increase spock.pause_timeout if apply workers have long-running transactions.")));
+
+			pg_usleep(1000);	/* 1ms */
 		}
-
-		if (all_paused)
-			break;
-
-		CHECK_FOR_INTERRUPTS();
-		pg_usleep(1000);		/* 1ms */
-		waited_ms++;
 	}
+	PG_END_ENSURE_ERROR_CLEANUP(end_apply_pause_cb, UInt32GetDatum(pause));
 
-	if (waited_ms >= max_wait_ms)
-	{
-		pg_atomic_write_u32(&SpockCtx->pause_apply, 0);
-		ereport(ERROR,
-				(errcode(ERRCODE_LOCK_NOT_AVAILABLE),
-				 errmsg("timed out waiting for apply workers to pause after %d seconds",
-						spock_pause_timeout),
-				 errhint("Increase spock.pause_timeout if apply workers have long-running transactions.")));
-	}
-	else
-		elog(DEBUG1, "SPOCK pause_apply_workers: all workers paused after %d ms", waited_ms);
+	waited_ms = TimestampDifferenceMilliseconds(start, GetCurrentTimestamp());
+	elog(DEBUG1, "SPOCK pause_apply_workers: all workers paused after %ld ms",
+		 waited_ms);
 
 	spock_monitor_record_event(SPOCK_EVENT_APPLY_PAUSED, InvalidOid,
 							   InvalidXLogRecPtr,
-							   "apply workers paused after %d ms", waited_ms);
+							   "apply workers paused after %ld ms", waited_ms);
 
 	PG_RETURN_VOID();
 }
@@ -4771,9 +4829,11 @@ spock_pause_apply_workers(PG_FUNCTION_ARGS)
 Datum
 spock_resume_apply_workers(PG_FUNCTION_ARGS)
 {
-	/* Clear the flag and wake all sleeping workers. */
-	pg_atomic_write_u32(&SpockCtx->pause_apply, 0);
-	ConditionVariableBroadcast(&SpockCtx->pause_cv);
+	uint32		pause = pg_atomic_read_u32(&SpockCtx->pause_apply);
+
+	/* Nothing to do if no pause is active. */
+	if (pause & 1)
+		end_apply_pause(pause);
 
 	elog(DEBUG1, "SPOCK resume_apply_workers: workers resumed");
 

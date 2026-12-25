@@ -44,6 +44,8 @@ typedef struct SpockApplyWorker
 	XLogRecPtr	replay_stop_lsn;	/* Replay should stop here if defined. */
 	bool		sync_pending;	/* Is there new synchronization info pending?. */
 	bool		use_try_block;	/* Should use try block for apply? */
+	bool		applying;		/* Apply worker is past its initial sync and
+								 * may apply changes. */
 	bool		paused;			/* Worker is paused for slot creation. */
 	SpockGroupEntry *apply_group;	/* Apply group to be used with parallel
 									 * slots. */
@@ -132,8 +134,10 @@ typedef struct SpockContext
 	LWLock	   *apply_group_master_lock;
 
 	/*
-	 * Pause mechanism for apply workers during slot creation. Non-zero
-	 * signals workers to sleep on pause_cv until cleared.
+	 * Pause mechanism for apply workers during slot creation.  Workers sleep
+	 * on pause_cv while pause_apply is odd.  It goes up by one when a pause
+	 * starts and when it ends, so a pause is still the same one while the
+	 * value has not changed.
 	 */
 	pg_atomic_uint32 pause_apply;
 	ConditionVariable pause_cv;
@@ -173,6 +177,41 @@ typedef struct spockStatsEntry
 
 extern HTAB *SpockHash;
 extern SpockContext *SpockCtx;
+
+static inline bool
+spock_apply_pause_active(void)
+{
+	return (pg_atomic_read_u32(&SpockCtx->pause_apply) & 1) != 0;
+}
+
+/*
+ * Start a pause, or join one that is active.  Returns the value that
+ * pause_apply keeps until the pause ends.
+ */
+static inline uint32
+spock_start_apply_pause(void)
+{
+	uint32		cur = pg_atomic_read_u32(&SpockCtx->pause_apply);
+
+	while ((cur & 1) == 0 &&
+		   !pg_atomic_compare_exchange_u32(&SpockCtx->pause_apply, &cur, cur + 1))
+		;
+
+	return cur | 1;
+}
+
+/*
+ * End the given pause, unless it has ended already.  A pause that has started
+ * since is left alone.  The caller wakes the workers.
+ */
+static inline void
+spock_end_apply_pause(uint32 pause)
+{
+	Assert((pause & 1) != 0);
+	(void) pg_atomic_compare_exchange_u32(&SpockCtx->pause_apply, &pause,
+										  pause + 1);
+}
+
 extern SpockWorker *MySpockWorker;
 extern SpockApplyWorker *MyApplyWorker;
 extern RepOriginId spock_session_origin_id;

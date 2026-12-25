@@ -34,9 +34,12 @@ since 6.0.0-beta.2 and will be removed at general availability.  The
   progress.  See *Zodan* in the 6.0.0 notes.
 * The new node's starting position, read while the provider's apply
   workers are paused, could be past the copy.  The pause now waits for
-  every apply worker, and the sync fails with a hint to raise
-  `spock.pause_timeout` rather than skip changes.  See *Zodan* in the
-  6.0.0 notes.
+  every apply worker that is applying changes, and the sync fails with a
+  hint to raise `spock.pause_timeout` rather than skip changes.  See
+  *Zodan* in the 6.0.0 notes.
+* The role in a subscription's provider DSN, if it is not a superuser, now
+  also needs `SELECT` on `spock.local_sync_status` on the provider.  See
+  *Upgrading* in the 6.0.0 notes.
 * A walsender whose subscriber is itself named in
   `synchronous_standby_names` waited forever to send a commit, and so did
   the session that made it.
@@ -457,11 +460,13 @@ cause was that apply workers were not paused during slot creation
 COPY boundary.  The fix pauses apply workers during slot creation and
 captures the resume LSN deterministically.  The pause waits until every
 apply worker has stopped, including one that has received a transaction but
-not written anything yet.  If a worker commits past the copy anyway, for
-example because its pause ran out, the sync fails with a hint to raise
-`spock.pause_timeout` instead of starting the new node past changes the copy
-does not have.  A peer reached through several subscriptions now gives the
-lowest of their positions.
+not written anything yet.  It does not wait for a worker that is starting,
+in its initial sync, or connecting to its provider, so two nodes can
+subscribe to each other at the same time.  If a worker commits past the copy
+anyway, for example because its pause ran out, the sync fails with a hint to
+raise `spock.pause_timeout` instead of starting the new node past changes
+the copy does not have.  A peer reached through several subscriptions now
+gives the lowest of their positions.
 
 `add_node` also stops with an error, where it used to warn and go on, when
 it cannot tell where the new node must resume: a missing subscription or
@@ -1245,6 +1250,15 @@ PostgreSQL's 2026 security fix for CVE-2026-6471 added the
 `output_plugin_libraries = 'pgoutput, test_decoding, spock_output'` on every
 node, physical standbys included, and only on servers that have the
 parameter.  See [Configuring Spock](configuring.md).
+
+If the role in a subscription's provider DSN is not a superuser, it now also
+needs `SELECT` on `spock.local_sync_status` on the provider.  Without it, the
+initial sync of a new subscription fails with `permission denied for table
+local_sync_status`.  Grant it before you create a subscription or add a node:
+
+```sql
+GRANT SELECT ON spock.local_sync_status TO <provider_dsn_role>;
+```
 
 The apply worker now restarts and tries again after a temporary error such
 as a deadlock or lock timeout.  If the problem never clears, expect the
