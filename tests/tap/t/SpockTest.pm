@@ -452,11 +452,9 @@ sub cross_wire {
 }
 
 # The subscriptions of a cross-wired pair sync from each other at the same
-# time.  Each sync pauses the other node's apply workers, which cannot pause
-# while they run their own sync, so a sync can wait for the whole of
-# spock.pause_timeout before it goes on.  A fixed sleep can end before the
-# syncs do, and a test that then runs DDL races the structure sync.  Wait
-# until the subscription replicates instead.
+# time.  A fixed sleep can end before the syncs do, and a test that then runs
+# DDL races the structure sync.  Wait until the subscription replicates
+# instead.
 sub wait_for_cross_wired_sub {
     my ($node_num, $sub_name) = @_;
     BAIL_OUT("subscription $sub_name on n$node_num is not replicating after 180s")
