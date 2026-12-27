@@ -10,7 +10,7 @@ use SpockTest qw(
 );
 
 # =============================================================================
-# Test 130: a decode-time fault during exception replay is discarded, not
+# Test 139: a decode-time fault during exception replay is discarded, not
 #           crash-looped
 # =============================================================================
 # The provider's column is int8 and the subscriber's is int4, so the 8-byte
@@ -95,13 +95,12 @@ like(scalar_query(2, "SELECT string_agg(error_message, ' | ') " .
     qr/does\s*not\s*match\s*the\s*4\s*bytes/,
     'exception_log records the decode failure');
 
-my $log = '';
-if (open(my $lf, '<', $pg_log_n2)) {
-    seek($lf, $log_offset, 0);
-    local $/;
-    $log = <$lf> // '';
-    close($lf);
-}
+# Fail rather than pass the log checks below on an empty string.
+open(my $lf, '<', $pg_log_n2)
+    or BAIL_OUT("cannot read subscriber log $pg_log_n2: $!");
+seek($lf, $log_offset, 0);
+my $log = do { local $/; <$lf> } // '';
+close($lf);
 
 like($log, qr/Transaction discarded in TRANSDISCARD mode/,
     'the transaction is reported as discarded, not applied');

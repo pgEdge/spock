@@ -1855,6 +1855,12 @@ is_transient_apply_sqlerrcode(int sqlerrcode)
  * closes that reference later.  ReleaseCurrentSubTransaction() would warn
  * about it as a leak and force-close it, so move the reference to the parent
  * resource owner first: take one there, then drop the subtransaction's own.
+ *
+ * The callers decode in ApplyOperationContext, not in the subtransaction's
+ * CurTransactionContext that BeginInternalSubTransaction() makes current: a
+ * committed subtransaction's non-empty context lives until the top-level
+ * transaction ends, so a replayed transaction would keep every row's decoded
+ * values until its commit.
  */
 static void
 release_decode_subxact(SpockRelation *rel)
@@ -1945,6 +1951,8 @@ handle_insert(StringInfo s)
 		PG_TRY();
 		{
 			BeginInternalSubTransaction(NULL);
+			/* Keep decoded values out of the subxact context */
+			MemoryContextSwitchTo(ApplyOperationContext);
 			rel = spock_read_insert(s, RowExclusiveLock, &newtup);
 			release_decode_subxact(rel);
 		}
@@ -2155,6 +2163,8 @@ handle_update(StringInfo s)
 		PG_TRY();
 		{
 			BeginInternalSubTransaction(NULL);
+			/* Keep decoded values out of the subxact context */
+			MemoryContextSwitchTo(ApplyOperationContext);
 			rel = spock_read_update(s, RowExclusiveLock, &hasoldtup, &oldtup, &newtup);
 			release_decode_subxact(rel);
 		}
@@ -2311,6 +2321,8 @@ handle_delete(StringInfo s)
 		PG_TRY();
 		{
 			BeginInternalSubTransaction(NULL);
+			/* Keep decoded values out of the subxact context */
+			MemoryContextSwitchTo(ApplyOperationContext);
 			rel = spock_read_delete(s, RowExclusiveLock, &oldtup);
 			release_decode_subxact(rel);
 		}
