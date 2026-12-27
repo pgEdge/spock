@@ -1825,6 +1825,96 @@ log_insert_exception(bool failed, char *errmsg, SpockRelation *rel,
 }
 
 /*
+ * True for sqlerrcodes that apply_work()'s own PG_CATCH retries indefinitely
+ * rather than treating as a permanent, discardable data fault: connection
+ * loss (shared with apply_work() through spock_monitor_is_connection_error()),
+ * deadlock/lock timeout, and resource exhaustion.  The decode-time guards
+ * below use it so a transient failure while decoding a message is never
+ * mistaken for a permanent one and wrongly discarded.
+ */
+static bool
+is_transient_apply_sqlerrcode(int sqlerrcode)
+{
+	return spock_monitor_is_connection_error(sqlerrcode) ||
+		sqlerrcode == ERRCODE_T_R_DEADLOCK_DETECTED ||
+		sqlerrcode == ERRCODE_LOCK_NOT_AVAILABLE ||
+		ERRCODE_TO_CATEGORY(sqlerrcode) == ERRCODE_INSUFFICIENT_RESOURCES;
+}
+
+/*
+ * Success path of the decode-time subtransaction used by handle_insert(),
+ * handle_update() and handle_delete() during replay.
+ *
+ * A decode-time fault (e.g. a schema mismatch between providers, see
+ * spock_read_tuple()'s internal-format type check) recurs identically on every
+ * replay attempt, and replay-of-replay is fatal, so replay decodes each change
+ * inside a subtransaction and discards it on error instead of crash-looping
+ * the worker (see handle_decode_exception()).
+ *
+ * spock_read_*() opens the target relation as a side effect, and the caller
+ * closes that reference later.  ReleaseCurrentSubTransaction() would warn
+ * about it as a leak and force-close it, so move the reference to the parent
+ * resource owner first: take one there, then drop the subtransaction's own.
+ *
+ * The callers decode in ApplyOperationContext, not in the subtransaction's
+ * CurTransactionContext that BeginInternalSubTransaction() makes current: a
+ * committed subtransaction's non-empty context lives until the top-level
+ * transaction ends, so a replayed transaction would keep every row's decoded
+ * values until its commit.
+ */
+static void
+release_decode_subxact(SpockRelation *rel)
+{
+	if (rel != NULL)
+	{
+		ResourceOwner subxact_owner = CurrentResourceOwner;
+
+		CurrentResourceOwner = ResourceOwnerGetParent(subxact_owner);
+		RelationIncrementReferenceCount(rel->rel);
+		CurrentResourceOwner = subxact_owner;
+		RelationDecrementReferenceCount(rel->rel);
+	}
+
+	ReleaseCurrentSubTransaction();
+
+	/* We are now in the parent's memory context; return to ours. */
+	MemoryContextSwitchTo(ApplyOperationContext);
+}
+
+/*
+ * Error path of the decode-time subtransaction: roll it back, reset the Spock
+ * relation cache (it still points at a relcache entry the rollback released),
+ * and record the exception.  Transient errors are re-thrown for apply_work()
+ * to retry.  Leaves ApplyOperationContext current; the caller discards the
+ * change and returns.
+ *
+ * Under TRANSDISCARD the whole transaction is discarded in handle_commit(),
+ * which only happens when xact_had_exception is unset, so leave it alone.
+ */
+static void
+handle_decode_exception(const char *action_name)
+{
+	ErrorData  *read_edata;
+
+	MemoryContextSwitchTo(ApplyOperationContext);
+	read_edata = CopyErrorData();
+	FlushErrorState();
+	RollbackAndReleaseCurrentSubTransaction();
+	spock_relation_cache_reset();
+	MemoryContextSwitchTo(ApplyOperationContext);
+
+	if (is_transient_apply_sqlerrcode(read_edata->sqlerrcode))
+		ReThrowError(read_edata);
+
+	if (exception_behaviour != TRANSDISCARD)
+		xact_had_exception = true;
+	exception_command_counter++;
+	exception_log_ptr[my_exception_log_index].local_tuple = NULL;
+	log_insert_exception(true, errmsg_with_sqlstate(read_edata), NULL,
+						 NULL, NULL, action_name);
+}
+
+/*
  * All the memory operations of this function is covered under the
  * ApplyOperationContext's umbrella: in case of an error necessary data is
  * copied into more stable memory context in the upper CATCH section.
@@ -1852,7 +1942,35 @@ handle_insert(StringInfo s)
 
 	oldcontext = MemoryContextSwitchTo(ApplyOperationContext);
 
-	rel = spock_read_insert(s, RowExclusiveLock, &newtup);
+	if (MyApplyWorker->use_try_block)
+	{
+		/*
+		 * During replay, discard a decode-time fault instead of letting it
+		 * crash-loop the worker; see release_decode_subxact().
+		 */
+		PG_TRY();
+		{
+			BeginInternalSubTransaction(NULL);
+			/* Keep decoded values out of the subxact context */
+			MemoryContextSwitchTo(ApplyOperationContext);
+			rel = spock_read_insert(s, RowExclusiveLock, &newtup);
+			release_decode_subxact(rel);
+		}
+		PG_CATCH();
+		{
+			handle_decode_exception("INSERT");
+			MemoryContextSwitchTo(oldcontext);
+			MemoryContextReset(ApplyOperationContext);
+			end_replication_step();
+			return;
+		}
+		PG_END_TRY();
+	}
+	else
+	{
+		rel = spock_read_insert(s, RowExclusiveLock, &newtup);
+	}
+
 	if (unlikely(rel == NULL))
 	{
 		Assert(MyApplyWorker->use_try_block);
@@ -2039,7 +2157,31 @@ handle_update(StringInfo s)
 
 	SPOCK_APPLY_UPDATE_STALL();
 
-	rel = spock_read_update(s, RowExclusiveLock, &hasoldtup, &oldtup, &newtup);
+	if (MyApplyWorker->use_try_block)
+	{
+		/* Decode inside a subtransaction; see release_decode_subxact(). */
+		PG_TRY();
+		{
+			BeginInternalSubTransaction(NULL);
+			/* Keep decoded values out of the subxact context */
+			MemoryContextSwitchTo(ApplyOperationContext);
+			rel = spock_read_update(s, RowExclusiveLock, &hasoldtup, &oldtup, &newtup);
+			release_decode_subxact(rel);
+		}
+		PG_CATCH();
+		{
+			handle_decode_exception("UPDATE");
+			MemoryContextReset(ApplyOperationContext);
+			end_replication_step();
+			return;
+		}
+		PG_END_TRY();
+	}
+	else
+	{
+		rel = spock_read_update(s, RowExclusiveLock, &hasoldtup, &oldtup, &newtup);
+	}
+
 	if (unlikely(rel == NULL))
 	{
 		Assert(MyApplyWorker->use_try_block);
@@ -2173,7 +2315,31 @@ handle_delete(StringInfo s)
 
 	begin_replication_step();
 
-	rel = spock_read_delete(s, RowExclusiveLock, &oldtup);
+	if (MyApplyWorker->use_try_block)
+	{
+		/* Decode inside a subtransaction; see release_decode_subxact(). */
+		PG_TRY();
+		{
+			BeginInternalSubTransaction(NULL);
+			/* Keep decoded values out of the subxact context */
+			MemoryContextSwitchTo(ApplyOperationContext);
+			rel = spock_read_delete(s, RowExclusiveLock, &oldtup);
+			release_decode_subxact(rel);
+		}
+		PG_CATCH();
+		{
+			handle_decode_exception("DELETE");
+			MemoryContextReset(ApplyOperationContext);
+			end_replication_step();
+			return;
+		}
+		PG_END_TRY();
+	}
+	else
+	{
+		rel = spock_read_delete(s, RowExclusiveLock, &oldtup);
+	}
+
 	if (unlikely(rel == NULL))
 	{
 		Assert(MyApplyWorker->use_try_block);
