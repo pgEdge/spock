@@ -10,7 +10,7 @@ use SpockTest qw(
 );
 
 # =============================================================================
-# Test 131: a STARTUP message left in the replay queue does not break the
+# Test 140: a STARTUP message left in the replay queue does not break the
 #           exception replay of a later transaction
 # =============================================================================
 # The apply worker queues every message it receives, including the STARTUP
@@ -66,9 +66,25 @@ sub wait_for {
 }
 
 # Reconnect the worker so its queue starts with a fresh STARTUP message.
+# sub_disable/sub_enable only change the catalog (immediate = false), so wait
+# for the old apply worker to exit and a new one to start; otherwise the old
+# worker, past its STARTUP message, could apply the failing row and the test
+# would pass without exercising the replay.
+my $apply_pid_sql = "SELECT coalesce(string_agg(pid::text, ','), '') " .
+    "FROM pg_stat_activity WHERE backend_type LIKE 'spock apply%'";
+my $old_pid = scalar_query(2, $apply_pid_sql);
+ok($old_pid ne '', "an apply worker is running (pid $old_pid)");
 psql_or_bail(2, "SELECT spock.sub_disable('sub_n1_n2')");
-sleep(2);
+ok(wait_for($apply_pid_sql, ''), 'the old apply worker exits after sub_disable');
 psql_or_bail(2, "SELECT spock.sub_enable('sub_n1_n2')");
+my $new_pid = '';
+for (1 .. 30) {
+    $new_pid = scalar_query(2, $apply_pid_sql) // '';
+    last if $new_pid ne '';
+    sleep(1);
+}
+ok($new_pid ne '' && $new_pid ne $old_pid,
+    "a new apply worker starts after sub_enable (pid $new_pid)");
 ok(wait_for_sub_status(2, 'sub_n1_n2', 'replicating', 30),
     'sub_n1_n2 replicating again after reconnect');
 
@@ -91,13 +107,12 @@ ok(wait_for("SELECT count(*) FROM t WHERE id = 2", '1'),
 is(scalar_query(2, "SELECT count(*) FROM t WHERE id = 1"), '0',
     'the bad row is not applied');
 
-my $log = '';
-if (open(my $lf, '<', $pg_log_n2)) {
-    seek($lf, $log_offset, 0);
-    local $/;
-    $log = <$lf> // '';
-    close($lf);
-}
+# Fail rather than pass the log check below on an empty string.
+open(my $lf, '<', $pg_log_n2)
+    or BAIL_OUT("cannot read subscriber log $pg_log_n2: $!");
+seek($lf, $log_offset, 0);
+my $log = do { local $/; <$lf> } // '';
+close($lf);
 unlike($log, qr/unknown action of type/,
     'the worker never hits "unknown action" replaying the queue');
 ok(wait_for_sub_status(2, 'sub_n1_n2', 'replicating', 30),
