@@ -103,29 +103,66 @@ static const struct config_enum_entry SpockOriginConflicts[] = {
 };
 
 /*
- * copied fom guc.c
- *
- * PostgreSQL 19 exports server_message_level_options from utils/guc.h, so a
- * local copy would clash with the core declaration; use core's there.
+ * Levels allowed for reporting resolved conflicts.  ERROR and above are kept
+ * as hidden entries so that configurations from older releases can be
+ * downgraded with a warning at startup instead of failing to start.
  */
-#if PG_VERSION_NUM < 190000
-static const struct config_enum_entry server_message_level_options[] = {
-	{"debug", DEBUG2, true},
+static const struct config_enum_entry spock_conflict_log_level_options[] = {
 	{"debug5", DEBUG5, false},
 	{"debug4", DEBUG4, false},
 	{"debug3", DEBUG3, false},
 	{"debug2", DEBUG2, false},
 	{"debug1", DEBUG1, false},
+	{"debug", DEBUG2, true},
 	{"info", INFO, false},
 	{"notice", NOTICE, false},
 	{"warning", WARNING, false},
-	{"error", ERROR, false},
 	{"log", LOG, false},
-	{"fatal", FATAL, false},
-	{"panic", PANIC, false},
+	{"error", ERROR, true},
+	{"fatal", FATAL, true},
+	{"panic", PANIC, true},
 	{NULL, 0, false}
 };
-#endif
+
+static bool
+spock_conflict_log_level_check_hook(int *newval, void **extra,
+									GucSource source)
+{
+	if (*newval >= ERROR)
+	{
+		if (!IsUnderPostmaster && IsPostmasterEnvironment &&
+			process_shared_preload_libraries_in_progress &&
+			(source == PGC_S_FILE || source == PGC_S_ARGV))
+		{
+			const char *level;
+
+			switch (*newval)
+			{
+				case ERROR:
+					level = "error";
+					break;
+				case FATAL:
+					level = "fatal";
+					break;
+				default:
+					level = "panic";
+					break;
+			}
+
+			ereport(WARNING,
+					(errmsg("spock.conflict_log_level value \"%s\" is no longer supported, using \"log\" instead",
+							level)));
+			*newval = LOG;
+			return true;
+		}
+
+		GUC_check_errmsg("spock.conflict_log_level cannot be set to \"error\", \"fatal\" or \"panic\"");
+		GUC_check_errhint("Use a level from \"debug5\" through \"warning\", or \"log\".");
+		return false;
+	}
+
+	return true;
+}
 
 static const struct config_enum_entry exception_behaviour_options[] = {
 	{"discard", DISCARD, false},
@@ -1157,9 +1194,9 @@ _PG_init(void)
 							 NULL,
 							 &spock_conflict_log_level,
 							 LOG,
-							 server_message_level_options,
+							 spock_conflict_log_level_options,
 							 PGC_SUSET, 0,
-							 NULL, NULL, NULL);
+							 spock_conflict_log_level_check_hook, NULL, NULL);
 
 	DefineCustomEnumVariable("spock.exception_behaviour",
 							 gettext_noop("Sets the behaviour on exception."),

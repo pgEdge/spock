@@ -1,0 +1,30 @@
+-- spock.conflict_log_level must reject levels that abort work.
+\set VERBOSITY terse
+SET spock.conflict_log_level = 'error';
+ERROR:  spock.conflict_log_level cannot be set to "error", "fatal" or "panic"
+SET spock.conflict_log_level = 'fatal';
+ERROR:  spock.conflict_log_level cannot be set to "error", "fatal" or "panic"
+SET spock.conflict_log_level = 'panic';
+ERROR:  spock.conflict_log_level cannot be set to "error", "fatal" or "panic"
+ALTER SYSTEM SET spock.conflict_log_level = 'error';
+ERROR:  spock.conflict_log_level cannot be set to "error", "fatal" or "panic"
+ALTER SYSTEM SET spock.conflict_log_level = 'fatal';
+ERROR:  spock.conflict_log_level cannot be set to "error", "fatal" or "panic"
+ALTER SYSTEM SET spock.conflict_log_level = 'panic';
+ERROR:  spock.conflict_log_level cannot be set to "error", "fatal" or "panic"
+-- Levels up to warning and log are still accepted.
+SET spock.conflict_log_level = 'debug5';
+SET spock.conflict_log_level = 'debug4';
+SET spock.conflict_log_level = 'debug3';
+SET spock.conflict_log_level = 'debug2';
+SET spock.conflict_log_level = 'debug1';
+SET spock.conflict_log_level = 'info';
+SET spock.conflict_log_level = 'notice';
+SET spock.conflict_log_level = 'warning';
+SET spock.conflict_log_level = 'log';
+SELECT enumvals FROM pg_settings WHERE name = 'spock.conflict_log_level';
+                           enumvals                           
+--------------------------------------------------------------
+ {debug5,debug4,debug3,debug2,debug1,info,notice,warning,log}
+(1 row)
+
