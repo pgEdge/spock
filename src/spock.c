@@ -141,6 +141,7 @@ bool	spock_synchronous_commit = false;
 bool	spock_use_native_failover_slots = false;
 char   *spock_temp_directory = "";
 bool	spock_use_spi = false;
+bool	spock_timescaledb_decompress_on_apply = true;
 bool	spock_batch_inserts = true;
 static char *spock_temp_directory_config;
 bool	spock_ch_stats = true;
@@ -1079,6 +1080,14 @@ _PG_init(void)
 							 "server restart to change.",
 							 &spock_use_native_failover_slots,
 							 false, PGC_POSTMASTER,
+							 0,
+							 NULL, NULL, NULL);
+
+	DefineCustomBoolVariable("spock.timescaledb_decompress_on_apply",
+							 "Decompress a TimescaleDB chunk before applying a change that cannot find its row there.",
+							 "A change targeting a chunk whose rows are compressed cannot find the row in the uncompressed chunk; decompress the chunk so the change applies instead of being lost or logged as an exception.",
+							 &spock_timescaledb_decompress_on_apply,
+							 true, PGC_SIGHUP,
 							 0,
 							 NULL, NULL, NULL);
 

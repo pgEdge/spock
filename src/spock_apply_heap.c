@@ -31,6 +31,7 @@
 #include "access/tableam.h"
 #include "commands/trigger.h"
 #include "executor/executor.h"
+#include "executor/spi.h"
 #include "executor/nodeModifyTable.h"
 
 #include "libpq/pqformat.h"
@@ -915,6 +916,10 @@ init_tuple_with_defaults(SpockTupleData *oldtup, TupleDesc tupdesc)
 	}
 }
 
+/* Forward declarations for the TimescaleDB columnstore helpers below. */
+static bool spock_rel_is_ts_compressed(Relation rel);
+static void spock_decompress_chunk_for_apply(SpockRelation *rel);
+
 /*
  * Handle insert via low level api.
  */
@@ -999,6 +1004,23 @@ spock_apply_heap_insert(SpockRelation *rel, SpockTupleData *newtup)
 		/* Clear out any old value for when logging it in the resolutions table. */
 		exception_log->local_tuple = NULL;
 
+		/*
+		 * A TimescaleDB chunk that is converted to columnstore has no ordinary
+		 * tuple storage: ExecSimpleRelationInsert() writes the row into the
+		 * chunk's heap, where the transparent-decompression machinery never
+		 * looks, so the change is accepted and silently lost.  Decompress the
+		 * chunk first, then re-enter the insert path against the row store.
+		 */
+		if (spock_rel_is_ts_compressed(rel->rel))
+		{
+			ExecCloseIndices(edata->targetRelInfo);
+			EvalPlanQualEnd(&epqstate);
+			finish_edata(edata);
+			spock_decompress_chunk_for_apply(rel);
+			spock_apply_heap_insert(rel, newtup);
+			return;
+		}
+
 		/* Make sure that any user-supplied code runs as the table owner. */
 		SwitchToUntrustedUser(rel->rel->rd_rel->relowner, &ucxt);
 		/* Do the actual INSERT */
@@ -1011,6 +1033,93 @@ spock_apply_heap_insert(SpockRelation *rel, SpockTupleData *newtup)
 	ExecCloseIndices(edata->targetRelInfo);
 	EvalPlanQualEnd(&epqstate);
 	finish_edata(edata);
+}
+
+
+/*
+ * TimescaleDB compressed-chunk apply support (pgEdge Spock + TimescaleDB).
+ *
+ * Once a chunk's rows are moved to its compressed companion (columnstore),
+ * the plain tuple apply path cannot see them: an UPDATE or DELETE reports
+ * "row not found" (logged as an exception with no replay path) and an INSERT
+ * is written to the chunk heap where transparent decompression never looks,
+ * so it is silently lost.  Detect that state from the TimescaleDB catalog and
+ * decompress the chunk before applying, so the change is applied instead of
+ * lost.  Controlled by spock.timescaledb_decompress_on_apply (default on; a
+ * no-op when TimescaleDB is not installed, because the catalog lookup finds
+ * no rows).
+ */
+static bool
+spock_rel_is_ts_compressed(Relation rel)
+{
+	int			ret;
+	bool			compressed = false;
+
+	if (!spock_timescaledb_decompress_on_apply)
+		return false;
+
+	/*
+	 * TimescaleDB marks a chunk as converted to columnstore with bit 1 of
+	 * _timescaledb_catalog.chunk.status; that catalog, not pg_class.reloptions,
+	 * is the authoritative marker.  Read it through SPI so spock does not link
+	 * against timescaledb (a missing catalog simply yields no rows), and under
+	 * a fresh snapshot so a decompress_chunk() performed earlier in the same
+	 * apply transaction is already visible: without it the caller would keep
+	 * believing the chunk is compressed and retry forever.
+	 */
+	if (SPI_connect() != SPI_OK_CONNECT)
+		return false;
+
+	PushActiveSnapshot(GetLatestSnapshot());
+
+	{
+		StringInfoData	qbuf;
+
+		initStringInfo(&qbuf);
+		appendStringInfo(&qbuf,
+					 "SELECT 1 FROM _timescaledb_catalog.chunk "
+					 "WHERE relid = %u AND status & 1 = 1",
+					 RelationGetRelid(rel));
+		ret = SPI_execute(qbuf.data, true, 1);
+		pfree(qbuf.data);
+	}
+
+	PopActiveSnapshot();
+
+	if (ret == SPI_OK_SELECT && SPI_processed > 0)
+		compressed = true;
+
+	SPI_finish();
+
+	return compressed;
+}
+
+static void
+spock_decompress_chunk_for_apply(SpockRelation *rel)
+{
+	StringInfoData buf;
+	int				ret;
+
+	initStringInfo(&buf);
+	appendStringInfo(&buf,
+					 "SELECT public.decompress_chunk(%s::regclass)",
+					 quote_literal_cstr(quote_qualified_identifier(rel->nspname,
+																	   RelationGetRelationName(rel->rel))));
+
+	SPI_connect();
+	PushActiveSnapshot(GetTransactionSnapshot());
+	ret = SPI_execute(buf.data, false, 0);
+	PopActiveSnapshot();
+	SPI_finish();
+
+	if (ret != SPI_OK_SELECT)
+		elog(ERROR, "spock: decompress_chunk(\"%s.%s\") for apply failed (%d)",
+			 rel->nspname, RelationGetRelationName(rel->rel), ret);
+
+	elog(LOG, "spock: decompressed TimescaleDB chunk \"%s.%s\" to apply a change",
+		 rel->nspname, RelationGetRelationName(rel->rel));
+
+	CommandCounterIncrement();
 }
 
 /*
@@ -1089,6 +1198,16 @@ spock_apply_heap_update(SpockRelation *rel, SpockTupleData *oldtup,
 	 *
 	 * Note this will fail if there are other conflicting unique indexes.
 	 */
+	if (!found && spock_rel_is_ts_compressed(rel->rel))
+	{
+		ExecCloseIndices(edata->targetRelInfo);
+		EvalPlanQualEnd(&epqstate);
+		finish_edata(edata);
+		spock_decompress_chunk_for_apply(rel);
+		spock_apply_heap_update(rel, oldtup, newtup);
+		return;
+	}
+
 	if (found)
 	{
 		spock_handle_conflict_and_apply(rel, estate, localslot, remoteslot,
@@ -1216,6 +1335,15 @@ spock_apply_heap_delete(SpockRelation *rel, SpockTupleData *oldtup)
 		ExecSimpleRelationDelete(edata->targetRelInfo, estate, &epqstate,
 								 localslot);
 		RestoreUserContext(&ucxt);
+	}
+	else if (spock_rel_is_ts_compressed(rel->rel))
+	{
+		ExecCloseIndices(edata->targetRelInfo);
+		EvalPlanQualEnd(&epqstate);
+		finish_edata(edata);
+		spock_decompress_chunk_for_apply(rel);
+		spock_apply_heap_delete(rel, oldtup);
+		return;
 	}
 	else
 	{

@@ -42,6 +42,7 @@
 
 extern bool spock_synchronous_commit;
 extern bool spock_use_native_failover_slots;
+extern bool spock_timescaledb_decompress_on_apply;
 extern char *spock_temp_directory;
 extern bool spock_use_spi;
 extern bool spock_batch_inserts;
