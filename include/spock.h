@@ -55,6 +55,7 @@ extern int	spock_read_retry_count;
 extern bool check_all_uc_indexes;
 extern bool non_conflicting_inserts;
 extern bool spock_enable_quiet_mode;
+extern bool spock_timescaledb_decompress_on_apply;
 extern int	log_origin_change;
 extern int	spock_apply_idle_timeout;
 extern int	spock_log_verbosity;
