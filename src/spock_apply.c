@@ -880,6 +880,8 @@ handle_begin(StringInfo s)
 			exception_log = &exception_log_ptr[i];
 
 			if (exception_log->dboid == MyDatabaseId &&
+				exception_log->is_sync ==
+				(MySpockWorker->worker_type == SPOCK_WORKER_SYNC) &&
 				namestrcmp(&exception_log->slot_name,
 						   exception_log_entry_name()) == 0)
 			{
@@ -921,6 +923,8 @@ handle_begin(StringInfo s)
 				exception_log = &exception_log_ptr[i];
 
 				if (exception_log->dboid == MyDatabaseId &&
+					exception_log->is_sync ==
+					(MySpockWorker->worker_type == SPOCK_WORKER_SYNC) &&
 					namestrcmp(&exception_log->slot_name,
 							   exception_log_entry_name()) == 0)
 				{
@@ -955,6 +959,9 @@ handle_begin(StringInfo s)
 				 */
 				if (free_slot_index == -1)
 				{
+					/* Have the supervisor look for entries to reclaim. */
+					if (SpockCtx->supervisor)
+						SetLatch(&SpockCtx->supervisor->procLatch);
 					LWLockRelease(SpockCtx->lock);
 					ereport(ERROR,
 							(errcode(ERRCODE_CONFIGURATION_LIMIT_EXCEEDED),
@@ -962,7 +969,7 @@ handle_begin(StringInfo s)
 									MySubscription->name),
 							 errdetail("All %d entries of the exception log are in use.",
 									   SpockCtx->total_workers),
-							 errhint("Entries are freed only when the server restarts.  "
+							 errhint("Entries are freed when their subscription or database is dropped, or when the server restarts.  "
 									 "Restart the server, or increase max_worker_processes.")));
 				}
 
@@ -972,6 +979,8 @@ handle_begin(StringInfo s)
 				 */
 				new_elog_entry = &exception_log_ptr[free_slot_index];
 				new_elog_entry->dboid = MyDatabaseId;
+				new_elog_entry->is_sync =
+					(MySpockWorker->worker_type == SPOCK_WORKER_SYNC);
 				namestrcpy(&new_elog_entry->slot_name,
 						   exception_log_entry_name());
 				if (MySpockWorker->worker_type == SPOCK_WORKER_SYNC)

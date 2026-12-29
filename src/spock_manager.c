@@ -28,6 +28,7 @@
 
 #include "pgstat.h"
 
+#include "spock_exception_handler.h"
 #include "spock_node.h"
 #include "spock_worker.h"
 #include "spock.h"
@@ -165,6 +166,19 @@ manage_apply_workers(void)
 
 		subs_to_start = lappend(subs_to_start, sub);
 	}
+
+	/*
+	 * Give back the exception log entries of dropped subscriptions.  Skip it
+	 * while a running apply worker has no enabled subscription: its entry may
+	 * still be in use, and the worker is killed at the end of this function.
+	 */
+	for (i = 0; i < nlisted; i++)
+	{
+		if (listed[i].running && !listed[i].matched)
+			break;
+	}
+	if (i == nlisted)
+		spock_exception_log_reclaim_dropped_subs(subscriptions);
 
 	foreach(slc, subs_to_start)
 	{

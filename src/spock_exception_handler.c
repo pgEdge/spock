@@ -80,6 +80,106 @@ int			exception_behaviour = TRANSDISCARD;
 int			exception_logging = LOG_ALL;
 int			exception_command_counter = 0;
 
+/*
+ * Give an entry back.  The caller holds SpockCtx->lock exclusively.
+ */
+static void
+exception_log_entry_free(SpockExceptionLog *entry)
+{
+	entry->commit_lsn = InvalidXLogRecPtr;
+	entry->local_tuple = NULL;
+	entry->initial_error_message[0] = '\0';
+	entry->failed_action = 0;
+	NameStr(entry->slot_name)[0] = '\0';
+}
+
+/*
+ * Free the exception log entries of apply workers of this database whose
+ * subscription no longer exists.
+ *
+ * 'subscriptions' is the list of subscriptions read from the committed
+ * catalog.  The caller is the database's manager, the only process that
+ * starts its apply workers, and no apply worker of a subscription missing from
+ * the list is running, so nothing writes to these entries.  Nothing needs
+ * their commit_lsn once the subscription is gone.  Entries of table sync
+ * workers are given back by the workers themselves.
+ */
+void
+spock_exception_log_reclaim_dropped_subs(List *subscriptions)
+{
+	LWLockAcquire(SpockCtx->lock, LW_EXCLUSIVE);
+	for (int i = 0; i < SpockCtx->total_workers; i++)
+	{
+		SpockExceptionLog *entry = &exception_log_ptr[i];
+		bool		found = false;
+		ListCell   *lc;
+
+		if (entry->dboid != MyDatabaseId || entry->is_sync ||
+			NameStr(entry->slot_name)[0] == '\0')
+			continue;
+
+		foreach(lc, subscriptions)
+		{
+			SpockSubscription *sub = (SpockSubscription *) lfirst(lc);
+
+			if (namestrcmp(&entry->slot_name, sub->name) == 0)
+			{
+				found = true;
+				break;
+			}
+		}
+
+		if (!found)
+			exception_log_entry_free(entry);
+	}
+	LWLockRelease(SpockCtx->lock);
+}
+
+/*
+ * Free the exception log entries of databases that no longer exist.
+ *
+ * Called by the supervisor inside a transaction.  DROP DATABASE leaves no
+ * trace we could react to, and it cannot fail half way for our purposes: we
+ * look at pg_database itself, so an entry is freed only once its database is
+ * really gone.  No apply worker can be running for such a database, so
+ * nothing needs the commit_lsn recorded in its entries.
+ *
+ * Entries are checked one at a time, in place.  The lock is not held across
+ * the syscache lookup.  Entries claimed meanwhile are not touched: a worker
+ * can only be started for a database that exists.
+ */
+void
+spock_exception_log_reclaim_dropped_dbs(void)
+{
+	Assert(IsTransactionState());
+
+	if (exception_log_ptr == NULL)
+		return;
+
+	for (int i = 0; i < SpockCtx->total_workers; i++)
+	{
+		SpockExceptionLog *entry = &exception_log_ptr[i];
+		Oid			dboid;
+
+		LWLockAcquire(SpockCtx->lock, LW_SHARED);
+		dboid = NameStr(entry->slot_name)[0] != '\0' ? entry->dboid : InvalidOid;
+		LWLockRelease(SpockCtx->lock);
+
+		if (!OidIsValid(dboid) ||
+			SearchSysCacheExists1(DATABASEOID, ObjectIdGetDatum(dboid)))
+			continue;
+
+		/*
+		 * The entry can have been freed, and given to a worker of another
+		 * database, since it was read.  Free it only if it still belongs to
+		 * the dropped database.
+		 */
+		LWLockAcquire(SpockCtx->lock, LW_EXCLUSIVE);
+		if (entry->dboid == dboid && NameStr(entry->slot_name)[0] != '\0')
+			exception_log_entry_free(entry);
+		LWLockRelease(SpockCtx->lock);
+	}
+}
 
 /*
  * Add an entry to the error log.

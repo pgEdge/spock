@@ -16,8 +16,8 @@ use SpockTest qw(
 # leave SpockCtx->lock free for everybody else.
 #
 # The exception log in shared memory has max_worker_processes entries for the
-# whole instance, one per subscription name, and an entry is not given back
-# when its subscription is dropped.  Once every entry is taken, the first
+# whole instance, one per subscription name, and an entry is kept as long as
+# its subscription exists.  Once every entry is taken, the first
 # BEGIN of a subscription with a new name raises "unable to find an empty
 # exception log slot".  That error used to be raised with SpockCtx->lock held
 # and outside any transaction, so nothing released the lock and every Spock
@@ -25,8 +25,9 @@ use SpockTest qw(
 # worker now releases the lock first, and the error is class 53, so the
 # worker exits and is restarted after spock.restart_delay_default.
 #
-# The log is filled by subscriptions with new names, created and dropped one
-# after the other, each applying one transaction.
+# The log is filled by subscriptions with new names, created and disabled one
+# after the other, each applying one transaction.  A disabled subscription
+# keeps its entry and does not occupy a worker slot.
 # =============================================================================
 
 create_cluster(2, 'Create 2-node exception-slot-exhausted cluster');
@@ -88,13 +89,13 @@ sub create_sub {
 }
 
 # Each subscription takes an entry for its name with the first transaction it
-# applies, and keeps it after it is dropped.
+# applies, and keeps it while it exists.
 my $filled = 0;
 for my $k (1 .. $entries) {
     last unless create_sub("sub_fill_$k");
     psql_or_bail(1, "INSERT INTO slot_tab VALUES ($k)");
     last unless wait_for_row($k);
-    psql_or_bail(2, "SELECT spock.sub_drop('sub_fill_$k')");
+    psql_or_bail(2, "SELECT spock.sub_disable('sub_fill_$k', true)");
     $filled++;
 }
 is($filled, $entries, "$entries subscriptions with new names applied a transaction each");
