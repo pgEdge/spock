@@ -2886,7 +2886,6 @@ handle_sequence(QueuedMessage *queued_message)
 	char	   *relname = NULL;
 	char	   *last_value_raw = NULL;
 	int64		last_value;
-	Oid			nspoid;
 	Oid			reloid;
 
 	/* Parse and validate the json message. */
@@ -2962,8 +2961,16 @@ handle_sequence(QueuedMessage *queued_message)
 		elog(ERROR, "SPOCK %s: missing last_value in sequence message",
 			 MySubscription->name);
 
-	nspoid = get_namespace_oid(nspname, false);
-	reloid = get_relname_relid(relname, nspoid);
+	/* Hold the same lock as setval so the sequence cannot disappear. */
+	reloid = RangeVarGetRelid(makeRangeVar(nspname, relname, -1),
+							  RowExclusiveLock, true);
+	if (!OidIsValid(reloid))
+	{
+		elog(WARNING, "SPOCK %s: sequence %s does not exist, skipping sequence value",
+			 MySubscription->name, quote_qualified_identifier(nspname, relname));
+		return;
+	}
+
 	last_value = pg_strtoint64(last_value_raw);
 
 	DirectFunctionCall2(setval_oid, ObjectIdGetDatum(reloid),
