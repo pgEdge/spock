@@ -461,13 +461,13 @@ NOTICE:  drop cascades to table prime_tbl membership in replication set default
 SET spock.enable_ddl_replication = 'on';
 SET spock.include_ddl_repset = 'on';
 CREATE TABLE spoc152_1(x integer PRIMARY KEY);
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
 BEGIN;
   SELECT spock.repair_mode(true) \gset
   CREATE TABLE spoc152_2(x integer PRIMARY KEY); -- doesn't replicate DDL
   SELECT spock.repair_mode(false) \gset
   CREATE TABLE spoc152_3(x integer PRIMARY KEY); -- replicate DDL
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
   SELECT spock.repair_mode(true) \gset
   CREATE TABLE spoc152_4(x integer PRIMARY KEY); -- doesn't replicate DDL
   -- Check subtransations: nothing here should be replicated.
@@ -481,7 +481,7 @@ INFO:  DDL statement replicated.
   CREATE TABLE spoc152_9(x integer PRIMARY KEY);
 END;
 CREATE TABLE spoc152_5(x integer PRIMARY KEY); -- replicate DDL
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
 -- Should not see 'not replicated' DDL in this table
 SELECT message FROM spock.queue WHERE message::text LIKE '%spoc152_%'
 ORDER BY queued_at;

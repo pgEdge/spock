@@ -3715,16 +3715,6 @@ spock_auto_replicate_ddl(const char *query, List *replication_sets,
 			break;
 	}
 
-	/*
-	 * Report replication status. In quiet mode, downgrade INFO/WARNING to LOG
-	 * level to reduce output verbosity.
-	 */
-	if (warn)
-		elog(spock_enable_quiet_mode ? LOG : WARNING,
-			 "DDL statement replicated, but could be unsafe.");
-	else
-		elog(spock_enable_quiet_mode ? LOG : INFO, "DDL statement replicated.");
-
 	initStringInfo(&q);
 	if (add_search_path)
 	{
@@ -3741,6 +3731,16 @@ spock_auto_replicate_ddl(const char *query, List *replication_sets,
 
 	/* Queue the query for replication. */
 	queue_message(replication_sets, roleoid, QUEUE_COMMAND_TYPE_DDL, cmd.data);
+
+	/*
+	 * Report queueing status. In quiet mode, downgrade INFO/WARNING to LOG
+	 * level to reduce output verbosity.
+	 */
+	if (warn)
+		elog(spock_enable_quiet_mode ? LOG : WARNING,
+			 "DDL statement queued for replication, but could be unsafe.");
+	else
+		elog(spock_enable_quiet_mode ? LOG : INFO, "DDL statement queued for replication.");
 
 	return true;
 

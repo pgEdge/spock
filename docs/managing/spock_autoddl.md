@@ -61,12 +61,16 @@ statement. The following table describes each message:
 
 | Message | Level | Meaning |
 |---------|-------|---------|
-| `DDL statement replicated.` | INFO | Spock replicated the DDL statement. To include these messages in the server log, set `log_min_messages` to `info`. |
-| `DDL statement replicated, but could be unsafe.` | WARNING | Spock replicated the statement, but the statement might cause problems; for example, `CREATE TABLE ... AS ...`. |
+| `DDL statement queued for replication.` | INFO | Spock queued the DDL statement. To include these messages in the server log, set `log_min_messages` to `info`. |
+| `DDL statement queued for replication, but could be unsafe.` | WARNING | Spock queued the statement, but the statement might cause problems; for example, `CREATE TABLE ... AS ...`. |
 | `This DDL statement will not be replicated.` | WARNING | Automatic DDL replication is on, but Spock doesn't replicate this statement, because the statement is unsupported or excluded on purpose. |
 | `table 'test' was added to 'default' replication set.` | LOG | Spock added the new table to a replication set; Spock logs this message when `spock.include_ddl_repset` is on. |
 | `table "test" has no replica identity while in a replication set that replicates UPDATE/DELETE; moving to "default_insert_only"` | WARNING | A table in a custom replication set lost its primary key or replica identity, so Spock moved the table to `default_insert_only`. |
 | `table "test" gained a primary key while in a custom replication set; leaving membership unchanged` | NOTICE | Spock doesn't move a table in a custom replication set when the table gains a primary key; move the table yourself if needed. |
+
+Queueing a statement does not confirm that it succeeded on other nodes.
+Subscribers apply it asynchronously after commit. If a change is missing,
+check `spock.exception_log` on the affected subscriber.
 
 When `spock.enable_quiet_mode` is on, Spock logs the INFO and WARNING
 messages about replicated DDL statements at the LOG level instead.

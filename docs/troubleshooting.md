@@ -129,7 +129,7 @@ settings.
 
     Some DDL statements are intentionally not replicated, such as `CREATE
     DATABASE`. The `CREATE TABLE...AS...` statement generates a warning:
-    "DDL statement replicated, but could be unsafe."
+    "DDL statement queued for replication, but could be unsafe."
 
 ### UPDATE or DELETE Operations Fail
 
