@@ -1,6 +1,6 @@
 use strict;
 use warnings;
-use Test::More tests => 29;
+use Test::More tests => 36;
 use lib '.';
 use SpockTest qw(create_cluster destroy_cluster system_or_bail psql_or_bail
                  scalar_query get_test_config);
@@ -205,5 +205,24 @@ unlike($t11_output, qr/WARNING/i,
        'T11: REPLICA_IDENTITY_FULL table: no WARNING on unrelated constraint drop');
 is(repsets_for('spoc539_t11'), 'spoc539_full',
    'T11: REPLICA_IDENTITY_FULL table: custom membership unchanged after constraint drop');
+
+# A primary key is not the replica identity under FULL or NOTHING.
+psql_or_bail(1, "CREATE TABLE ri_first_pk (id int PRIMARY KEY)");
+for my $identity (qw(FULL NOTHING)) {
+    my $cmd = qq{$pg_bin/psql -X -p $node_port -d $dbname }
+            . qq{-c "ALTER TABLE ri_first_pk REPLICA IDENTITY $identity" 2>&1};
+    my $output = `$cmd`;
+    BAIL_OUT("ALTER TABLE failed: $output") if ($? >> 8) != 0;
+    like($output, qr/WARNING:.*updates and deletes will not be replicated/,
+         "$identity warns about lost update and delete replication");
+    is(repsets_for('ri_first_pk'), 'default_insert_only', "$identity keeps inserts");
+    psql_or_bail(1, "ALTER TABLE ri_first_pk REPLICA IDENTITY DEFAULT");
+    is(repsets_for('ri_first_pk'), 'default', 'DEFAULT restores full replication');
+}
+
+psql_or_bail(1, "CREATE TABLE pk_after_full (id int)");
+psql_or_bail(1, "ALTER TABLE pk_after_full REPLICA IDENTITY FULL");
+psql_or_bail(1, "ALTER TABLE pk_after_full ADD PRIMARY KEY (id)");
+is(repsets_for('pk_after_full'), 'default_insert_only', 'adding a PK after FULL keeps inserts');
 
 destroy_cluster();

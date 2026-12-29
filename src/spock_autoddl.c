@@ -523,8 +523,8 @@ apply_repset_policy_for_reloid(SpockLocalNode *node, Oid reloid,
 		}
 	}
 
-	/* Choose default vs default_insert_only based on PK/RI presence. */
-	if (OidIsValid(targetrel->rd_pkindex) || OidIsValid(targetrel->rd_replidindex))
+	/* UPDATE and DELETE require a usable replica identity index. */
+	if (OidIsValid(targetrel->rd_replidindex))
 	{
 		repset = get_replication_set_by_name(node->node->id,
 											 DEFAULT_REPSET_NAME, false);
@@ -535,7 +535,11 @@ apply_repset_policy_for_reloid(SpockLocalNode *node, Oid reloid,
 	{
 		repset = get_replication_set_by_name(node->node->id,
 											 DEFAULT_INSONLY_REPSET_NAME, false);
-		/* no PK: only evict from repsets that need UPDATE/DELETE */
+		if (OidIsValid(targetrel->rd_pkindex))
+			ereport(WARNING,
+					(errmsg("table \"%s\" has no replica identity index; updates and deletes will not be replicated",
+							get_rel_name(reloid))));
+		/* Only evict from repsets that need UPDATE/DELETE. */
 		remove_table_from_repsets(node->node->id, reloid, true);
 	}
 
@@ -576,8 +580,7 @@ classify_alter_pkri_change(AlterTableStmt *atstmt, Relation targetrel)
 	bool		has_drop_pkri_candidate = false;
 	bool		post_has_pk_or_ri;
 
-	post_has_pk_or_ri = OidIsValid(targetrel->rd_pkindex) ||
-		OidIsValid(targetrel->rd_replidindex) ||
+	post_has_pk_or_ri = OidIsValid(targetrel->rd_replidindex) ||
 		targetrel->rd_rel->relreplident == REPLICA_IDENTITY_FULL;
 
 	foreach(cell, atstmt->cmds)
