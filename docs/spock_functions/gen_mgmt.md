@@ -17,15 +17,11 @@ Use `spock.get_country` to retrieve the country code configured for the node.
 
 `spock.get_country()`
 
-Returns the `spock.country` property that was set during node creation. You
-can modify the property after configuration; modification requires a server
-restart to apply the change.
-
-This function retrieves the value of the spock.country configuration
-parameter for the current session. The country code is typically used in
-multi-region or geo-distributed replication topologies to identify the
-geographic location of nodes and apply region-specific routing or filtering
-rules.
+An explicit `spock.country` setting takes precedence. Reload the server
+configuration to apply changes to this setting. With the default value
+`??`, the function returns the local node's country from `spock.node`,
+set for example by `spock.node_create`. If neither source supplies a
+country, it returns `??`.
 
 This function takes no arguments.
 

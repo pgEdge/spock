@@ -172,6 +172,7 @@ PG_FUNCTION_INFO_V1(spock_dependency_check_trigger);
 
 /* Internal utils */
 PG_FUNCTION_INFO_V1(spock_gen_slot_name);
+PG_FUNCTION_INFO_V1(spock_get_country);
 PG_FUNCTION_INFO_V1(spock_node_info);
 PG_FUNCTION_INFO_V1(spock_show_repset_table_info);
 PG_FUNCTION_INFO_V1(spock_table_data_filtered);
@@ -3759,6 +3760,22 @@ Datum
 spock_dependency_check_trigger(PG_FUNCTION_ARGS)
 {
 	PG_RETURN_VOID();
+}
+
+Datum
+spock_get_country(PG_FUNCTION_ARGS)
+{
+	const char *country = GetConfigOptionByName("spock.country", NULL, false);
+
+	if (strcmp(country, "??") == 0)
+	{
+		SpockLocalNode *local = get_local_node(false, true);
+
+		if (local && local->node->country && local->node->country[0])
+			country = local->node->country;
+	}
+
+	PG_RETURN_TEXT_P(cstring_to_text(country));
 }
 
 Datum
