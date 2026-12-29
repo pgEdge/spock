@@ -370,14 +370,15 @@ WAL insert position if the session hasn't committed.
 
 `SELECT spock.wait_slot_confirm_lsn(NULL, NULL)`
 
-Returns when all slots' `confirmed_flush_lsn` passes the
-`pg_current_wal_insert_lsn()` at time of call.
+Returns when every logical slot's `confirmed_flush_lsn` reaches the session's
+last commit LSN, or the WAL insert position at the time of the call if the
+session hasn't committed.
 
 Options include:
 
 - optionally may wait for only one replication slot (first argument).
 - optionally may wait for an arbitrary log sequence number (LSN) passed
-  instead of the insert LSN (second argument); both are usually just left
+  instead of that default (second argument); both are usually just left
   `NULL`.
 
 This function is very useful to ensure all subscribers have received changes
