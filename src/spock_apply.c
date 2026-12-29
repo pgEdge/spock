@@ -4708,6 +4708,13 @@ stream_replay:
 			PG_RE_THROW();
 		}
 
+		/* A cancelled apply must not advance the replication origin. */
+		if (edata->sqlerrcode == ERRCODE_QUERY_CANCELED)
+		{
+			prepare_transient_error_retry(edata, "apply cancelled");
+			PG_RE_THROW();
+		}
+
 		/*
 		 * Resource exhaustion (class 53: disk full, out of memory, too many
 		 * connections, configuration limit exceeded) is retryable for the

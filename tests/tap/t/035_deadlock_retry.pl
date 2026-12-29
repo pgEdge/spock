@@ -56,6 +56,7 @@ psql_or_bail(2, q{
 # Each retryable SQLSTATE reaches one of two branches in apply_work()'s
 # PG_CATCH, which log differently.
 my $CONTENTION_LOG = qr/transient error \(deadlock\/lock timeout\), will restart and retry/;
+my $CANCEL_LOG     = qr/apply cancelled, will restart and retry/;
 my $RESOURCE_LOG   = qr/transient resource error, will restart and retry/;
 my $CONNECTION_LOG = qr/connection error during apply, exiting via rethrow/;
 
@@ -68,6 +69,9 @@ my @phases = (
     { table => 'dl_retry_transdiscard', mode => 'transdiscard', errcode => '40P01', logpat => $CONTENTION_LOG },
     { table => 'dl_retry_sub_disable',  mode => 'sub_disable',  errcode => '40P01', logpat => $CONTENTION_LOG },
     { table => 'dl_retry_lock_timeout', mode => 'sub_disable',  errcode => '55P03', logpat => $CONTENTION_LOG },
+    { table => 'dl_cancel_discard',     mode => 'discard',      errcode => '57014', logpat => $CANCEL_LOG },
+    { table => 'dl_cancel_transdiscard', mode => 'transdiscard', errcode => '57014', logpat => $CANCEL_LOG },
+    { table => 'dl_cancel_sub_disable', mode => 'sub_disable',  errcode => '57014', logpat => $CANCEL_LOG },
     # Class 53, insufficient resources.  All four members are covered because
     # the C code tests the whole category; enumerating them here pins that.
     { table => 'dl_retry_disk_full',    mode => 'transdiscard', errcode => '53100', logpat => $RESOURCE_LOG },
