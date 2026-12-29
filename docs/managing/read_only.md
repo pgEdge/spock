@@ -32,12 +32,18 @@ is `user` or `all`.
 !!! warning
 
     In `user` mode, the apply workers reject replicated DDL with the same
-    error, record the failure in `spock.exception_log`, and skip the DDL
-    statement. Spock does not reapply the skipped statement after you turn
-    read-only mode off, so the node's schema no longer matches the other
-    nodes. Later replicated rows that depend on the skipped DDL also fail
-    on this node; Spock records them in `spock.exception_log` and discards
-    them. Use `all` mode instead when other nodes might replicate DDL; in
+    error. With the default `spock.exception_behaviour` (`transdiscard`),
+    Spock records the failure in `spock.exception_log` and discards the
+    whole transaction that carried the DDL; with `discard` it skips only the
+    DDL statement, and with `sub_disable` it disables the subscription
+    instead. Under `transdiscard` and `discard`, Spock does not reapply the
+    discarded DDL after you turn read-only mode off, so the node's schema no
+    longer matches the other nodes. Later replicated rows that depend on the
+    missing DDL also fail on this node; Spock records them in
+    `spock.exception_log` and discards them. Under `sub_disable`, Spock
+    applies the whole transaction, including the DDL, when you turn
+    read-only mode off and re-enable the subscription, so the schema stays
+    in step. Use `all` mode instead when other nodes might replicate DDL; in
     `all` mode, Spock queues inbound changes, including DDL, and applies
     them when read-only mode ends.
 
