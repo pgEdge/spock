@@ -1571,3 +1571,6 @@ GRANT SELECT ON spock.settings, spock.system_status, spock.worker_status,
     spock.subscription_status, spock.peer_status,
     spock.replication_set_status, spock.slot_status, spock.node_status
     TO pg_monitor;
+
+CREATE OR REPLACE FUNCTION spock.get_country() RETURNS text
+LANGUAGE c AS 'MODULE_PATHNAME', 'spock_get_country';

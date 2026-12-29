@@ -837,8 +837,7 @@ CREATE FUNCTION spock_min_proto_version() RETURNS integer
 LANGUAGE c AS 'MODULE_PATHNAME';
 
 CREATE FUNCTION spock.get_country() RETURNS text
-LANGUAGE sql AS
-$$ SELECT current_setting('spock.country') $$;
+LANGUAGE c AS 'MODULE_PATHNAME', 'spock_get_country';
 
 CREATE FUNCTION spock.wait_slot_confirm_lsn(slotname name, target pg_lsn)
 RETURNS void

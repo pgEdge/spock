@@ -86,6 +86,8 @@ sub scalar_query_safe {
     return $out;
 }
 
+is(scalar_query(1, "SELECT spock.get_country()"), '??', 'no country configured');
+
 # A raw local-node UPDATE propagates without a manual refresh.
 psql_or_bail(1,
     "UPDATE spock.node SET location = 'loc-n1', country = 'US', " .
@@ -97,6 +99,13 @@ ok(poll_query_until(2, "SELECT info->>'tiebreaker' FROM spock.node WHERE node_na
    'n2 converged on n1\'s new tiebreaker via automatic propagation');
 is(scalar_query(2, "SELECT location FROM spock.node WHERE node_name = 'n1'"), 'loc-n1',
    'n2 also picked up location in the same message');
+
+is(scalar_query(1, "SELECT spock.get_country()"), 'US', 'local country is the fallback');
+is(scalar_query(2, "SELECT spock.get_country()"), '??', 'remote country is ignored');
+psql_or_bail(1, "ALTER SYSTEM SET spock.country = 'CA'");
+psql_or_bail(1, "SELECT pg_reload_conf()");
+ok(poll_query_until(1, "SELECT spock.get_country()", 'CA', 30),
+   'explicit country takes precedence after reload');
 
 # Incoming metadata never changes the subscriber's own row.
 is(scalar_query(2,
