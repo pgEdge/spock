@@ -1,6 +1,6 @@
 use strict;
 use warnings;
-use Test::More tests => 36;
+use Test::More tests => 40;
 use lib '.';
 use SpockTest qw(create_cluster destroy_cluster system_or_bail psql_or_bail
                  scalar_query get_test_config);
@@ -186,17 +186,12 @@ is(repsets_for('spoc539_t10'), 'default',
 # rd_pkindex=invalid AND rd_replidindex=invalid → post_has_pk_or_ri=false →
 # AT_DropConstraint → PKRI_DROPPED → spurious WARNING + eviction.
 # -----------------------------------------------------------------------------
-# Setup: create with PK (rd_replidindex valid), move to custom repset, then
-# set REPLICA IDENTITY FULL (sticky path fires — in_any_custom=true — so the
-# standard routing is never reached and the table stays in spoc539_full), then
-# drop the PK (post_has_pk_or_ri=true due to RI_FULL → PKRI_UNCHANGED → sticky).
-# After all that, the table is in spoc539_full with RI_FULL and no PK.
+# Simulate a pre-existing FULL membership without invoking AutoDDL routing.
 psql_or_bail(1, "CREATE TABLE spoc539_t11 (id int PRIMARY KEY, a text, " .
                 "CONSTRAINT spoc539_t11_a UNIQUE (a))");
 psql_or_bail(1, "SELECT spock.repset_remove_table('default', 'spoc539_t11')");
 psql_or_bail(1, "SELECT spock.repset_add_table('spoc539_full', 'spoc539_t11')");
-psql_or_bail(1, "ALTER TABLE spoc539_t11 REPLICA IDENTITY FULL");
-psql_or_bail(1, "ALTER TABLE spoc539_t11 DROP CONSTRAINT spoc539_t11_pkey");
+psql_or_bail(1, "SET spock.include_ddl_repset = off; ALTER TABLE spoc539_t11 REPLICA IDENTITY FULL; ALTER TABLE spoc539_t11 DROP CONSTRAINT spoc539_t11_pkey");
 my $t11_cmd = qq{$pg_bin/psql -X -p $node_port -d $dbname }
             . qq{-c "ALTER TABLE spoc539_t11 DROP CONSTRAINT spoc539_t11_a" 2>&1};
 my $t11_output = `$t11_cmd`;
@@ -224,5 +219,19 @@ psql_or_bail(1, "CREATE TABLE pk_after_full (id int)");
 psql_or_bail(1, "ALTER TABLE pk_after_full REPLICA IDENTITY FULL");
 psql_or_bail(1, "ALTER TABLE pk_after_full ADD PRIMARY KEY (id)");
 is(repsets_for('pk_after_full'), 'default_insert_only', 'adding a PK after FULL keeps inserts');
+
+for my $identity (qw(FULL NOTHING)) {
+    my $table = 'ri_custom_' . lc $identity;
+    psql_or_bail(1, "CREATE TABLE $table (id int PRIMARY KEY)");
+    psql_or_bail(1, "SELECT spock.repset_remove_table('default', '$table')");
+    psql_or_bail(1, "SELECT spock.repset_add_table('spoc539_full', '$table')");
+    my $cmd = qq{$pg_bin/psql -X -p $node_port -d $dbname }
+            . qq{-c "ALTER TABLE $table REPLICA IDENTITY $identity" 2>&1};
+    my $output = `$cmd`;
+    BAIL_OUT("ALTER TABLE failed: $output") if ($? >> 8) != 0;
+    my $warnings = () = $output =~ /WARNING:/g;
+    is($warnings, 1, "$identity warns once for a custom update/delete set");
+    is(repsets_for($table), 'default_insert_only', "$identity keeps custom table inserts");
+}
 
 destroy_cluster();

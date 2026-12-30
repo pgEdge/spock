@@ -401,8 +401,8 @@ extract_ddl_target(Node *parsetree, Oid stmt_userid, RangeVar **relation,
  *		- Otherwise: leave membership alone.
  *	- Else (CREATE, CREATE TABLE AS, ATTACH PARTITION, ALTER with no custom
  *	  repset, or fall-through from the PK-dropped safety net):
- *		- PK or replica identity present -> 'default' repset.
- *		- No PK/RI -> 'default_insert_only'.
+ *		- Replica identity index present -> 'default' repset.
+ *		- No replica identity index -> 'default_insert_only'.
  */
 static void
 apply_repset_policy_for_reloid(SpockLocalNode *node, Oid reloid,
@@ -410,6 +410,7 @@ apply_repset_policy_for_reloid(SpockLocalNode *node, Oid reloid,
 {
 	Relation	targetrel;
 	SpockRepSet *repset;
+	bool		in_any_custom = false;
 
 	targetrel = RelationIdGetRelation(reloid);
 
@@ -464,7 +465,6 @@ apply_repset_policy_for_reloid(SpockLocalNode *node, Oid reloid,
 	{
 		AlterPkRiChange pkchange;
 		bool		in_any_upd_del;
-		bool		in_any_custom;
 
 		pkchange = classify_alter_pkri_change(atstmt, targetrel);
 
@@ -535,7 +535,7 @@ apply_repset_policy_for_reloid(SpockLocalNode *node, Oid reloid,
 	{
 		repset = get_replication_set_by_name(node->node->id,
 											 DEFAULT_INSONLY_REPSET_NAME, false);
-		if (OidIsValid(targetrel->rd_pkindex))
+		if (!in_any_custom && OidIsValid(targetrel->rd_pkindex))
 			ereport(WARNING,
 					(errmsg("table \"%s\" has no replica identity index; updates and deletes will not be replicated",
 							get_rel_name(reloid))));
@@ -629,11 +629,15 @@ classify_alter_pkri_change(AlterTableStmt *atstmt, Relation targetrel)
 				{
 					ReplicaIdentityStmt *ri = (ReplicaIdentityStmt *) cmd->def;
 
-					if (ri->identity_type == REPLICA_IDENTITY_FULL ||
-						ri->identity_type == REPLICA_IDENTITY_INDEX)
+					if (ri->identity_type == REPLICA_IDENTITY_INDEX)
 						has_add_pkri_cmd = true;
-					else if (ri->identity_type == REPLICA_IDENTITY_NOTHING)
+					else if (ri->identity_type == REPLICA_IDENTITY_NOTHING ||
+							 ri->identity_type == REPLICA_IDENTITY_FULL)
+					{
+						/* An explicit switch to FULL also removes the identity index. */
+						post_has_pk_or_ri = OidIsValid(targetrel->rd_replidindex);
 						has_drop_pkri_candidate = true;
+					}
 					else
 					{
 						/*

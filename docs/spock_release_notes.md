@@ -37,6 +37,9 @@ since 6.0.0-beta.2 and will be removed at general availability.  The
   every apply worker that is applying changes, and the sync fails with a
   hint to raise `spock.pause_timeout` rather than skip changes.  See
   *Zodan* in the 6.0.0 notes.
+* AutoDDL now keeps inserts replicating when a table with a primary key
+  switches to `REPLICA IDENTITY FULL` or `NOTHING`.  It warns when updates
+  and deletes can no longer be replicated.
 * The role in a subscription's provider DSN, if it is not a superuser, now
   also needs `SELECT` on `spock.local_sync_status` on the provider.  See
   *Upgrading* in the 6.0.0 notes.
