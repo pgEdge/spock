@@ -11,7 +11,8 @@ use SpockTest qw(
 
 # Some apply-worker errors are TRANSIENT: the same transaction succeeds on a
 # later attempt.  Contention (40P01, 55P03) clears when the contending local
-# transaction goes away, resource exhaustion (class 53) when the shortage
+# transaction goes away, cancellation (57014) interrupts one attempt,
+# resource exhaustion (class 53) clears when the shortage
 # passes, and a restarting or recovering provider (57P02, 57P03) comes back.
 # All must take the abort-and-rethrow path -- the worker exits without
 # advancing the replication origin, the manager respawns it, and the provider
@@ -53,7 +54,7 @@ psql_or_bail(2, q{
     END $$;
 });
 
-# Each retryable SQLSTATE reaches one of two branches in apply_work()'s
+# Each retryable SQLSTATE reaches one of four branches in apply_work()'s
 # PG_CATCH, which log differently.
 my $CONTENTION_LOG = qr/transient error \(deadlock\/lock timeout\), will restart and retry/;
 my $CANCEL_LOG     = qr/apply cancelled, will restart and retry/;
@@ -212,6 +213,7 @@ for my $phase (@permanent) {
     my $new_log = log_since(2, $log_offset);
     unlike($new_log, $CONTENTION_LOG, "$tag: not classified as contention");
     unlike($new_log, $RESOURCE_LOG,   "$tag: not classified as a resource shortage");
+    unlike($new_log, $CANCEL_LOG, "$tag: not classified as a cancellation");
     unlike($new_log, $CONNECTION_LOG, "$tag: not classified as a connection error");
 
     psql_or_bail(2, "UPDATE dl_gate SET blocked = false WHERE id = 1");
