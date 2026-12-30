@@ -447,10 +447,12 @@ What these options do:
 
 - `--nodes n2,n3,n4` – Compare n2 with two nodes that have full data.
   `table-diff` compares at most three nodes in one run; to check n5 as
-  well, run the command again with `--nodes n2,n3,n5`. Include the
-  survivor that you chose in Phase 1 in the `--nodes` list, because
-  `table-repair` acts only on the rows captured in the diff file; if you
-  chose n5, list it in place of n4.
+  well, run the command again with `--nodes n2,n3,n5`. Every `--nodes`
+  list must include the survivor that you chose in Phase 1, because
+  `table-repair` acts only on the rows captured in the diff file, and
+  together the lists must cover every survivor. For example, if you chose
+  n5, run the diff with `--nodes n2,n3,n5` and again with
+  `--nodes n2,n4,n5`.
 - `--against-origin n1` – Only consider rows whose origin ID is n1, so you
   don't mix in later local writes on the survivors.
 - `--until 2026-02-11T14:30:00Z` – Only consider rows committed at or
@@ -509,22 +511,26 @@ of these diff files using same source of truth (e.g. n3).
 
 If you have multiple tables, you can script the diff step. The following
 example loops through a list of table names (customize the list to
-match your schema); `NODES` must include the survivor that you chose in
-Phase 1:
+match your schema); each list in `NODE_LISTS` must include the survivor
+that you chose in Phase 1, and together the lists must cover every
+survivor. With n3 as the source, use `n2,n3,n4 n2,n3,n5`; with n5 as the
+source, use `n2,n3,n5 n2,n4,n5`:
 
 ```bash
 FAILURE_UNTIL="2026-02-11T14:30:00Z"
 CLUSTER="mycluster"
-NODES="n2,n3,n4"
+NODE_LISTS="n2,n3,n4 n2,n3,n5"
 
 for table in customers orders products invoices; do
-  echo "Checking table: public.$table"
-  ./ace table-diff \
-    --nodes "$NODES" \
-    --against-origin n1 \
-    --until "$FAILURE_UNTIL" \
-    --output json \
-    "$CLUSTER" public."$table"
+  for nodes in $NODE_LISTS; do
+    echo "Checking table: public.$table on $nodes"
+    ./ace table-diff \
+      --nodes "$nodes" \
+      --against-origin n1 \
+      --until "$FAILURE_UNTIL" \
+      --output json \
+      "$CLUSTER" public."$table"
+  done
 done
 ```
 
@@ -566,8 +572,8 @@ the diff filename and table name with the ones from your `table-diff` run:
 - `--diff-file` – The JSON file produced by table-diff for this table.
 - `--nodes n2,n3,n4` – The nodes from the diff run (n2 will be repaired;
   n3 is the source of truth). ACE repairs only the rows in the diff file;
-  if the `--nodes n2,n3,n5` diff shows differences, repair with that file
-  too.
+  if the other diff from Phase 2 shows differences, repair with that file
+  and its `--nodes` list too.
 - `--recovery-mode` – Required when the diff was created with
   `--against-origin`; tells ACE this is a catastrophic-failure recovery.
 - `--source-of-truth n3` – Use n3's copy of the data to repair n2. Always
@@ -655,7 +661,9 @@ the full table content across the survivors:
 ```
 
 Run each command again with `--nodes n2,n3,n5` to compare n5 as well;
-`table-diff` compares at most three nodes in one run.
+`table-diff` compares at most three nodes in one run. Use the same lists
+as in Phase 2, so that each diff includes the survivor that you chose in
+Phase 1; with n5 as the source, use `n2,n3,n5` and `n2,n4,n5`.
 
 If ACE reports that the tables match, n2 has been successfully recovered.
 At this point, continue to [Phase 5: Spock Cleanup](#phase-5-spock-cleanup)
@@ -678,14 +686,15 @@ you chose in Phase 1 has applied every other survivor's writes (run
 any survivor and reconcile those rows by hand, run the full-table diff again
 with the chosen survivor in `--nodes`, and repair with that file using
 `--source-of-truth` set to the chosen survivor and `--preserve-origin`, without
-`--recovery-mode`. For example, where n3 stands for the survivor that you chose
-in Phase 1 (replace it only in `--source-of-truth` if you chose another node),
-run `./ace table-repair --diff-file=<file> --nodes n2,n3,n4 --source-of-truth
+`--recovery-mode`. For example, if you chose n3 in Phase 1, run
+`./ace table-repair --diff-file=<file> --nodes n2,n3,n4 --source-of-truth
 n3 --preserve-origin mycluster public.products`. Set `--nodes` to the same list
-as the diff file, which must include the chosen survivor; if it doesn't, run
-the diff again with a list that does, such as `--nodes n2,n3,n5` for n5. ACE
-repairs only the nodes you list, so repair a difference that the `n2,n3,n5`
-diff found with `--nodes n2,n3,n5`.
+as the diff file. ACE repairs only the nodes you list, so that list must
+include both the chosen survivor and every node where the diff found a
+difference; if it doesn't, run the diff again with a list that does. For
+example, if you chose n5 and the `n2,n3,n4` diff found a difference on n4, run
+the diff again with `--nodes n2,n4,n5` and repair with that file,
+`--nodes n2,n4,n5`, and `--source-of-truth n5`.
 Pausing writes and catching up first matters, because a standard repair deletes
 rows from n2 that haven't reached the chosen survivor yet. See the
 [Troubleshooting](#troubleshooting) section for common causes and remedies.
