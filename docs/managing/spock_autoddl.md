@@ -73,4 +73,4 @@ Subscribers apply it asynchronously after commit. If a change is missing,
 check `spock.exception_log` on the affected subscriber.
 
 When `spock.enable_quiet_mode` is on, Spock logs the INFO and WARNING
-messages about replicated DDL statements at the LOG level instead.
+messages about queued DDL statements at the LOG level instead.
