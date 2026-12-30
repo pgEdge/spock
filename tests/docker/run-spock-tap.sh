@@ -1,6 +1,12 @@
 #!/bin/bash
 ###
-### Run selected TAP tests iteratively
+### Run a TAP tier, or selected TAP tests, iteratively
+###
+### run-spock-tap.sh pr|daily|weekly N     run that tier (tests/tap/schedule-<tier>) N times
+### run-spock-tap.sh "t/A.pl t/B.pl" N     run those files N times
+###
+### PROVE_FLAGS (default -j4) is passed to prove; every TAP test owns its own
+### ports and directories, so the tier runs in parallel.
 ###
 
 source "${HOME}/.bashrc"
@@ -23,6 +29,14 @@ if [[ -z "$proven_tests" || -z "$iterations" ]]; then
     echo "Command-line parameters are set incorrectly"
     exit 1
 fi
+
+# A bare tier name selects the matching generated schedule; anything else is
+# an explicit list of t/*.pl files for PROVE_TESTS.
+case "$proven_tests" in
+    pr|daily|weekly) make_args=(SCHEDULE="$proven_tests") ;;
+    *)               make_args=(PROVE_TESTS="$proven_tests") ;;
+esac
+make_args+=(PROVE_FLAGS="${PROVE_FLAGS:--j4}")
 
 cd /home/pgedge/spock/
 
@@ -79,7 +93,7 @@ report_failure()
 status=0
 for i in $(seq 1 $iterations); do
     echo "Iteration $i: running make check..."
-    env PROVE_TESTS="$proven_tests" make check_prove 1>out.txt 2>err.txt
+    make check_prove "${make_args[@]}" 1>out.txt 2>err.txt
     status=$?
     if [ $status -ne 0 ]; then
         echo "make check failed with status $status on iteration $i"

@@ -44,7 +44,7 @@
 #   --regress-tests "A B ..." regression tests to run, by name
 #                                              (default: the Makefile's REGRESS list)
 #   --tap-tests "A B ..."     TAP tests for --suite tap|all, by name without
-#                             the .pl suffix        (default: tests/tap/schedule)
+#                             the .pl suffix        (default: tests/tap/schedule-pr)
 #   --pg-src DIR              PostgreSQL source tree, for src/tools/valgrind.supp
 #   --output DIR              raw XML, logs and the report  (default: tests/valgrind/output)
 #   --leak-check no|summary|full                             (default: no)
@@ -378,7 +378,7 @@ fi
 
 if [ "$SUITE" = tap ] || [ "$SUITE" = all ]; then
 	if [ -z "$TAP_TESTS" ]; then
-		TAP_TESTS="$(awk '/^[[:space:]]*test:/ {print $2}' "$REPO_ROOT/tests/tap/schedule" | tr '\n' ' ')"
+		TAP_TESTS="$(awk '/^[[:space:]]*test:/ {print $2}' "$REPO_ROOT/tests/tap/schedule-pr" | tr '\n' ' ')"
 	fi
 	TAP_FILES=()
 	for t in $TAP_TESTS; do
