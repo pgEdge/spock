@@ -208,7 +208,10 @@ using a chosen source of truth (in our example, n3). When you use the
 `--preserve-origin` option, ACE preserves each repaired row's **commit
 timestamp** (to microsecond precision) and marks the row with a replication
 origin named after the node that originally wrote it, so that conflict
-resolution treats the row as the original write.
+resolution compares the row's original commit time. That origin isn't
+Spock's node ID for n1, so for writes with equal commit timestamps the row
+doesn't keep n1's tiebreaker; see
+[Why Preserve Origin ID and Timestamp?](#why-preserve-origin-id-and-timestamp).
 
 The following diagram shows the state at the moment of failure of our single
 node, n1:
@@ -394,12 +397,15 @@ n1 fails, so a later time is safe; an earlier time leaves out n1's last
 transactions, and the recovery repair then deletes those rows from the
 survivors that have them. Spock records n1's commit timestamps from n1's
 clock, so if you take the failure time from logs or monitoring on another
-host, add a margin for clock differences. The simplest safe value is the
-current time when you start Phase 2; in a multiple-node failure, take it
-after the last failed node has stopped:
+host, round it up and add a margin for clock differences. The simplest safe
+value is the current time plus five minutes when you start Phase 2; the
+margin covers clocks that NTP keeps in sync and the fractional seconds that
+the format drops, so use a larger margin if your clocks can differ by more.
+In a multiple-node failure, take it after the last failed node has stopped.
+On Linux, the following command prints that time:
 
 ```bash
-date -u +%Y-%m-%dT%H:%M:%SZ
+date -u -d '+5 minutes' +%Y-%m-%dT%H:%M:%SZ
 ```
 
 ---
@@ -583,12 +589,15 @@ exit "$failed"
 Run the script and keep its output:
 
 ```bash
+set -o pipefail
 bash diff_tables.sh 2>&1 | tee diff_tables.log
 ```
 
-A failed diff means that the survivor list wasn't checked; fix the cause,
-and run that diff again. The exit status shows only failed diffs, because
-`table-diff` exits with status 0 when it finds differences. To find the
+The `set -o pipefail` command makes the pipeline return the script's exit
+status instead of the exit status of `tee`. A failed diff means that the
+survivor list wasn't checked; fix the cause, and run that diff again. The
+exit status shows only failed diffs, because `table-diff` exits with status
+0 when it finds differences. To find the
 differences, check the output for each table and node list; ACE prints
 `TABLES MATCH` when the tables match, and `TABLES DO NOT MATCH` followed by
 the name of the diff file when they don't. The following command lists
@@ -840,25 +849,27 @@ On each surviving node (n2, n3, n4, and n5), complete the following steps:
 
 3. Drop the replication origin that ACE created for n1's rows during the
    repair; ACE creates it on each node that it repaired, so it can be on
-   any survivor. To list the origins that ACE created, run the following
-   query:
+   any survivor. To list the origin, run the following query; it returns
+   no rows on a node that ACE didn't repair:
 
     ```sql
     SELECT roident, roname FROM pg_replication_origin
-     WHERE roname LIKE 'node\_%';
+     WHERE roname IN ('node_n1');
     ```
 
-    Spock names its own replication origins after the subscription slots,
-    so they don't match this query. Drop each origin that the query
-    returns, such as `node_n1` (and `node_n4` in a multiple-node failure),
-    with the following command:
+    Then drop the origin with the following command; the command drops
+    only an origin that exists, so it doesn't fail on a node that ACE
+    didn't repair:
 
     ```sql
-    SELECT pg_replication_origin_drop('node_n1');
+    SELECT pg_replication_origin_drop(roname)
+      FROM pg_replication_origin
+     WHERE roname IN ('node_n1');
     ```
 
-    The repaired rows keep their commit timestamps after you drop the
-    origin.
+    In a multiple-node failure, name every failed node's origin in both
+    commands, for example `IN ('node_n1', 'node_n4')`. The repaired rows
+    keep their commit timestamps after you drop the origin.
 
 Each survivor also keeps the replication slot for n1's subscription from
 that survivor, and the slot retains WAL until you drop it. The
@@ -902,7 +913,13 @@ timestamp (to microsecond precision) for each repaired row, and marks the
 row with a replication origin named `node_n1` that it creates on n2. That
 origin is local to n2, so its ID differs from Spock's node ID for n1, but
 the repaired rows keep the commit time they had on the source of truth, so
-conflict resolution stays correct.
+conflict resolution compares the same times as for the original rows. When
+two writes have the same commit timestamp, Spock breaks the tie with the
+tiebreaker of the node that wrote the existing row, which it finds by
+looking up the row's origin in `spock.node`. The lookup doesn't find n1 for
+the `node_n1` origin, so a repaired row doesn't keep n1's tiebreaker; Spock
+usually uses the tiebreaker of the node that applies the change instead, and
+a tie can resolve differently than it would for the original row.
 
 For catastrophic node failure recovery, always use `--preserve-origin` when
 you run table-repair.
@@ -1016,15 +1033,18 @@ origin ID.
 
 If no node has such rows, skip the repair, but still validate the table in
 Phase 4; n1 can have deleted rows that other nodes wrote. If n2 has none but
-the other survivors do, run `table-diff` for that table with n3 in `--nodes`,
-without `--against-origin` and `--until`, and then run `table-repair` with
-`--source-of-truth n3` and `--preserve-origin`, without `--recovery-mode`.
-Before that diff, pause application writes, wait for in-flight transactions to
-finish, commit or roll back prepared transactions, and confirm that n3 has
+the other survivors do, run `table-diff` for that table with n2 and the
+survivor that you chose in Phase 1 in `--nodes`, without `--against-origin`
+and `--until`, and then run `table-repair` with that diff file, the same
+`--nodes`, `--source-of-truth` set to the chosen survivor, and
+`--preserve-origin`, without `--recovery-mode`. For example, with n5 as the
+source, use `--nodes n2,n5` and `--source-of-truth n5`. Before that diff,
+pause application writes, wait for in-flight transactions to finish, commit
+or roll back prepared transactions, and confirm that the chosen survivor has
 applied every survivor's writes, as described in Phase 4. Otherwise, the repair
-can delete rows from n2 that haven't reached n3 yet, or overwrite them with
-older values; `--upsert-only` skips the deletes but still updates rows, so it
-doesn't replace the pause.
+can delete rows from n2 that haven't reached the chosen survivor yet, or
+overwrite them with older values; `--upsert-only` skips the deletes but still
+updates rows, so it doesn't replace the pause.
 
 ### Tables still differ after repair
 
