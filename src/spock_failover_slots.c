@@ -2629,6 +2629,7 @@ spock_slot_enable_failover(PG_FUNCTION_ARGS)
 	List	   *targets = NIL;
 	ListCell   *lc;
 	MemoryContext caller_ctx = CurrentMemoryContext;
+	ResourceOwner caller_owner = CurrentResourceOwner;
 
 	if (!superuser())
 		ereport(ERROR,
@@ -2696,7 +2697,11 @@ spock_slot_enable_failover(PG_FUNCTION_ARGS)
 		/*
 		 * Isolate each slot in a subtransaction so a race (the slot turning
 		 * active or being dropped after our scan) is skipped with a WARNING
-		 * instead of aborting the whole upgrade.
+		 * instead of aborting the whole upgrade.  Ending the subtransaction
+		 * leaves CurrentResourceOwner at the parent transaction's owner, so
+		 * restore the caller's owner afterwards, as PL/pgSQL does; a caller
+		 * running under SPI or an extension script registered its snapshot
+		 * with that owner and unregisters it there in ExecutorEnd().
 		 */
 		BeginInternalSubTransaction("spock_slot_enable_failover");
 		PG_TRY();
@@ -2715,6 +2720,7 @@ spock_slot_enable_failover(PG_FUNCTION_ARGS)
 
 			ReleaseCurrentSubTransaction();
 			MemoryContextSwitchTo(caller_ctx);
+			CurrentResourceOwner = caller_owner;
 			n_enabled++;
 
 			ereport(NOTICE,
@@ -2735,6 +2741,7 @@ spock_slot_enable_failover(PG_FUNCTION_ARGS)
 
 			RollbackAndReleaseCurrentSubTransaction();
 			MemoryContextSwitchTo(caller_ctx);
+			CurrentResourceOwner = caller_owner;
 
 			ereport(WARNING,
 					(errmsg("spock: could not enable failover on replication slot \"%s\": %s",
