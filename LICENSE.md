@@ -1,10 +1,10 @@
 The PostgreSQL License
 
-Copyright (c) 2021 - 2026, pgEdge, Inc.
+Copyright (c) 2021 - 2027, pgEdge, Inc.
 
-Portions Copyright (c) 1996-2019, The PostgreSQL Global Development Group
+Copyright (c) 1996 - 2027, The PostgreSQL Global Development Group (portions)
 
-Portions Copyright (c) 1994, The Regents of the University of California
+Copyright (c) 1994, The Regents of the University of California (portions)
 
 Permission to use, copy, modify, and distribute this software and its documentation for any purpose, without fee, and without a written agreement is hereby granted, provided that the above copyright notice and this paragraph and the following two paragraphs appear in all copies.
 
