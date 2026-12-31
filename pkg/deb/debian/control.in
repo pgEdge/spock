@@ -7,6 +7,8 @@ Build-Depends:
  libkrb5-dev,
  liblz4-dev,
  libpam0g-dev | libpam-dev,
+ libnuma-dev [linux-any],
+ libreadline-dev,
  libselinux1-dev [linux-any],
  libxslt1-dev,
  libjansson-dev,

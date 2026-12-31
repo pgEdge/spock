@@ -77,6 +77,7 @@ nav:
       - Updating the Postgres Version with a Rolling Update: modify/zodan/zodan_rolling_pg_version_tutorial.md
     - Upgrading the Postgres Version In Place with pg_upgrade: modify/pg_upgrade_rolling_tutorial.md
     - Adding a Node with Minimal Downtime with pgBackRest: modify/add_node_pgbackrest.md
+    - Creating a Subscriber Node with spock_create_subscriber: creating_subscriber_nodes.md
     - Recovering from Catastrophic Node Failure: recovery/catastrophic_node_failure.md
   - Monitoring a Cluster:
     - Monitoring the Configuration and Health of a Cluster: monitoring/index.md
