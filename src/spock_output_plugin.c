@@ -22,6 +22,8 @@
 #include "pgstat.h"
 #include "access/commit_ts.h"
 #include "access/xact.h"
+#include "access/xlog.h"
+#include "access/xlogrecovery.h"
 #include "executor/executor.h"
 #include "catalog/namespace.h"
 #include "storage/fd.h"
@@ -284,6 +286,10 @@ pg_decode_startup(LogicalDecodingContext *ctx, OutputPluginOptions *opt,
 		bool		started_tx = false;
 		SpockLocalNode *node;
 		MemoryContext oldctx;
+		Oid			repset_relid;
+		Snapshot	snap;
+		TransactionId *snap_xip;
+		int			i;
 
 		/*
 		 * Discover our WalSender slot index. We use this to work around a
@@ -308,6 +314,53 @@ pg_decode_startup(LogicalDecodingContext *ctx, OutputPluginOptions *opt,
 			StartTransactionCommand();
 			started_tx = true;
 		}
+
+		/*
+		 * Remember which transactions had finished before the replication
+		 * sets are looked up below.  The lookup takes a catalog snapshot of
+		 * its own after this one, so it sees all of them as finished too.  A
+		 * catalog snapshot is used here as well because, unlike a transaction
+		 * snapshot, taking one does not depend on the isolation level.  It
+		 * lives in static storage that the next catalog access overwrites, so
+		 * copy what is needed at once.
+		 *
+		 * Only top-level xids are ever tested.  A snapshot taken during
+		 * recovery keeps those in subxip, together with the subtransactions.
+		 */
+		repset_relid = get_replication_set_rel_oid();
+		Assert(!HistoricSnapshotActive());
+		InvalidateCatalogSnapshot();
+		snap = GetCatalogSnapshot(repset_relid);
+		data->repsets_xmin = snap->xmin;
+		data->repsets_xmax = snap->xmax;
+		if (snap->takenDuringRecovery)
+		{
+			snap_xip = snap->subxip;
+			data->repsets_xcnt = snap->subxcnt;
+		}
+		else
+		{
+			snap_xip = snap->xip;
+			data->repsets_xcnt = snap->xcnt;
+		}
+		data->repsets_xip = MemoryContextAlloc(ctx->context,
+											   sizeof(TransactionId) *
+											   Max(data->repsets_xcnt, 1));
+		for (i = 0; i < data->repsets_xcnt; i++)
+			data->repsets_xip[i] = snap_xip[i];
+
+		/*
+		 * The xids above can only be compared with those of their own time,
+		 * while this connection may live long enough for the xid counter to
+		 * wrap around.  So also remember a WAL position that every change of
+		 * a transaction finished by now lies below.  On a primary that is the
+		 * insert position.  On a standby a transaction leaves the snapshot
+		 * while its commit record is being replayed, so the commit itself may
+		 * not be below the replay position yet, but its changes are.
+		 */
+		data->repsets_lsn = RecoveryInProgress() ?
+			GetXLogReplayRecPtr(NULL) : GetXLogInsertRecPtr();
+
 		node = get_local_node(false, false);
 		data->local_node_id = node->node->id;
 
@@ -1115,9 +1168,44 @@ pg_decode_message(LogicalDecodingContext *ctx,
 	}
 }
 
+/*
+ * Was the given change made by a transaction that had finished before this
+ * connection looked up its replication sets?
+ *
+ * The snapshot taken then decides, but it is consulted only for a change
+ * written below the WAL position taken with it.  A change at or beyond that
+ * position was written later, possibly so much later that its xid no longer
+ * compares correctly with the snapshot's.  The position of the change is
+ * tested, not that of the commit: it is set in every change on all supported
+ * versions, and see pg_decode_startup() for why the commit's would not do on
+ * a standby.  A change below the position whose transaction finished later
+ * is told apart by the snapshot.
+ */
 static bool
-spock_change_filter(SpockOutputData *data, Relation relation,
-					ReorderBufferChange *change, Bitmapset **att_list)
+change_finished_before_repsets(SpockOutputData *data, ReorderBufferTXN *txn,
+							   ReorderBufferChange *change)
+{
+	TransactionId xid = txn->xid;
+	int			i;
+
+	if (!TransactionIdIsNormal(xid) || change->lsn >= data->repsets_lsn)
+		return false;
+	if (TransactionIdPrecedes(xid, data->repsets_xmin))
+		return true;
+	if (TransactionIdFollowsOrEquals(xid, data->repsets_xmax))
+		return false;
+	for (i = 0; i < data->repsets_xcnt; i++)
+	{
+		if (TransactionIdEquals(xid, data->repsets_xip[i]))
+			return false;
+	}
+	return true;
+}
+
+static bool
+spock_change_filter(SpockOutputData *data, ReorderBufferTXN *txn,
+					Relation relation, ReorderBufferChange *change,
+					Bitmapset **att_list)
 {
 	SpockTableRepInfo *tblinfo;
 	ListCell   *lc;
@@ -1182,7 +1270,8 @@ spock_change_filter(SpockOutputData *data, Relation relation,
 		SpockRepSet *replicated_set;
 		ListCell   *plc;
 
-		if (change->action == REORDER_BUFFER_CHANGE_UPDATE)
+		if (change->action == REORDER_BUFFER_CHANGE_INSERT ||
+			change->action == REORDER_BUFFER_CHANGE_UPDATE)
 			tup = ReorderBufferChangeHeapTuple(change, newtuple);
 		else if (change->action == REORDER_BUFFER_CHANGE_DELETE)
 			tup = ReorderBufferChangeHeapTuple(change, oldtuple);
@@ -1198,15 +1287,33 @@ spock_change_filter(SpockOutputData *data, Relation relation,
 			if (rs->id == replicated_set->id)
 			{
 				/*
-				 * In case this was delete, somebody deleted one of our rep
-				 * sets, bail here and let reconnect logic handle any
-				 * potential issues.
+				 * A set of the same name gets the same id, so a delete
+				 * committed before we looked the set up removed an earlier
+				 * set of that name, not ours.  Changes made while a table was
+				 * in no set of that name are not sent through it.
+				 */
+				if (change->action == REORDER_BUFFER_CHANGE_DELETE &&
+					change_finished_before_repsets(data, txn, change))
+				{
+					ereport(WARNING,
+							(errmsg("replication set \"%s\" used by this connection was dropped and created again",
+									rs->name),
+							 errdetail("Changes to its tables made while the set did not exist, or before a table was added to it again, are not replicated through this set.")));
+					return false;
+				}
+
+				/*
+				 * Somebody deleted one of our sets, bail here and let the
+				 * reconnect find the set again or fail until it exists.
 				 */
 				if (change->action == REORDER_BUFFER_CHANGE_DELETE)
-					elog(ERROR, "replication set \"%s\" used by this connection was deleted, existing",
-						 rs->name);
+					ereport(ERROR,
+							(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+							 errmsg("replication set \"%s\" used by this connection was dropped",
+									rs->name),
+							 errhint("Create the replication set again, or remove it from the subscription with spock.sub_remove_repset().")));
 
-				/* This was update of our repset, update the cache. */
+				/* Insert or update of our set, update the cache. */
 				rs->replicate_insert = replicated_set->replicate_insert;
 				rs->replicate_update = replicated_set->replicate_update;
 				rs->replicate_delete = replicated_set->replicate_delete;
@@ -1368,7 +1475,7 @@ pg_decode_change(LogicalDecodingContext *ctx, ReorderBufferTXN *txn,
 	OutputPluginUpdateProgress(ctx, false);
 
 	/* First check the table filter */
-	if (!spock_change_filter(data, relation, change, &att_list))
+	if (!spock_change_filter(data, txn, relation, change, &att_list))
 		goto cleanup;
 
 	/* Send relation description */
