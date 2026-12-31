@@ -60,7 +60,7 @@ all: spock.control
 # -----------------------------------------------------------------------------
 # Regression tests
 # -----------------------------------------------------------------------------
-REGRESS = preseed infofuncs init_fail init preseed_check basic monitor conflict_secondary_unique \
+REGRESS = preseed infofuncs init_fail init preseed_check basic output_plugin_params monitor conflict_secondary_unique \
 		  excluded_schema conflict_stat \
 		  toasted replication_set exception_row_capture wire_tuple_sanity \
 		  matview bidirectional primary_key \
