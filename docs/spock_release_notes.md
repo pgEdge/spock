@@ -85,6 +85,11 @@ since 6.0.0-beta.2 and will be removed at general availability.  The
   See *Logical Slot Failover* in the 6.0.0 notes.
 * The RPM packages also provide `pgedge-spock_<PG major>`, a name shared by
   every Spock release stream.
+* `spock.conflict_log_level` no longer accepts `error`, `fatal` or `panic`,
+  so reporting a resolved conflict cannot abort the apply worker or crash the
+  server.  Its accepted values are `debug5` through `warning` plus `log`.
+  A server whose configuration uses a removed level logs a warning at startup
+  and uses `log` instead.
 
 ## Spock 6.0.0
 
@@ -963,6 +968,11 @@ or `NOTHING` is also rejected.
   publisher refetch) to a soft cap (with disk spill).  See above.
 * `spock.pause_timeout`: the 300-second maximum is removed, for very large
   or long-running transactions.  The default is still 10 seconds.
+* `spock.conflict_log_level` accepts only `debug5` through `warning` and
+  `log`.  `error`, `fatal` and `panic` are rejected, since logging a resolved
+  conflict at those levels would stop the apply worker or crash the server.
+  A server configured with one of those levels logs a warning at startup and
+  uses `log` instead.
 * `spock.restart_delay_default`, `spock.restart_delay_on_exception` and
   `spock.output_delay` are now declared in milliseconds, so they accept
   values with units (`'5s'`) and `SHOW` reports the unit.  Their values do

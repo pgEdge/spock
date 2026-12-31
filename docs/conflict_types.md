@@ -258,8 +258,10 @@ unless commit timestamps are on.
   resolved conflicts are written to the `spock.resolutions` table
   with full tuple details in JSON format.
 - **`spock.conflict_log_level`** (default `LOG`) -- Controls the
-  PostgreSQL log level at which detected conflicts are reported. Set
-  to a level below `log_min_messages` to suppress log output.
+  PostgreSQL log level at which detected conflicts are reported. Accepted
+  values are `DEBUG5` through `WARNING` and `LOG`; `ERROR`, `FATAL` and
+  `PANIC` are rejected. Set to a level below `log_min_messages` to suppress
+  log output.
 - **`spock.log_origin_change`** (default `none`) -- Controls whether
   `update_origin_differs` and `delete_origin_differs` events (normal
   replication flow) are logged to the PostgreSQL server log. These

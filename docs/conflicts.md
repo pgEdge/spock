@@ -66,10 +66,12 @@ that are set in the `postgresql.conf` file or via `ALTER SYSTEM SET`:
 - `spock.conflict_log_level` sets the log level for reporting detected
   conflicts; the default is `LOG`; if the parameter is set to a value lower
   than `log_min_messages`, resolved conflicts are not written to the server
-  log; accepted values are the same as for the `log_min_messages` PostgreSQL
-  setting (see [possible
-  values](https://www.postgresql.org/docs/15/runtime-config-logging.html#RUNTIME-CONFIG-SEVERITY-LEVELS));
-  this setting is used primarily to suppress logging of conflicts.
+  log; accepted values are `DEBUG5`, `DEBUG4`, `DEBUG3`, `DEBUG2`, `DEBUG1`,
+  `INFO`, `NOTICE`, `WARNING` and `LOG`; this setting is used primarily to
+  suppress logging of conflicts.  `ERROR`, `FATAL` and `PANIC` are not
+  accepted because reporting a resolved conflict must not abort the apply
+  worker or crash the server.  A server whose configuration still uses one of
+  those levels logs a warning at startup and uses `LOG` instead.
 
 
 ### Handling `INSERT-RowExists` or `INSERT/INSERT` Conflicts
