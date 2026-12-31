@@ -808,7 +808,7 @@ CREATE FUNCTION spock.replicate_ddl(command text[],
 									search_path text DEFAULT current_setting('search_path'),
 									role text DEFAULT CURRENT_USER)
 RETURNS SETOF boolean STRICT VOLATILE LANGUAGE sql AS
-    'SELECT spock.replicate_ddl(cmd, $2, $3, $4) FROM (SELECT unnest(command) cmd)';
+    'SELECT spock.replicate_ddl(cmd, $2, $3, $4) FROM (SELECT unnest(command) cmd) AS c';
 
 CREATE FUNCTION spock.node_info(OUT node_id oid, OUT node_name text,
     OUT sysid text, OUT dbname text, OUT replication_sets text,

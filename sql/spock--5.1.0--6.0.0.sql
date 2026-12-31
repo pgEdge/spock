@@ -36,6 +36,16 @@ CREATE OR REPLACE FUNCTION spock.spock_gen_slot_name(
 AS 'MODULE_PATHNAME'
 LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
+-- Give the subquery in the body of the array form of replicate_ddl an alias.
+-- PostgreSQL 15 requires one, and the body created by earlier releases fails
+-- there with "subquery in FROM must have an alias" on every call.
+CREATE OR REPLACE FUNCTION spock.replicate_ddl(command text[],
+									replication_sets text[] DEFAULT '{ddl_sql}',
+									search_path text DEFAULT current_setting('search_path'),
+									role text DEFAULT CURRENT_USER)
+RETURNS SETOF boolean STRICT VOLATILE LANGUAGE sql AS
+    'SELECT spock.replicate_ddl(cmd, $2, $3, $4) FROM (SELECT unnest(command) cmd) AS c';
+
 DROP VIEW IF EXISTS spock.lag_tracker;
 DROP TABLE IF EXISTS spock.progress;
 

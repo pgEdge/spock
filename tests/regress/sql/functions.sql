@@ -331,3 +331,25 @@ DROP TABLE spoc152_1, spoc152_2, spoc152_3, spoc152_4, spoc152_5 CASCADE;
 
 RESET spock.enable_ddl_replication;
 RESET spock.include_ddl_repset;
+
+-- The array form of replicate_ddl queues each command in turn
+SELECT spock.replicate_ddl(ARRAY[
+	'CREATE TABLE public.replicate_ddl_array_1 (id integer PRIMARY KEY)',
+	'CREATE TABLE public.replicate_ddl_array_2 (id integer PRIMARY KEY)']);
+SELECT spock.wait_slot_confirm_lsn(NULL, NULL);
+
+\c :subscriber_dsn
+SELECT relname FROM pg_class
+WHERE relname LIKE 'replicate_ddl_array_%' AND relkind = 'r'
+ORDER BY relname COLLATE "C";
+
+\c :provider_dsn
+SELECT spock.replicate_ddl(ARRAY[
+	'DROP TABLE public.replicate_ddl_array_1',
+	'DROP TABLE public.replicate_ddl_array_2']);
+SELECT spock.wait_slot_confirm_lsn(NULL, NULL);
+
+\c :subscriber_dsn
+SELECT relname FROM pg_class
+WHERE relname LIKE 'replicate_ddl_array_%' AND relkind = 'r'
+ORDER BY relname COLLATE "C";
