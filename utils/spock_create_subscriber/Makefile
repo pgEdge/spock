@@ -3,7 +3,9 @@ PG_CONFIG ?= pg_config
 PROGRAM = spock_create_subscriber
 
 PG_CPPFLAGS = -I../../include -I$(shell $(PG_CONFIG) --includedir)
-PG_LDFLAGS = -lpq -L$(shell $(PG_CONFIG) --libdir)
+# libpgcommon.a and libpgport.a live in pkglibdir, which is not the libdir on
+# Debian-style layouts
+PG_LDFLAGS = -lpq -L$(shell $(PG_CONFIG) --libdir) -L$(shell $(PG_CONFIG) --pkglibdir)
 
 # the symlink rule below must not become the default goal
 .DEFAULT_GOAL := all
