@@ -82,6 +82,8 @@ extern PGDLLEXPORT void replication_set_remove_seq(Oid setid, Oid reloid,
 												   bool from_drop);
 
 extern List *get_table_replication_sets(Oid nodeid, Oid reloid);
+extern List *get_table_replication_sets_ext(Oid nodeid, Oid reloid,
+											bool *has_filters);
 extern List *get_seq_replication_sets(Oid nodeid, Oid seqoid);
 
 extern SpockRepSet *replication_set_from_tuple(HeapTuple tuple);

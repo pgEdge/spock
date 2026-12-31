@@ -1,6 +1,6 @@
 use strict;
 use warnings;
-use Test::More tests => 40;
+use Test::More tests => 53;
 use lib '.';
 use SpockTest qw(create_cluster destroy_cluster system_or_bail psql_or_bail
                  scalar_query get_test_config);
@@ -233,5 +233,39 @@ for my $identity (qw(FULL NOTHING)) {
     is($warnings, 1, "$identity warns once for a custom update/delete set");
     is(repsets_for($table), 'default_insert_only', "$identity keeps custom table inserts");
 }
+
+# AutoDDL cannot transfer a restriction to a shared, unfiltered set.
+for my $case (
+    ['ri_filtered', 'spoc539_full', "row_filter := 'id < 100'", 'REPLICA IDENTITY FULL'],
+    ['ri_columns', 'default', "columns := ARRAY['id']", 'REPLICA IDENTITY NOTHING'],
+    ['ri_mixed', 'spoc539_full', "row_filter := 'id < 100'", 'REPLICA IDENTITY NOTHING', 'spoc539_insonly'],
+    ['ri_drop_pk', 'spoc539_full', "row_filter := 'id < 100'", 'DROP CONSTRAINT ri_drop_pk_pkey'],
+) {
+    my ($table, $set, $filter, $alter, $other_set) = @$case;
+    psql_or_bail(1, "CREATE TABLE $table (id int PRIMARY KEY, payload text)");
+    psql_or_bail(1, "SELECT spock.repset_remove_table('default', '$table')");
+    psql_or_bail(1, "SELECT spock.repset_add_table('$set', '$table', $filter)");
+    if (defined $other_set) {
+        psql_or_bail(1, "SELECT spock.repset_add_table('$other_set', '$table')");
+    }
+
+    my $before = repsets_for($table);
+    my $cmd = qq{$pg_bin/psql -X -p $node_port -d $dbname }
+            . qq{-c "ALTER TABLE $table $alter" 2>&1};
+    my $output = `$cmd`;
+    like($output, qr/ERROR:.*cannot automatically move filtered table/,
+         "$table refuses $alter with a replication filter");
+    is(repsets_for($table), $before, "$table preserves membership");
+    is(scalar_query(1, "SELECT relreplident = 'd' AND EXISTS "
+                      . "(SELECT FROM pg_index WHERE indrelid = c.oid AND indisprimary) "
+                      . "FROM pg_class c WHERE c.oid = '$table'::regclass"),
+       't', "$table retains its primary key and default identity");
+}
+
+psql_or_bail(1, "CREATE TABLE ri_sticky (id int PRIMARY KEY)");
+psql_or_bail(1, "SELECT spock.repset_remove_table('default', 'ri_sticky')");
+psql_or_bail(1, "SELECT spock.repset_add_table('spoc539_insonly', 'ri_sticky', row_filter := 'id < 100')");
+psql_or_bail(1, "ALTER TABLE ri_sticky REPLICA IDENTITY FULL");
+is(repsets_for('ri_sticky'), 'spoc539_insonly', 'a filtered insert-only membership needs no move');
 
 destroy_cluster();

@@ -63,7 +63,7 @@ static AlterPkRiChange classify_alter_pkri_change(AlterTableStmt *atstmt,
 												  Relation targetrel);
 static void classify_repset_membership(Oid nodeid, Oid reloid,
 									   bool *in_any_upd_del,
-									   bool *in_any_custom);
+									   bool *in_any_custom, bool *has_filters);
 
 /*
  * spock_autoddl_process
@@ -394,6 +394,7 @@ extract_ddl_target(Node *parsetree, Oid stmt_userid, RangeVar **relation,
  * Decision tree:
  *	- UNLOGGED/TEMP	-> evict from every repset, done.
  *	- ALTER with no PK/RI change -> leave membership alone (sticky).
+ *	- Refuse automatic fallback to default_insert_only for filtered tables.
  *	- ALTER that adds/drops PK on a table in a custom repset:
  *		- PK dropped + custom repset replicates UPD/DEL: WARNING, fall through
  *		  and move to default_insert_only (replication would break otherwise).
@@ -449,7 +450,8 @@ apply_repset_policy_for_reloid(SpockLocalNode *node, Oid reloid,
 	 *	PKRI_UNCHANGED	- leave membership entirely alone.
 	 *	PKRI_DROPPED	- any UPD/DEL repset (default or custom) now has a
 	 *					  table without a PK/RI and would produce broken
-	 *					  replication. Emit WARNING when a custom membership
+	 *					  replication. Reject the change for filtered tables.
+	 *					  Otherwise emit WARNING when a custom membership
 	 *					  is affected, then fall through and let the routing
 	 *					  block evict from UPD/DEL repsets and place the
 	 *					  table in default_insert_only. If the table is only
@@ -465,6 +467,7 @@ apply_repset_policy_for_reloid(SpockLocalNode *node, Oid reloid,
 	{
 		AlterPkRiChange pkchange;
 		bool		in_any_upd_del;
+		bool		has_filters;
 
 		pkchange = classify_alter_pkri_change(atstmt, targetrel);
 
@@ -475,12 +478,21 @@ apply_repset_policy_for_reloid(SpockLocalNode *node, Oid reloid,
 		}
 
 		classify_repset_membership(node->node->id, reloid,
-								   &in_any_upd_del, &in_any_custom);
+								   &in_any_upd_del, &in_any_custom, &has_filters);
 
 		if (pkchange == PKRI_DROPPED)
 		{
 			if (in_any_upd_del)
 			{
+				/* The fallback adds the table without a filter. */
+				if (has_filters)
+					ereport(ERROR,
+							(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+							 errmsg("cannot automatically move filtered table \"%s\" to replication set \"%s\"",
+									RelationGetRelationName(targetrel), DEFAULT_INSONLY_REPSET_NAME),
+							 errdetail("The automatic move would not preserve row filters or column lists."),
+							 errhint("Move the table to an insert-only replication set with the required filters before changing its replica identity.")));
+
 				/*
 				 * One or more UPD/DEL memberships need the now-missing PK/RI.
 				 * Loud-warn only when a custom membership is in play, since
@@ -688,16 +700,14 @@ classify_alter_pkri_change(AlterTableStmt *atstmt, Relation targetrel)
  *	in_any_custom	- true if the table is in at least one user-defined
  *					  (non-default) repset. Signals that ALTER stickiness
  *					  should respect the operator's manual placement.
- *
- * Combining both questions into one walk avoids re-fetching the membership
- * list in the stickiness path.
+ *	has_filters		- true if any membership restricts rows or columns.
  */
 static void
 classify_repset_membership(Oid nodeid, Oid reloid,
 						   bool *in_any_upd_del,
-						   bool *in_any_custom)
+						   bool *in_any_custom, bool *has_filters)
 {
-	List	   *repsets = get_table_replication_sets(nodeid, reloid);
+	List	   *repsets = get_table_replication_sets_ext(nodeid, reloid, has_filters);
 	ListCell   *lc;
 
 	*in_any_upd_del = false;

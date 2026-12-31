@@ -39,7 +39,9 @@ since 6.0.0-beta.2 and will be removed at general availability.  The
   *Zodan* in the 6.0.0 notes.
 * AutoDDL now keeps inserts replicating when a table with a primary key
   switches to `REPLICA IDENTITY FULL` or `NOTHING`.  It warns when updates
-  and deletes can no longer be replicated.
+  and deletes can no longer be replicated.  If a move to
+  `default_insert_only` would be needed and the table has a row filter or
+  column list, AutoDDL rejects the change so the restrictions stay in place.
 * The role in a subscription's provider DSN, if it is not a superuser, now
   also needs `SELECT` on `spock.local_sync_status` on the provider.  See
   *Upgrading* in the 6.0.0 notes.

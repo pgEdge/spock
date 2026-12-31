@@ -599,6 +599,13 @@ get_table_replication_row(Oid repsetid, Oid reloid,
 List *
 get_table_replication_sets(Oid nodeid, Oid reloid)
 {
+	return get_table_replication_sets_ext(nodeid, reloid, NULL);
+}
+
+/* Check for row filters and column lists without decoding either value. */
+List *
+get_table_replication_sets_ext(Oid nodeid, Oid reloid, bool *has_filters)
+{
 	RangeVar   *rv;
 	Oid			relid;
 	Relation	rel;
@@ -608,6 +615,9 @@ get_table_replication_sets(Oid nodeid, Oid reloid)
 	List	   *replication_sets = NIL;
 
 	Assert(IsTransactionState());
+
+	if (has_filters)
+		*has_filters = false;
 
 	rv = makeRangeVar(EXTENSION_NAME, CATALOG_REPSET_TABLE, -1);
 	relid = RangeVarGetRelid(rv, RowExclusiveLock, true);
@@ -639,6 +649,11 @@ get_table_replication_sets(Oid nodeid, Oid reloid)
 
 		if (repset->nodeid != nodeid)
 			continue;
+
+		if (has_filters && !*has_filters &&
+			(!heap_attisnull(tuple, Anum_repset_table_att_list, RelationGetDescr(rel)) ||
+			 !heap_attisnull(tuple, Anum_repset_table_row_filter, RelationGetDescr(rel))))
+			*has_filters = true;
 
 		replication_sets = lappend(replication_sets, repset);
 	}
