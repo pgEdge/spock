@@ -74,6 +74,7 @@
 #include "utils/snapmgr.h"
 /* PG19 no longer pulls wait_event.h in via pgstat.h; include it explicitly */
 #include "utils/wait_event.h"
+#include "replication/slot.h"
 #include "replication/syncrep.h"
 #include "replication/walsender_private.h"
 
@@ -260,11 +261,11 @@ TransactionId remote_xid;
 /*
  * Per-transaction feedback hold for the synchronous-replica path.
  *
- * When a local synchronous standby is configured (synchronous_standby_names
- * is set), we cannot report a remote commit LSN back to the publisher until
- * the corresponding local commit has been flushed on that sync standby --
- * otherwise the publisher could advance its slot past changes that a
- * fail-over of THIS node has not yet preserved.
+ * When a local physical synchronous standby is configured (see
+ * sync_standby_configured()), we cannot report a remote commit LSN back to
+ * the publisher until the corresponding local commit has been flushed on that
+ * sync standby -- otherwise the publisher could advance its slot past changes
+ * that a fail-over of THIS node has not yet preserved.
  *
  * The two LSNs are not interchangeable:
  *   - local_commit_lsn  is the subscriber's XactLastCommitEnd, used ONLY to
@@ -296,6 +297,71 @@ typedef struct RemoteSyncPosition
  * case of Synchronous replica is attached
  */
 static dlist_head sync_replica_lsn = DLIST_STATIC_INIT(sync_replica_lsn);
+
+/*
+ * Is there a logical replication slot with this name?  A Spock subscription
+ * connects with the name of its slot as application_name, so such a name in
+ * synchronous_standby_names is a subscriber of this node, connected or not.
+ */
+static bool
+is_logical_slot_name(const char *name)
+{
+	bool		found = false;
+	int			i;
+
+	LWLockAcquire(ReplicationSlotControlLock, LW_SHARED);
+	for (i = 0; i < max_replication_slots; i++)
+	{
+		ReplicationSlot *slot = &ReplicationSlotCtl->replication_slots[i];
+
+		if (slot->in_use && SlotIsLogical(slot) &&
+			pg_strcasecmp(NameStr(slot->data.name), name) == 0)
+		{
+			found = true;
+			break;
+		}
+	}
+	LWLockRelease(ReplicationSlotControlLock);
+
+	return found;
+}
+
+/*
+ * Does synchronous_standby_names name a physical standby?
+ *
+ * Holds protect a failover of this node to its physical standby.  When only
+ * subscribers of this node are named there is none, and two nodes that name
+ * each other's subscription would wait for each other's feedback forever.  A
+ * physical standby that is down still counts, and so does a wildcard, which
+ * can match one.
+ */
+static bool
+sync_standby_configured(void)
+{
+	const char *member;
+	int			i;
+
+	if (!(WalSndCtl->sync_standbys_status & SYNC_STANDBY_DEFINED))
+		return false;
+
+	/*
+	 * This process may not have loaded the setting that the checkpointer
+	 * has.  Keep the holds until it does.
+	 */
+	if (SyncRepConfig == NULL)
+		return true;
+
+	/* member_names holds nmembers null-terminated names back to back */
+	member = SyncRepConfig->member_names;
+	for (i = 0; i < SyncRepConfig->nmembers; i++)
+	{
+		if (strcmp(member, "*") == 0 || !is_logical_slot_name(member))
+			return true;
+		member += strlen(member) + 1;
+	}
+
+	return false;
+}
 
 /*
  * We enable skipping all data modification changes (INSERT, UPDATE, etc.) for
@@ -1366,7 +1432,7 @@ handle_commit(StringInfo s)
 		if (replorigin_session_origin_lsn == end_lsn)
 			log_origin_progress(end_lsn);
 
-		if (WalSndCtl->sync_standbys_status & SYNC_STANDBY_DEFINED)
+		if (sync_standby_configured())
 			append_feedback_position(XactLastCommitEnd, end_lsn);
 
 		remoteTransactionStopTimestamp = 0;
@@ -3263,7 +3329,7 @@ queue_startup_sync_hold(XLogRecPtr remote_startpos)
 	RemoteSyncPosition *syncpos;
 	MemoryContext oldctx;
 
-	if (!(WalSndCtl->sync_standbys_status & SYNC_STANDBY_DEFINED) ||
+	if (!sync_standby_configured() ||
 		remote_startpos == InvalidXLogRecPtr)
 		return;
 
@@ -3358,7 +3424,7 @@ send_feedback(PGconn *conn, XLogRecPtr recvpos, int64 now, bool force)
 	XLogRecPtr	flushpos;
 	bool		sync_defined;
 
-	sync_defined = (WalSndCtl->sync_standbys_status & SYNC_STANDBY_DEFINED) != 0;
+	sync_defined = sync_standby_configured();
 
 	/*
 	 * If a synchronous replica is attached, release the holds whose local
@@ -3655,7 +3721,7 @@ stream_replay:
 			if ((rc & WL_TIMEOUT) &&
 				!in_remote_transaction &&
 				!dlist_is_empty(&sync_replica_lsn) &&
-				(WalSndCtl->sync_standbys_status & SYNC_STANDBY_DEFINED) &&
+				sync_standby_configured() &&
 				(!MyApplyWorker->use_try_block ||
 				 exception_behaviour == DISCARD))
 				send_feedback(applyconn, last_received, GetCurrentTimestamp(),
