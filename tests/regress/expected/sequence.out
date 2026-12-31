@@ -79,3 +79,8 @@ SELECT set_reloid FROM spock.replication_set_table
 ------------
 (0 rows)
 
+-- A relation that is not a sequence is refused.
+CREATE TABLE seq_not_seq (id int PRIMARY KEY);
+SELECT * FROM spock.repset_add_seq('stress_seq', 'seq_not_seq');
+ERROR:  "seq_not_seq" is not a sequence
+DROP TABLE seq_not_seq;

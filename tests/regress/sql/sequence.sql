@@ -43,3 +43,8 @@ SELECT set_seqoid FROM spock.replication_set_seq
 	WHERE set_seqoid::text LIKE 'seq_part.%';
 SELECT set_reloid FROM spock.replication_set_table
 	WHERE set_reloid::text LIKE 'seq_part.%';
+
+-- A relation that is not a sequence is refused.
+CREATE TABLE seq_not_seq (id int PRIMARY KEY);
+SELECT * FROM spock.repset_add_seq('stress_seq', 'seq_not_seq');
+DROP TABLE seq_not_seq;

@@ -1286,6 +1286,13 @@ replication_set_add_seq(Oid setid, Oid seqoid)
 	else
 		targetrel = table_open(seqoid, NoLock);
 
+	/* The state record below reads the relation as a sequence. */
+	if (targetrel->rd_rel->relkind != RELKIND_SEQUENCE)
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("\"%s\" is not a sequence",
+						RelationGetRelationName(targetrel))));
+
 	/* UNLOGGED and TEMP relations cannot be part of replication set. */
 	if (!RelationNeedsWAL(targetrel))
 		ereport(ERROR,
