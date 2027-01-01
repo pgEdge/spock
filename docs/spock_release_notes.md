@@ -121,6 +121,14 @@ see *Upgrading* below before running `ALTER EXTENSION spock UPDATE`.
 * **Reserved schemas and extensions are configurable** — a new
   `spock.reserved_object` catalog controls which schemas and extensions are
   left out of structure sync, replication sets and DDL replication.
+* **Generic apply-side hook** — `spock_before_apply_hook` is called at the
+  start of the apply-side `INSERT`, `UPDATE` and `DELETE` paths, before any
+  row lookup or conflict resolution.  It defaults to a no-op; an extension
+  (for example `spock_timescaledb`) installs its own function through
+  `find_rendezvous_variable("spock_before_apply_hook")` so it never links
+  against Spock internals.  With no extension installed the cost is a
+  single NULL check per applied change.  See *Apply-side hook* in
+  `docs/configuring.md`.
 * **Mixed-version node addition** — Zodan `add_node` can add a 6.0.0 node
   to a cluster of 5.0.9 or later nodes.
 * **Large object replication** — tables of the lolor extension can join a

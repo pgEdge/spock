@@ -55,7 +55,6 @@ extern int	spock_read_retry_count;
 extern bool check_all_uc_indexes;
 extern bool non_conflicting_inserts;
 extern bool spock_enable_quiet_mode;
-extern bool spock_timescaledb_decompress_on_apply;
 extern int	log_origin_change;
 extern int	spock_apply_idle_timeout;
 extern int	spock_log_verbosity;
@@ -113,6 +112,19 @@ typedef enum SpockApplyChangeLogging
 	((spock_log_verbosity >= SPOCK_LOG_VERBOSITY_DEBUG1) ? LOG : DEBUG1)
 #define SPOCK_DEBUG2 \
 	((spock_log_verbosity >= SPOCK_LOG_VERBOSITY_DEBUG2) ? LOG : DEBUG2)
+
+/*
+ * Generic apply-side hook.
+ *
+ * Spock calls it at the start of the apply-side INSERT, UPDATE and DELETE
+ * paths, before any row lookup or conflict resolution.  It defaults to a
+ * no-op; an extension (for example spock_timescaledb) can install its own
+ * function through find_rendezvous_variable("spock_before_apply_hook") so
+ * it never links against Spock internals.
+ */
+typedef void (*spock_before_apply_hook_type) (Relation rel, CmdType operation);
+
+extern spock_before_apply_hook_type spock_before_apply_hook;
 
 extern char *shorten_hash(const char *str, int maxlen);
 extern void gen_slot_name(Name slot_name, char *dbname,

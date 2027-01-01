@@ -60,7 +60,7 @@ all: spock.control
 # -----------------------------------------------------------------------------
 # Regression tests
 # -----------------------------------------------------------------------------
-REGRESS = preseed infofuncs init_fail init preseed_check basic monitor conflict_secondary_unique \
+REGRESS = preseed infofuncs init_fail init preseed_check basic apply_hook monitor conflict_secondary_unique \
 		  excluded_schema conflict_stat \
 		  toasted replication_set exception_row_capture wire_tuple_sanity \
 		  matview bidirectional primary_key \
@@ -146,6 +146,16 @@ regresscheck:
 	    $(REGRESS)
 
 check: install regresscheck
+
+# Earlier builds installed direct 5.0.x to 6.0.0 upgrade scripts.  Every
+# 5.0.x node must update through 5.1.0, but PostgreSQL prefers the shortest
+# path, so a leftover one would skip that step.  No 5.0.x to 6.0.0 script
+# ships any more, so install removes all of them.
+install: remove-obsolete-scripts
+
+.PHONY: remove-obsolete-scripts
+remove-obsolete-scripts:
+	rm -f '$(DESTDIR)$(datadir)/$(datamoduledir)/'$(EXTENSION)--5.0.*--6.0.0.sql
 
 # runs TAP tests
 
