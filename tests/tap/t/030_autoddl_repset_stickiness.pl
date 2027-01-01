@@ -1,6 +1,6 @@
 use strict;
 use warnings;
-use Test::More tests => 29;
+use Test::More tests => 53;
 use lib '.';
 use SpockTest qw(create_cluster destroy_cluster system_or_bail psql_or_bail
                  scalar_query get_test_config);
@@ -186,17 +186,12 @@ is(repsets_for('spoc539_t10'), 'default',
 # rd_pkindex=invalid AND rd_replidindex=invalid → post_has_pk_or_ri=false →
 # AT_DropConstraint → PKRI_DROPPED → spurious WARNING + eviction.
 # -----------------------------------------------------------------------------
-# Setup: create with PK (rd_replidindex valid), move to custom repset, then
-# set REPLICA IDENTITY FULL (sticky path fires — in_any_custom=true — so the
-# standard routing is never reached and the table stays in spoc539_full), then
-# drop the PK (post_has_pk_or_ri=true due to RI_FULL → PKRI_UNCHANGED → sticky).
-# After all that, the table is in spoc539_full with RI_FULL and no PK.
+# Simulate a pre-existing FULL membership without invoking AutoDDL routing.
 psql_or_bail(1, "CREATE TABLE spoc539_t11 (id int PRIMARY KEY, a text, " .
                 "CONSTRAINT spoc539_t11_a UNIQUE (a))");
 psql_or_bail(1, "SELECT spock.repset_remove_table('default', 'spoc539_t11')");
 psql_or_bail(1, "SELECT spock.repset_add_table('spoc539_full', 'spoc539_t11')");
-psql_or_bail(1, "ALTER TABLE spoc539_t11 REPLICA IDENTITY FULL");
-psql_or_bail(1, "ALTER TABLE spoc539_t11 DROP CONSTRAINT spoc539_t11_pkey");
+psql_or_bail(1, "SET spock.include_ddl_repset = off; ALTER TABLE spoc539_t11 REPLICA IDENTITY FULL; ALTER TABLE spoc539_t11 DROP CONSTRAINT spoc539_t11_pkey");
 my $t11_cmd = qq{$pg_bin/psql -X -p $node_port -d $dbname }
             . qq{-c "ALTER TABLE spoc539_t11 DROP CONSTRAINT spoc539_t11_a" 2>&1};
 my $t11_output = `$t11_cmd`;
@@ -205,5 +200,72 @@ unlike($t11_output, qr/WARNING/i,
        'T11: REPLICA_IDENTITY_FULL table: no WARNING on unrelated constraint drop');
 is(repsets_for('spoc539_t11'), 'spoc539_full',
    'T11: REPLICA_IDENTITY_FULL table: custom membership unchanged after constraint drop');
+
+# A primary key is not the replica identity under FULL or NOTHING.
+psql_or_bail(1, "CREATE TABLE ri_first_pk (id int PRIMARY KEY)");
+for my $identity (qw(FULL NOTHING)) {
+    my $cmd = qq{$pg_bin/psql -X -p $node_port -d $dbname }
+            . qq{-c "ALTER TABLE ri_first_pk REPLICA IDENTITY $identity" 2>&1};
+    my $output = `$cmd`;
+    BAIL_OUT("ALTER TABLE failed: $output") if ($? >> 8) != 0;
+    like($output, qr/WARNING:.*updates and deletes will not be replicated/,
+         "$identity warns about lost update and delete replication");
+    is(repsets_for('ri_first_pk'), 'default_insert_only', "$identity keeps inserts");
+    psql_or_bail(1, "ALTER TABLE ri_first_pk REPLICA IDENTITY DEFAULT");
+    is(repsets_for('ri_first_pk'), 'default', 'DEFAULT restores full replication');
+}
+
+psql_or_bail(1, "CREATE TABLE pk_after_full (id int)");
+psql_or_bail(1, "ALTER TABLE pk_after_full REPLICA IDENTITY FULL");
+psql_or_bail(1, "ALTER TABLE pk_after_full ADD PRIMARY KEY (id)");
+is(repsets_for('pk_after_full'), 'default_insert_only', 'adding a PK after FULL keeps inserts');
+
+for my $identity (qw(FULL NOTHING)) {
+    my $table = 'ri_custom_' . lc $identity;
+    psql_or_bail(1, "CREATE TABLE $table (id int PRIMARY KEY)");
+    psql_or_bail(1, "SELECT spock.repset_remove_table('default', '$table')");
+    psql_or_bail(1, "SELECT spock.repset_add_table('spoc539_full', '$table')");
+    my $cmd = qq{$pg_bin/psql -X -p $node_port -d $dbname }
+            . qq{-c "ALTER TABLE $table REPLICA IDENTITY $identity" 2>&1};
+    my $output = `$cmd`;
+    BAIL_OUT("ALTER TABLE failed: $output") if ($? >> 8) != 0;
+    my $warnings = () = $output =~ /WARNING:/g;
+    is($warnings, 1, "$identity warns once for a custom update/delete set");
+    is(repsets_for($table), 'default_insert_only', "$identity keeps custom table inserts");
+}
+
+# AutoDDL cannot transfer a restriction to a shared, unfiltered set.
+for my $case (
+    ['ri_filtered', 'spoc539_full', "row_filter := 'id < 100'", 'REPLICA IDENTITY FULL'],
+    ['ri_columns', 'default', "columns := ARRAY['id']", 'REPLICA IDENTITY NOTHING'],
+    ['ri_mixed', 'spoc539_full', "row_filter := 'id < 100'", 'REPLICA IDENTITY NOTHING', 'spoc539_insonly'],
+    ['ri_drop_pk', 'spoc539_full', "row_filter := 'id < 100'", 'DROP CONSTRAINT ri_drop_pk_pkey'],
+) {
+    my ($table, $set, $filter, $alter, $other_set) = @$case;
+    psql_or_bail(1, "CREATE TABLE $table (id int PRIMARY KEY, payload text)");
+    psql_or_bail(1, "SELECT spock.repset_remove_table('default', '$table')");
+    psql_or_bail(1, "SELECT spock.repset_add_table('$set', '$table', $filter)");
+    if (defined $other_set) {
+        psql_or_bail(1, "SELECT spock.repset_add_table('$other_set', '$table')");
+    }
+
+    my $before = repsets_for($table);
+    my $cmd = qq{$pg_bin/psql -X -p $node_port -d $dbname }
+            . qq{-c "ALTER TABLE $table $alter" 2>&1};
+    my $output = `$cmd`;
+    like($output, qr/ERROR:.*cannot automatically move filtered table/,
+         "$table refuses $alter with a replication filter");
+    is(repsets_for($table), $before, "$table preserves membership");
+    is(scalar_query(1, "SELECT relreplident = 'd' AND EXISTS "
+                      . "(SELECT FROM pg_index WHERE indrelid = c.oid AND indisprimary) "
+                      . "FROM pg_class c WHERE c.oid = '$table'::regclass"),
+       't', "$table retains its primary key and default identity");
+}
+
+psql_or_bail(1, "CREATE TABLE ri_sticky (id int PRIMARY KEY)");
+psql_or_bail(1, "SELECT spock.repset_remove_table('default', 'ri_sticky')");
+psql_or_bail(1, "SELECT spock.repset_add_table('spoc539_insonly', 'ri_sticky', row_filter := 'id < 100')");
+psql_or_bail(1, "ALTER TABLE ri_sticky REPLICA IDENTITY FULL");
+is(repsets_for('ri_sticky'), 'spoc539_insonly', 'a filtered insert-only membership needs no move');
 
 destroy_cluster();
