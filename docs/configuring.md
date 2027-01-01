@@ -770,6 +770,31 @@ be stored into the Spock channel statistic. This option can only be set when
 the postmaster starts.  The parameter accepts values from `-1` to `INT_MAX`
 (the default is `-1`).
 
+### `spock_before_apply_hook`
+
+Spock exposes a generic apply-side hook, `spock_before_apply_hook`, for
+extensions that need to react before a replicated change is applied.  It is
+called at the start of the apply-side `INSERT`, `UPDATE` and `DELETE` paths,
+before any row lookup or conflict resolution, with the target relation and
+the command type:
+
+```c
+typedef void (*spock_before_apply_hook_type) (Relation rel, CmdType operation);
+```
+
+The hook defaults to a no-op, so Spock's behavior is unchanged unless an
+extension installs its own function.  An extension finds the hook through
+`find_rendezvous_variable("spock_before_apply_hook")` and assigns to it, so it
+never links against Spock internals.  A typical loader line is:
+
+```ini
+shared_preload_libraries = 'spock,timescaledb,spock_timescaledb'
+```
+
+With no extension installed, the hook is a single NULL check per applied
+change; there is no catalog lookup, no SPI connect, and no probe on the hot
+path.
+
 ### `spock.temp_directory`
 
 `spock.temp_directory` defines the system path where temporary files needed

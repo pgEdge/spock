@@ -1222,6 +1222,10 @@ spock_apply_heap_insert(SpockRelation *rel, SpockTupleData *newtup)
 	int			attempt;
 	Oid			idxused;
 
+	/* Generic apply-side hook; no-op unless an extension installs one. */
+	if (spock_before_apply_hook)
+		spock_before_apply_hook(rel->rel, CMD_INSERT);
+
 	/* Initialize the executor state. */
 	edata = create_edata_for_relation(rel);
 	estate = edata->estate;
@@ -1439,6 +1443,10 @@ spock_apply_heap_update(SpockRelation *rel, SpockTupleData *oldtup,
 	int			retry;
 	Oid			idxused;
 
+	/* Generic apply-side hook; no-op unless an extension installs one. */
+	if (spock_before_apply_hook)
+		spock_before_apply_hook(rel->rel, CMD_UPDATE);
+
 	/* Initialize the executor state. */
 	edata = create_edata_for_relation(rel);
 	estate = edata->estate;
@@ -1561,6 +1569,10 @@ spock_apply_heap_delete(SpockRelation *rel, SpockTupleData *oldtup)
 	bool		found;
 	bool		clear_localslot = false;
 	int			retry;
+
+	/* Generic apply-side hook; no-op unless an extension installs one. */
+	if (spock_before_apply_hook)
+		spock_before_apply_hook(rel->rel, CMD_DELETE);
 
 	/* Initialize the executor state. */
 	edata = create_edata_for_relation(rel);

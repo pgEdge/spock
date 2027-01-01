@@ -184,6 +184,7 @@ int			spock_read_retry_count = 5; /* heap update/delete: retries when
 bool		check_all_uc_indexes = false;
 bool		non_conflicting_inserts = false;
 bool		spock_enable_quiet_mode = false;
+spock_before_apply_hook_type spock_before_apply_hook = NULL;
 int			log_origin_change = SPOCK_ORIGIN_NONE;
 int			spock_apply_idle_timeout = 300;
 int			spock_log_verbosity = SPOCK_LOG_VERBOSITY_NORMAL;
