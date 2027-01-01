@@ -51,6 +51,8 @@ The following user functions are available via the Spock extension:
 | spock.get_events | Returns the recent events of the node; the source of the `spock.events` view. |
 | spock.get_monitor_summary | Returns capacity and usage of the spock shared memory structures. |
 | spock.get_pending_exceptions | Returns the transactions apply workers are retrying under exception handling. |
+| [spock.replay_exception](functions/spock_replay_exception.md) | Re-applies the row changes logged in `spock.exception_log` for one table, in commit order; skips changes a newer local row already supersedes. |
+| [spock.replay_set_origin](functions/spock_replay_set_origin.md) | Attaches the session replication origin used by `spock.replay_exception` (superuser); pass 0 to restore. |
 | spock.get_system_info | Returns host, operating system and version information of the node. |
 | spock.get_slot_groups | Returns the slot groups with attached walsenders. |
 | spock.get_subscription_stats | Returns the conflict counters of a subscription (PostgreSQL 18 and later). |

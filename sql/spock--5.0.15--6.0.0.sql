@@ -1567,3 +1567,292 @@ GRANT SELECT ON spock.settings, spock.system_status, spock.worker_status,
     spock.subscription_status, spock.peer_status,
     spock.replication_set_status, spock.slot_status, spock.node_status
     TO pg_monitor;
+
+-- ----------------------------------------------------------------------
+-- Exception replay
+--
+-- spock.replay_exception(table_name, dry_run) re-applies the row changes
+-- stored in spock.exception_log for one table, in commit order:
+--
+--   INSERT  -> upsert on the target's primary key (idempotent; a row that
+--              already arrived is updated in place, not duplicated)
+--   UPDATE  -> upsert on the primary key.  The "did not find row to be
+--              updated" exceptions store only the new row (remote_old_tup
+--              is empty), so the row is located through its primary key.
+--   DELETE  -> delete using the replica-identity columns stored in
+--              remote_old_tup.
+--
+-- A change is replayed only if it is still the newest known version of the
+-- row: when track_commit_timestamp is on and the local row committed after
+-- the stored change, the replay is reported as skipped-local-newer and the
+-- local row is left untouched (the log entry is kept for manual
+-- resolution).  If the target is a compressed TimescaleDB chunk it is
+-- decompressed first.
+--
+-- Writes are stamped with the exception's remote_origin via
+-- spock.replay_set_origin() so they are not echoed back to the node they
+-- came from.  The origin stays attached through the commit, so
+-- pg_xact_commit_timestamp_origin() attributes the replayed row to the
+-- remote change; the session's previous origin is restored afterwards (and
+-- on timeout or cancel).  Applied rows are removed from
+-- spock.exception_log; skipped and failed rows are kept.  DDL exceptions
+-- are never replayed, and one call replays one table's rows: a discarded
+-- multi-table transaction is recovered table by table, not atomically.
+-- ----------------------------------------------------------------------
+CREATE FUNCTION spock.replay_set_origin(origin oid)
+RETURNS oid
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'spock_replay_set_origin';
+COMMENT ON FUNCTION spock.replay_set_origin(oid)
+	IS 'attach the session replication origin for exception replay; spock.replay_exception() stamps replayed rows with the remote origin; pass 0 to restore';
+
+CREATE FUNCTION spock.replay_exception(
+    table_name text,
+    dry_run boolean DEFAULT false)
+RETURNS TABLE (
+    remote_commit_ts timestamptz,
+    command_counter  integer,
+    operation        text,
+    status           text,
+    detail           text)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_relid      oid;
+    v_nspname    name;
+    v_fullrel    text;
+    v_rec        record;
+    v_cols       text[];
+    v_vals       text[];
+    v_setlist    text;
+    v_collist    text;
+    v_vallist    text;
+    v_conflict   text;
+    v_lookup     text;
+    v_local_ts   timestamptz;
+    v_upsert     text;
+BEGIN
+    -- Resolve the relation.  The exception handler stores the bare relation
+    -- name (for hypertable chunks the chunk name under _timescaledb_internal).
+    IF position('.' in table_name) > 0 THEN
+        SELECT c.oid, n.nspname INTO STRICT v_relid, v_nspname
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = split_part(table_name, '.', 1)
+          AND c.relname = split_part(table_name, '.', 2);
+    ELSE
+        SELECT c.oid, n.nspname INTO STRICT v_relid, v_nspname
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE c.relname = table_name
+          AND n.nspname NOT IN ('pg_catalog','information_schema')
+        ORDER BY (n.nspname = 'public') DESC, n.nspname
+        LIMIT 1;
+    END IF;
+
+    v_fullrel := format('%I.%I', v_nspname,
+        (SELECT c.relname FROM pg_class c WHERE c.oid = v_relid));
+
+    FOR v_rec IN
+        SELECT e.ctid, e.remote_origin, e.remote_commit_ts, e.command_counter,
+               e.operation, e.remote_old_tup, e.remote_new_tup
+        FROM spock.exception_log e
+        WHERE e.table_name = (SELECT relname FROM pg_class WHERE oid = v_relid)
+          AND (e.table_schema = v_nspname OR e.table_schema IS NULL)
+        ORDER BY e.remote_commit_ts, e.command_counter
+    LOOP
+        replay_exception.remote_commit_ts := v_rec.remote_commit_ts;
+        replay_exception.command_counter  := v_rec.command_counter;
+        replay_exception.operation        := v_rec.operation;
+
+        IF dry_run THEN
+            replay_exception.status := 'skipped';
+            replay_exception.detail := 'dry run';
+            RETURN NEXT;
+            CONTINUE;
+        END IF;
+
+        IF v_rec.operation = 'DDL' THEN
+            replay_exception.status := 'skipped';
+            replay_exception.detail := 'DDL exceptions are not replayed';
+            RETURN NEXT;
+            CONTINUE;
+        END IF;
+
+        BEGIN
+            -- Decompress the target chunk if it is compressed (no-op otherwise).
+            BEGIN
+                PERFORM public.decompress_chunk(v_relid, true);
+            EXCEPTION WHEN OTHERS THEN
+                NULL;  -- not a chunk / already uncompressed
+            END;
+
+            -- Upserts and row lookups are keyed on the target's primary key.
+            SELECT string_agg(quote_ident(a.attname), ', ')
+              INTO v_conflict
+            FROM pg_index i
+            JOIN pg_attribute a
+              ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+            WHERE i.indrelid = v_relid AND i.indisprimary;
+
+            -- Locate the current local row, if any, to decide whether the
+            -- stored change is still the newest known version of it.
+            -- UPDATE and DELETE identify the row through the replica
+            -- identity stored in remote_old_tup; a logged INSERT (and an
+            -- UPDATE whose exception stored no old row) through the primary
+            -- key of the stored new row.
+            v_lookup := NULL;
+            IF v_rec.remote_old_tup IS NOT NULL THEN
+                -- Key on the primary-key columns of the stored identity when
+                -- it has any: a logged old row can carry non-key columns the
+                -- local row no longer matches.
+                SELECT string_agg(
+                           quote_ident(e->>'attname') || ' = ' ||
+                           CASE WHEN (e->'value') = 'null'::jsonb
+                                THEN 'NULL'
+                                ELSE quote_literal((e->'value') #>> '{}') END,
+                           ' AND ')
+                  INTO v_lookup
+                FROM jsonb_array_elements(v_rec.remote_old_tup) e
+                JOIN pg_attribute a
+                  ON a.attrelid = v_relid
+                 AND a.attname = e->>'attname'
+                 AND a.attnum > 0 AND NOT a.attisdropped
+                WHERE EXISTS (SELECT 1 FROM pg_index i
+                              WHERE i.indrelid = v_relid AND i.indisprimary
+                                AND a.attnum = ANY(i.indkey));
+                IF v_lookup IS NULL THEN
+                    -- Non-PK replica identity: match on every stored column.
+                    SELECT string_agg(
+                               quote_ident(e->>'attname') || ' = ' ||
+                               CASE WHEN (e->'value') = 'null'::jsonb
+                                    THEN 'NULL'
+                                    ELSE quote_literal((e->'value') #>> '{}') END,
+                               ' AND ')
+                      INTO v_lookup
+                    FROM jsonb_array_elements(v_rec.remote_old_tup) e
+                    JOIN pg_attribute a
+                      ON a.attrelid = v_relid
+                     AND a.attname = e->>'attname'
+                     AND a.attnum > 0 AND NOT a.attisdropped;
+                END IF;
+            ELSIF v_rec.operation IN ('INSERT','UPDATE')
+                  AND v_conflict IS NOT NULL THEN
+                SELECT string_agg(
+                           quote_ident(e->>'attname') || ' = ' ||
+                           CASE WHEN (e->'value') = 'null'::jsonb
+                                THEN 'NULL'
+                                ELSE quote_literal((e->'value') #>> '{}') END,
+                           ' AND ')
+                  INTO v_lookup
+                FROM jsonb_array_elements(v_rec.remote_new_tup) e
+                JOIN pg_attribute a
+                  ON a.attrelid = v_relid
+                 AND a.attname = e->>'attname'
+                 AND a.attnum > 0 AND NOT a.attisdropped
+                WHERE EXISTS (SELECT 1 FROM pg_index i
+                              WHERE i.indrelid = v_relid AND i.indisprimary
+                                AND a.attnum = ANY(i.indkey));
+            END IF;
+
+            -- A replayed change must not roll back newer local data: compare
+            -- the local row's commit timestamp with the stored remote commit.
+            -- The replay carries the remote origin (see replay_set_origin),
+            -- so without this check last-update-wins would treat the replayed
+            -- row as a fresh local write from the moment it was re-applied.
+            v_local_ts := NULL;
+            IF v_lookup IS NOT NULL
+               AND current_setting('track_commit_timestamp') = 'on' THEN
+                BEGIN
+                    EXECUTE format('SELECT pg_xact_commit_timestamp(xmin) FROM %s WHERE %s LIMIT 1',
+                                   v_fullrel, v_lookup)
+                       INTO v_local_ts;
+                EXCEPTION WHEN OTHERS THEN
+                    -- The row's commit timestamp is unavailable (for example
+                    -- truncated or frozen); fall back to applying.
+                    v_local_ts := NULL;
+                END;
+            END IF;
+
+            IF v_local_ts IS NOT NULL AND v_local_ts > v_rec.remote_commit_ts THEN
+                replay_exception.status := 'skipped-local-newer';
+                replay_exception.detail := 'local row committed after the stored change; not overwritten';
+            ELSE
+                -- Attribute the write to the node the change came from.  The
+                -- origin stays attached through the commit -- the commit
+                -- timestamp must attribute the replayed row to the remote
+                -- change -- and is restored afterwards by replay_set_origin's
+                -- transaction callback, which also runs on timeout or cancel.
+                PERFORM spock.replay_set_origin(v_rec.remote_origin);
+
+                IF v_rec.operation IN ('INSERT','UPDATE') THEN
+                    IF v_rec.remote_new_tup IS NULL THEN
+                        RAISE EXCEPTION 'no remote_new_tup stored';
+                    END IF;
+
+                    IF v_conflict IS NULL THEN
+                        RAISE EXCEPTION 'target has no primary key; cannot replay idempotently';
+                    END IF;
+
+                    SELECT array_agg(e->>'attname' ORDER BY a.attnum),
+                           array_agg(CASE WHEN (e->'value') = 'null'::jsonb
+                                          THEN NULL
+                                          ELSE (e->'value') #>> '{}' END ORDER BY a.attnum)
+                      INTO v_cols, v_vals
+                    FROM jsonb_array_elements(v_rec.remote_new_tup) e
+                    JOIN pg_attribute a
+                      ON a.attrelid = v_relid
+                     AND a.attname = e->>'attname'
+                     AND a.attnum > 0 AND NOT a.attisdropped;
+
+                    IF v_cols IS NULL OR cardinality(v_cols) = 0 THEN
+                        RAISE EXCEPTION 'stored row has no columns matching the local table';
+                    END IF;
+
+                    v_collist := (SELECT string_agg(quote_ident(c), ', ') FROM unnest(v_cols) c);
+                    v_vallist := (SELECT string_agg(
+                                      CASE WHEN v IS NULL THEN 'NULL'
+                                           ELSE quote_literal(v) END, ', ')
+                                  FROM unnest(v_vals) v);
+
+                    v_setlist := (SELECT string_agg(
+                                      quote_ident(c) || ' = ' ||
+                                      CASE WHEN v IS NULL THEN 'NULL' ELSE quote_literal(v) END,
+                                      ', ')
+                                  FROM unnest(v_cols) WITH ORDINALITY
+                                       AS t(c, ord)
+                                  JOIN unnest(v_vals) WITH ORDINALITY AS u(v, ord)
+                                    ON u.ord = t.ord);
+
+                    v_upsert := format('INSERT INTO %s (%s) VALUES (%s) ON CONFLICT (%s) DO UPDATE SET %s',
+                                       v_fullrel, v_collist, v_vallist, v_conflict, v_setlist);
+                    EXECUTE v_upsert;
+
+                ELSIF v_rec.operation = 'DELETE' THEN
+                    IF v_rec.remote_old_tup IS NULL THEN
+                        RAISE EXCEPTION 'no remote_old_tup (replica identity) stored';
+                    END IF;
+
+                    IF v_lookup IS NULL THEN
+                        RAISE EXCEPTION 'stored identity has no columns matching the local table';
+                    END IF;
+
+                    EXECUTE format('DELETE FROM %s WHERE %s', v_fullrel, v_lookup);
+                ELSE
+                    RAISE EXCEPTION 'unsupported operation %', v_rec.operation;
+                END IF;
+
+                DELETE FROM spock.exception_log WHERE ctid = v_rec.ctid;
+
+                replay_exception.status := 'applied';
+                replay_exception.detail := NULL;
+            END IF;
+        EXCEPTION WHEN OTHERS THEN
+            replay_exception.status := 'failed';
+            replay_exception.detail := SQLERRM;
+        END;
+
+        RETURN NEXT;
+    END LOOP;
+END;
+$$;
+COMMENT ON FUNCTION spock.replay_exception(text, boolean)
+	IS 're-apply the row changes logged in spock.exception_log for one table, in commit order; skips changes a newer local row supersedes';

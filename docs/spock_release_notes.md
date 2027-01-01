@@ -117,6 +117,11 @@ see *Upgrading* below before running `ALTER EXTENSION spock UPDATE`.
   6.0+) enables zero-downtime rolling upgrades.
 * **Exception handling refactor** — stable behaviour under TRANSDISCARD /
   SUB_DISABLE; original error messages preserved in `spock.exception_log`.
+* **Exception replay** — `spock.replay_exception()` re-applies the row
+  changes stored in `spock.exception_log` for one table in commit order,
+  skips changes a newer local row already supersedes, and stamps the
+  replayed rows with the remote origin so they are not echoed back to the
+  node they came from.
 * **Replay queue spills to disk** instead of refetching from the publisher.
 * **Reserved schemas and extensions are configurable** — a new
   `spock.reserved_object` catalog controls which schemas and extensions are
