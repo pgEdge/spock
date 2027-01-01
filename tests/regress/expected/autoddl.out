@@ -17,23 +17,23 @@ SELECT pg_reload_conf();
 CREATE SCHEMA hollywood
     CREATE TABLE films (title text, release date, awards text[])
     CREATE TABLE shorts (title text, release date, awards text[]);
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
 -- Same with the schema named after its AUTHORIZATION role
 CREATE SCHEMA AUTHORIZATION nonsuper
     CREATE TABLE nonsuper_films (title text, release date);
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
 -- And with AUTHORIZATION CURRENT_USER, run as a role other than the one
 -- AutoDDL switches to.  Rolled back, so nothing is replicated.
 BEGIN;
 CREATE ROLE autoddl_schema_owner;
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
 GRANT CREATE ON DATABASE regression TO autoddl_schema_owner;
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
 SET LOCAL search_path = public;
 SET LOCAL ROLE autoddl_schema_owner;
 CREATE SCHEMA AUTHORIZATION CURRENT_USER
     CREATE TABLE owner_films (title text, release date);
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
 RESET ROLE;
 SELECT count(*) FROM spock.tables
 WHERE nspname = 'autoddl_schema_owner' AND relname = 'owner_films' AND set_name IS NOT NULL;
@@ -45,7 +45,7 @@ WHERE nspname = 'autoddl_schema_owner' AND relname = 'owner_films' AND set_name 
 ROLLBACK;
 -- Create a test table on provider (node 1)
 CREATE TABLE test1 (id int primary key, name text);
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
 -- Create a function that creates two tables when called on provider (node 1)
 CREATE FUNCTION auto_ddl_test() RETURNS void AS $func$
 BEGIN
@@ -53,11 +53,11 @@ BEGIN
     EXECUTE 'CREATE TABLE test3 (id int primary key, name text)';
 END;
 $func$ LANGUAGE plpgsql;
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
 -- Call function to create tables test2 and test3
 SELECT auto_ddl_test();
-INFO:  DDL statement replicated.
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
+INFO:  DDL statement queued for replication.
  auto_ddl_test 
 ---------------
  
@@ -104,35 +104,35 @@ SELECT count(*) FROM spock.tables where (relname = 'test2' or relname = 'test3')
 -- auto-ddl and transaction state: check that auto-ddl initiates a new
 -- transaction if it is not inside one.
 CREATE TABLE test_380 (x serial PRIMARY KEY, y integer);
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
 CREATE INDEX test_380_y_idx ON test_380 (y);
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
 ALTER TABLE test_380 CLUSTER ON test_380_y_idx;
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
 CLUSTER; -- Do not replicate
 WARNING:  This DDL statement will not be replicated.
 CLUSTER test_380 USING test_380_y_idx; -- Replicate
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
 DROP TABLE test_380 CASCADE;
 NOTICE:  drop cascades to table test_380 membership in replication set default
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
 -- CLUSTER on partitioned table can't be performed inside a transaction.
 -- Check this special use case.
 CREATE TABLE test_383 (a int) PARTITION BY RANGE (a);
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
 CREATE TABLE test_383_1 PARTITION OF test_383 FOR VALUES FROM (1) TO (10);
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
 CREATE TABLE test_383_2 PARTITION OF test_383 FOR VALUES FROM (10) TO (20);
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
 CREATE INDEX test_383_y_idx ON test_383 (a);
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
 CLUSTER test_383 USING test_383_y_idx; -- Should not be replicated
 WARNING:  This DDL statement will not be replicated.
 DROP TABLE test_383 CASCADE;
 NOTICE:  drop cascades to table test_383_2 membership in replication set default_insert_only
 NOTICE:  drop cascades to table test_383_1 membership in replication set default_insert_only
 NOTICE:  drop cascades to table test_383 membership in replication set default_insert_only
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
 -- An empty search_path set via set_config() leaves a bare space in the GUC
 -- (as the core "namespace" regression test does). It must be shipped as a
 -- valid, empty path, not the invalid "SET search_path TO  ;" that fails to
@@ -145,7 +145,7 @@ SELECT set_config('search_path', ' ', false);
 
 CREATE SCHEMA test_ns_schema_1
        CREATE TABLE abc (a serial, b int UNIQUE);
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
 INSERT INTO test_ns_schema_1.abc DEFAULT VALUES;
 RESET search_path;
 SELECT spock.sync_event() as sync_event
@@ -197,22 +197,22 @@ DETAIL:  Temporary relations are session-private and do not exist on other nodes
 WARNING:  This DDL statement will not be replicated.
 -- Sanity: copying a permanent relation with LIKE still replicates normally
 CREATE TABLE autoddl_perm_src (a int primary key, b text);
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
 CREATE TABLE autoddl_perm_like_ok (LIKE autoddl_perm_src);
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
 -- Clean up (IF EXISTS: the temp-derived tables were never created on the subscriber)
 DROP TABLE IF EXISTS autoddl_perm_like, autoddl_perm_ctas, autoddl_perm_ctas2;
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
 DROP TABLE IF EXISTS autoddl_perm_like_ok, autoddl_perm_src;
 NOTICE:  drop cascades to table autoddl_perm_like_ok membership in replication set default_insert_only
 NOTICE:  drop cascades to table autoddl_perm_src membership in replication set default
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
 DROP TABLE autoddl_temp_src;
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
 DROP SCHEMA nonsuper CASCADE;
 NOTICE:  drop cascades to table nonsuper.nonsuper_films
 NOTICE:  drop cascades to table nonsuper.nonsuper_films membership in replication set default_insert_only
-INFO:  DDL statement replicated.
+INFO:  DDL statement queued for replication.
 -- Reset the configuration to the default value
 \c :provider_dsn
 ALTER SYSTEM SET spock.enable_ddl_replication = 'off';

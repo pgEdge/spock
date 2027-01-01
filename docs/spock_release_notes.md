@@ -32,6 +32,10 @@ since 6.0.0-beta.2 and will be removed at general availability.  The
   waits for the copy and for the catch-up after it have no limit on their
   whole time: `spock.sync_timeout` is the longest they wait without
   progress.  See *Zodan* in the 6.0.0 notes.
+* AutoDDL now reports "DDL statement queued for replication" instead of
+  "DDL statement replicated" in both the INFO and WARNING messages.
+  Update log filters that match the old text.  The messages do not
+  confirm that the statement succeeded on subscribers.
 * The new node's starting position, read while the provider's apply
   workers are paused, could be past the copy.  The pause now waits for
   every apply worker that is applying changes, and the sync fails with a
