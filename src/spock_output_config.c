@@ -281,6 +281,14 @@ process_parameters_v1(List *options, SpockOutputData *data)
 					if (!SplitIdentifierString(strVal(elem->arg), '.', &replicate_only_table))
 						elog(ERROR, "Could not parse replicate_only_table %s", strVal(elem->arg));
 
+					/* The subscriber always sends schema.table; insist on it. */
+					if (list_length(replicate_only_table) != 2)
+						ereport(ERROR,
+								(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+								 errmsg("spock.replicate_only_table must be a schema-qualified table name: \"%s\"",
+										DatumGetCString(val)),
+								 errhint("Use the form schema.table.")));
+
 					data->replicate_only_table = makeRangeVar(pstrdup(linitial(replicate_only_table)),
 															  pstrdup(lsecond(replicate_only_table)), -1);
 					break;
