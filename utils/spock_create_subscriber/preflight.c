@@ -590,7 +590,7 @@ check_node_ready_for_join(PGconn *conn, const char *node_label,
 	PQclear(res);
 	if (free_workers < workers_needed)
 		die(_("\"%s\" has %d free background worker slot(s) but the join needs "
-			  "%d (one apply worker for the reverse subscription); raise max_worker_processes "
+			  "%d (one apply worker per database); raise max_worker_processes "
 			  "there"),
 			node_label, free_workers, workers_needed);
 
@@ -648,109 +648,6 @@ check_node_ready_for_join(PGconn *conn, const char *node_label,
 			peer_slot_name, node_label);
 
 	destroyPQExpBuffer(query);
-}
-
-/*
- * The physical-backup path runs once per data directory, so it requires
- * exactly one spock-configured database on the source instance.  Checked
- * against actual spock configuration, not --databases/--provider-dsn,
- * since the instance can host other unrelated databases.  Fails closed:
- * any database we cannot inspect aborts the run rather than being
- * treated as spock-free.  datallowconn is not used to skip databases --
- * a database with connections disabled can still hold spock catalog
- * state -- only true templates are excluded.
- */
-void
-check_single_spock_database(PGconn *conn, const char *base_prov_connstr,
-							const char *current_dbname)
-{
-	PGresult   *res;
-	int			i;
-	PQExpBuffer others = createPQExpBuffer();
-	int			other_count = 0;
-
-	res = debug_exec(conn, "SELECT datname FROM pg_database WHERE NOT datistemplate");
-	if (PQresultStatus(res) != PGRES_TUPLES_OK)
-	{
-		PQclear(res);
-		die(_("could not list databases on source: %s\n"), PQerrorMessage(conn));
-	}
-
-	for (i = 0; i < PQntuples(res); i++)
-	{
-		char	   *dbname = pg_strdup(PQgetvalue(res, i, 0));
-		char	   *db_connstr;
-		PGconn	   *db_conn;
-		PGresult   *ext_res;
-		PGresult   *node_res;
-
-		if (strcmp(dbname, current_dbname) == 0)
-		{
-			pg_free(dbname);
-			continue;
-		}
-
-		db_connstr = get_connstr((char *) base_prov_connstr, dbname);
-		db_conn = PQconnectdb(db_connstr);
-		if (PQstatus(db_conn) != CONNECTION_OK)
-		{
-			char	   *errmsg = pg_strdup(PQerrorMessage(db_conn));
-
-			PQfinish(db_conn);
-			PQclear(res);
-			die(_("--bidirectional requires proving no other database on the "
-				  "source has spock configured, but could not connect to "
-				  "\"%s\" to check: %s\n"), dbname, errmsg);
-		}
-
-		ext_res = debug_exec(db_conn, "SELECT 1 FROM pg_extension WHERE extname = 'spock'");
-		if (PQresultStatus(ext_res) != PGRES_TUPLES_OK)
-		{
-			char	   *errmsg = pg_strdup(PQerrorMessage(db_conn));
-
-			PQclear(ext_res);
-			PQfinish(db_conn);
-			PQclear(res);
-			die(_("--bidirectional requires proving no other database on the "
-				  "source has spock configured, but could not query \"%s\": "
-				  "%s\n"), dbname, errmsg);
-		}
-
-		if (PQntuples(ext_res) > 0)
-		{
-			node_res = debug_exec(db_conn, "SELECT 1 FROM spock.local_node");
-			if (PQresultStatus(node_res) != PGRES_TUPLES_OK)
-			{
-				char	   *errmsg = pg_strdup(PQerrorMessage(db_conn));
-
-				PQclear(node_res);
-				PQclear(ext_res);
-				PQfinish(db_conn);
-				PQclear(res);
-				die(_("--bidirectional requires proving no other database on "
-					  "the source has spock configured, but could not query "
-					  "spock.local_node in \"%s\": %s\n"), dbname, errmsg);
-			}
-
-			if (PQntuples(node_res) > 0)
-			{
-				appendPQExpBuffer(others, "%s%s", other_count ? ", " : "", dbname);
-				other_count++;
-			}
-			PQclear(node_res);
-		}
-		PQclear(ext_res);
-		PQfinish(db_conn);
-		pg_free(dbname);
-	}
-	PQclear(res);
-
-	if (other_count > 0)
-		die(_("--bidirectional requires exactly one spock-configured database "
-			  "on the source instance; also found spock configured on: %s\n"),
-			others->data);
-
-	destroyPQExpBuffer(others);
 }
 
 /*
@@ -883,23 +780,24 @@ check_spock_version_at_least_6(PGconn *conn, const char *node_label)
  * OUTBOUND_DRAIN_STALL_SECS without progress.  This runs before the base
  * backup, so waiting here costs nothing and rejecting here wastes nothing.
  *
- * ignore_slot is the slot this run is about to create on the source.  One
- * left behind by an earlier attempt never advances, and --drop-slot-if-exists
- * replaces it, so it must not count as pending work (without the option the
- * run is rejected before this point).
+ * ignore_slots are the slots this run is about to create on the source, one
+ * for each database.  One left behind by an earlier attempt never advances,
+ * and --drop-slot-if-exists replaces it, so it must not count as pending work
+ * (without the option the run is rejected before this point).
  */
 void
-wait_for_outbound_drain(PGconn *conn, const char *ignore_slot)
+wait_for_outbound_drain(PGconn *conn, char **ignore_slots, int num_ignore)
 {
 	PQExpBuffer query = createPQExpBuffer();
 	PGresult   *res;
 	char	   *target;
 	char	   *target_lit;
-	char	   *ignore_lit;
+	PQExpBuffer ignore_list = createPQExpBuffer();
 	int			prev_count = -1;
 	double		prev_total = -1;
 	time_t		last_progress = time(NULL);
 	bool		announced = false;
+	int			k;
 
 	res = debug_exec(conn, "SELECT pg_current_wal_lsn()");
 	if (PQresultStatus(res) != PGRES_TUPLES_OK || PQntuples(res) != 1)
@@ -909,21 +807,32 @@ wait_for_outbound_drain(PGconn *conn, const char *ignore_slot)
 	PQclear(res);
 
 	target_lit = PQescapeLiteral(conn, target, strlen(target));
-	ignore_lit = PQescapeLiteral(conn, ignore_slot, strlen(ignore_slot));
-	if (target_lit == NULL || ignore_lit == NULL)
+	if (target_lit == NULL)
 		die(_("out of memory"));
+	appendPQExpBufferStr(ignore_list, "ARRAY[''");
+	for (k = 0; k < num_ignore; k++)
+	{
+		char	   *lit = PQescapeLiteral(conn, ignore_slots[k],
+										  strlen(ignore_slots[k]));
+
+		if (lit == NULL)
+			die(_("out of memory"));
+		appendPQExpBuffer(ignore_list, ", %s", lit);
+		PQfreemem(lit);
+	}
+	appendPQExpBufferStr(ignore_list, "]::text[]");
 	printfPQExpBuffer(query,
 					  "SELECT slot_name, active,"
 					  " pg_wal_lsn_diff(%s::pg_lsn, confirmed_flush_lsn)"
 					  " FROM pg_replication_slots"
 					  " WHERE slot_type = 'logical' AND plugin = 'spock_output'"
-					  " AND slot_name <> %s"
+					  " AND slot_name::text <> ALL(%s)"
 					  " AND (confirmed_flush_lsn IS NULL"
 					  "      OR confirmed_flush_lsn < %s::pg_lsn)"
 					  " ORDER BY slot_name",
-					  target_lit, ignore_lit, target_lit);
+					  target_lit, ignore_list->data, target_lit);
 	PQfreemem(target_lit);
-	PQfreemem(ignore_lit);
+	destroyPQExpBuffer(ignore_list);
 
 	for (;;)
 	{
@@ -983,4 +892,114 @@ wait_for_outbound_drain(PGconn *conn, const char *ignore_slot)
 
 	pg_free(target);
 	destroyPQExpBuffer(query);
+}
+
+/*
+ * The physical backup copies the whole instance, so every database on the
+ * source that has spock configured must be one of those being joined; an
+ * unlisted one would arrive on the new node with the source's spock state and
+ * never be stripped.  Checked against actual spock configuration, not
+ * --databases/--provider-dsn, since the instance can host other unrelated
+ * databases.  Fails closed: any database we cannot inspect aborts the run
+ * rather than being treated as spock-free.  datallowconn is not used to skip
+ * databases -- a database with connections disabled can still hold spock
+ * catalog state -- only true templates are excluded.
+ */
+void
+check_spock_databases_listed(PGconn *conn, const char *base_prov_connstr,
+							 char **listed, int num_listed)
+{
+	PGresult   *res;
+	int			i;
+	int			j;
+	PQExpBuffer others = createPQExpBuffer();
+	int			other_count = 0;
+
+	res = debug_exec(conn, "SELECT datname FROM pg_database WHERE NOT datistemplate");
+	if (PQresultStatus(res) != PGRES_TUPLES_OK)
+	{
+		PQclear(res);
+		die(_("could not list databases on source: %s\n"), PQerrorMessage(conn));
+	}
+
+	for (i = 0; i < PQntuples(res); i++)
+	{
+		char	   *dbname = pg_strdup(PQgetvalue(res, i, 0));
+		char	   *db_connstr;
+		PGconn	   *db_conn;
+		PGresult   *ext_res;
+		PGresult   *node_res;
+
+		for (j = 0; j < num_listed; j++)
+			if (strcmp(dbname, listed[j]) == 0)
+				break;
+		if (j < num_listed)
+		{
+			pg_free(dbname);
+			continue;
+		}
+
+		db_connstr = get_connstr((char *) base_prov_connstr, dbname);
+		db_conn = PQconnectdb(db_connstr);
+		if (PQstatus(db_conn) != CONNECTION_OK)
+		{
+			char	   *errmsg = pg_strdup(PQerrorMessage(db_conn));
+
+			PQfinish(db_conn);
+			PQclear(res);
+			die(_("--bidirectional requires proving no unlisted database on the "
+				  "source has spock configured, but could not connect to "
+				  "\"%s\" to check: %s\n"), dbname, errmsg);
+		}
+
+		ext_res = debug_exec(db_conn, "SELECT 1 FROM pg_extension WHERE extname = 'spock'");
+		if (PQresultStatus(ext_res) != PGRES_TUPLES_OK)
+		{
+			char	   *errmsg = pg_strdup(PQerrorMessage(db_conn));
+
+			PQclear(ext_res);
+			PQfinish(db_conn);
+			PQclear(res);
+			die(_("--bidirectional requires proving no unlisted database on the "
+				  "source has spock configured, but could not query \"%s\": "
+				  "%s\n"), dbname, errmsg);
+		}
+
+		if (PQntuples(ext_res) > 0)
+		{
+			node_res = debug_exec(db_conn, "SELECT 1 FROM spock.local_node");
+			if (PQresultStatus(node_res) != PGRES_TUPLES_OK)
+			{
+				char	   *errmsg = pg_strdup(PQerrorMessage(db_conn));
+
+				PQclear(node_res);
+				PQclear(ext_res);
+				PQfinish(db_conn);
+				PQclear(res);
+				die(_("--bidirectional requires proving no unlisted database on "
+					  "the source has spock configured, but could not query "
+					  "spock.local_node in \"%s\": %s\n"), dbname, errmsg);
+			}
+
+			if (PQntuples(node_res) > 0)
+			{
+				appendPQExpBuffer(others, "%s%s", other_count ? ", " : "", dbname);
+				other_count++;
+			}
+			PQclear(node_res);
+		}
+		PQclear(ext_res);
+		PQfinish(db_conn);
+		pg_free(dbname);
+	}
+	PQclear(res);
+
+	if (other_count > 0)
+		die(_("--bidirectional requires every spock-configured database on "
+			  "the source instance to be joined; also found spock configured "
+			  "on: %s\nName them with --databases, or remove spock from "
+			  "them.\n"),
+			others->data);
+
+	destroyPQExpBuffer(others);
 }

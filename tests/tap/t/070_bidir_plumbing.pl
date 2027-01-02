@@ -60,7 +60,9 @@
 #   1  reverse subscription sub_n1_n3 is replicating on n1
 #   1  n3's post-join write reached the source via sub_n1_n3
 #   1  n3's post-join write reached the peer via sub_n2_n3
-#   1  manifest has version 2 and status complete after the join
+#   1  manifest has version 3 and status complete after the join
+#   1  manifest records the database under databases[]
+#   1  manifest records the database at stage verified
 #   9  --cleanup refuses a completed join: names the manifest, says how to remove a live
 #      node by hand, and leaves the manifest, directory and subscriptions untouched
 #   3  --force is not an option, and the rejected run touches nothing
@@ -75,7 +77,7 @@
 #   1  the operator removes the directory
 #   1  --cleanup exits 0 when run again on an already-clean target (idempotent)
 #   1  no source slot reappears from a redundant cleanup call
-#   1  --bidirectional rejects a multi-database request
+#   1  --bidirectional rejects a listed database that has no spock node
 #   1  --max-wait rejects a value that overflows int
 #   1  --stall-timeout rejects a non-numeric value
 #   1  --apply-delay rejects a value that overflows int
@@ -100,12 +102,12 @@
 #   6  an unwritable sidecar location is rejected before the source slot is created
 #   1  destroy_cluster
 #  ---
-#  102  total
+#  104  total
 # =============================================================================
 
 use strict;
 use warnings;
-use Test::More tests => 142;
+use Test::More tests => 144;
 use File::Path qw(remove_tree);
 use POSIX ();
 use lib '.';
@@ -419,9 +421,13 @@ ok($manifest_content =~ /"source_restore_lsn":\s*"[0-9A-Fa-f]+\/[0-9A-Fa-f]+"/,
    'manifest: source_restore_lsn populated');
 ok($manifest_content =~ /"node_dsn":\s*"[^"]+"/,
    'manifest: node_dsn populated');
-ok($manifest_content =~ /"version":\s*2\b/ &&
+ok($manifest_content =~ /"version":\s*3\b/ &&
    $manifest_content =~ /"status":\s*"complete"/,
-   'manifest: version 2, status complete after the join');
+   'manifest: version 3, status complete after the join');
+ok($manifest_content =~ /"databases":\s*\[\s*\{\s*"dbname":\s*"\Q$dbname\E"/,
+   'manifest: the database is recorded under databases[]');
+ok($manifest_content =~ /"stage":\s*"verified"/,
+   'manifest: the database reached stage verified');
 
 # --cleanup trusts the manifest in the data directory, so it must refuse one
 # that belongs to another node (e.g. copied from a source joined by this tool).
@@ -444,7 +450,8 @@ ok(-f $manifest, 'manifest kept after the refused --cleanup (wrong node)');
     # initial array size; reading the second record after the first used to
     # run past the end of the peer array.
     (my $padded = $mtext) =~
-      s/(        \{\n            "node_name".*?\n        \})(,?\n)/("$1,\n" x 5) . "$1$2"/se;
+      s/(                \{\n                    "node_name".*?\n                \})(,?\n)/("$1,\n" x 5) . "$1$2"/se;
+    isnt($padded, $mtext, 'peer list padded past the parser\'s initial array size');
     (my $ptext = $padded) =~ s/("subscriber_name":\s*)"n3"/$1"other_node"/;
     open my $pf, '>', $pending or die "Cannot write $pending: $!";
     print $pf $ptext;
@@ -804,14 +811,12 @@ is($source_slot_after_idempotent_cleanup, '0',
    'no source slot reappears from a redundant cleanup call');
 
 # =============================================================================
-# TEST: --bidirectional hard-rejects a multi-database request outright,
-# rather than silently joining only the first-named database -- all join
-# state is per-database.
+# TEST: --bidirectional rejects a --databases list naming a database that
+# has no spock node on the source, before any slot or backup exists.
 # =============================================================================
 my $multidb_datadir = '/tmp/tmp_spock_node_2_datadir_bidir_pr3_multidb';
 track_datadir($multidb_datadir);
 remove_tree($multidb_datadir) if -d $multidb_datadir;
-my $ls_31783 = log_size();
 ok(!system_maybe($SCS_BIN,
       '--bidirectional',
       '--pgdata',            $multidb_datadir,
@@ -819,9 +824,7 @@ ok(!system_maybe($SCS_BIN,
       '--provider-dsn',      $n1_dsn,
       '--subscriber-dsn',    $n3_dsn,
       '--databases',         "$dbname,postgres"),
-   '--bidirectional rejects a multi-database request');
-ok(log_tail_has(qr/supports a single database only/, $ls_31783),
-   'rejected for the expected reason: supports a single database only');
+   '--bidirectional rejects a listed database that has no spock node');
 remove_tree($multidb_datadir) if -d $multidb_datadir;
 
 # An empty entry in --databases is rejected, not left as an unset array slot.
@@ -901,8 +904,8 @@ remove_tree($intcheck_datadir) if -d $intcheck_datadir;
 
 # =============================================================================
 # TEST: --bidirectional aborts if the source instance has spock configured
-# on another database too, even though that database was never named via
-# --databases (check_single_spock_database() must fail closed).
+# on another database that was never named via --databases
+# (check_spock_databases_listed() must fail closed).
 # =============================================================================
 system_or_bail "$pg_bin/createdb", '-p', $node_ports->[0], 'pr3_other_db';
 system_or_bail "$pg_bin/psql", '-p', $node_ports->[0], '-d', 'pr3_other_db', '-c',
@@ -921,8 +924,8 @@ ok(!system_maybe($SCS_BIN,
       '--provider-dsn',      $n1_dsn,
       '--subscriber-dsn',    $n3_dsn),
    '--bidirectional aborts when another database on the source has spock configured');
-ok(log_tail_has(qr/exactly one spock-configured database/, $ls_35292),
-   'rejected for the expected reason: exactly one spock-configured database');
+ok(log_tail_has(qr/requires every spock-configured database on the source instance to be joined/, $ls_35292),
+   'rejected for the expected reason: every spock-configured database must be named');
 remove_tree($otherdb_datadir) if -d $otherdb_datadir;
 
 system_maybe "$pg_bin/psql", '-p', $node_ports->[0], '-d', 'pr3_other_db', '-c',

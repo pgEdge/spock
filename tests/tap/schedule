@@ -67,6 +67,8 @@ test: 081_bidir_join_forwarded_discard_abort
 test: 082_create_subscriber_basebackup
 test: 083_create_subscriber_enable_order
 test: 085_create_subscriber_rmgr_replay
+test: 087_bidir_join_multidb
+test: 088_bidir_join_multidb_refusals
 test: 090_create_subscriber_physical_standby
 test: 091_create_subscriber_standby_plain
 # Upgrade schema match test (builds from source, slow):

@@ -56,6 +56,7 @@ test: 076_bidir_join_precondition_negatives
 test: 079_bidir_join_stall_abort
 test: 080_bidir_join_failure_matrix
 test: 086_create_subscriber_slot_cancel
+test: 089_bidir_join_multidb_peers
 
 # Slow joins kept off the per-PR schedule for the same reason: 073 holds a
 # join back behind each lagging peer in turn (~66s), and 084 runs a full join
