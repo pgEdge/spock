@@ -141,8 +141,10 @@ SELECT attname, attnotnull, attisdropped from pg_attribute where attrelid = 'pk_
 -- Wait up to 10 seconds for the subscription to become disabled.
 DO $$
 BEGIN
-  SET LOCAL statement_timeout = '10s';
-  WHILE (SELECT status FROM spock.sub_show_status()) <> 'disabled' LOOP
+  FOR i IN 1..100 LOOP
+    IF EXISTS (SELECT 1 FROM spock.sub_show_status() WHERE status = 'disabled') THEN
+      RETURN;
+    END IF;
     PERFORM pg_sleep(0.1);
   END LOOP;
 END;
@@ -294,6 +296,17 @@ ROLLBACK;
 -- a suitable pk
 SELECT id FROM pk_users WHERE id IN (90, 91, 100, 101) ORDER BY id;
 
+-- Wait for the apply error to disable the subscription.
+DO $$
+BEGIN
+  FOR i IN 1..100 LOOP
+    IF EXISTS (SELECT 1 FROM spock.sub_show_status() WHERE status = 'disabled') THEN
+      RETURN;
+    END IF;
+    PERFORM pg_sleep(0.1);
+  END LOOP;
+END;
+$$;
 SELECT spock.sub_show_status();
 
 -- we can recover by re-creating the pk as non-deferrable
@@ -406,6 +419,18 @@ UPDATE pk_users SET name = 'jesus' WHERE id = 4;
 SELECT fetch_last_xid('U') AS remote_xid \gset
 --SELECT spock.wait_slot_confirm_lsn(NULL, NULL);
 \c :subscriber_dsn
+-- Wait up to 10 seconds for the subscription to become disabled.
+DO $$
+BEGIN
+  FOR i IN 1..100 LOOP
+    IF EXISTS (SELECT 1 FROM spock.sub_show_status() WHERE status = 'disabled') THEN
+      RETURN;
+    END IF;
+    PERFORM pg_sleep(0.1);
+  END LOOP;
+END;
+$$;
+
 SELECT spock.sub_show_status();     -- SUB is disabled due to the previous UPDATE
 SELECT skiplsn_and_enable_sub('test_subscription', :remote_xid);
 
@@ -431,6 +456,17 @@ ROLLBACK;
 -- Since SUB is disabled, DELETE the row on the subscriber
 -- and then re-enable the subscription.
 \c :subscriber_dsn
+-- Wait for the apply error to disable the subscription.
+DO $$
+BEGIN
+  FOR i IN 1..100 LOOP
+    IF EXISTS (SELECT 1 FROM spock.sub_show_status() WHERE status = 'disabled') THEN
+      RETURN;
+    END IF;
+    PERFORM pg_sleep(0.1);
+  END LOOP;
+END;
+$$;
 SELECT spock.sub_show_status();
 SELECT * FROM pk_users ORDER BY id;
 DELETE FROM pk_users WHERE id = 5;
