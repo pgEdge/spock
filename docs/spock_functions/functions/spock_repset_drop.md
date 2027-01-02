@@ -26,11 +26,19 @@ associated with it are removed. However, the actual tables and sequences
 themselves remain in the database - only their association with the
 replication set is deleted.
 
-Dropping a replication set does not affect existing subscriptions that
-reference it, but those subscriptions will stop receiving changes for
-objects that were in the dropped replication set. Subscriptions can be
-modified to remove the dropped replication set using
-spock.sub_remove_repset().
+A subscription that references the dropped replication set stops with an
+error and stays down until a replication set with the same name is created
+again on the provider, or until the set is removed from the subscription
+with spock.sub_remove_repset(). When the set is created again, the
+subscription resumes and the provider logs a warning.
+
+Creating the set again does not restore its tables and sequences; each has
+to be added back, for a table with spock.repset_add_table(). Changes made to
+a table while the set did not exist, or after the set was created again but
+before the table was added back, are not replicated through this set.
+Adding the table back does not resynchronize it unless synchronize_data is
+set to true. A table that is also in another replication set of the
+subscription keeps replicating through that set.
 
 The ifexists parameter controls error-handling behavior for the function;
 when set to true, the function returns false if the replication set does not

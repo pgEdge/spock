@@ -96,6 +96,18 @@ typedef struct SpockOutputData
 	/* List of SpockRepSet */
 	List	   *replication_sets;
 	RangeVar   *replicate_only_table;
+
+	/*
+	 * Transactions that had finished when replication_sets was looked up: all
+	 * below repsets_xmin, none at or above repsets_xmax, and in between all
+	 * but those in repsets_xip.  repsets_lsn is a WAL position read right
+	 * after that; all of them wrote their changes below it.
+	 */
+	TransactionId repsets_xmin;
+	TransactionId repsets_xmax;
+	int			repsets_xcnt;
+	TransactionId *repsets_xip;
+	XLogRecPtr	repsets_lsn;
 } SpockOutputData;
 
 /*
