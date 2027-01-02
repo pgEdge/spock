@@ -16,7 +16,9 @@
 # - Test result summaries with statistics
 #
 # Usage:
-#   ./run_tests.sh                    # Run all tests
+#   ./run_tests.sh                    # Run the pr tier (schedule-pr)
+#   ./run_tests.sh daily              # Run the daily tier (pr + daily tests)
+#   ./run_tests.sh weekly             # Run every test
 #   COVERAGE_ENABLED=true ./run_tests.sh  # Run with code coverage
 #   COVERAGE_THRESHOLD=90 ./run_tests.sh  # Set coverage threshold
 #
@@ -85,7 +87,8 @@ log_test() {
 # Test configuration
 readonly TEST_DIR="t"
 readonly LOG_DIR="logs"
-readonly SCHEDULE_FILE="schedule"
+# First argument picks the tier (pr, daily or weekly); default pr.
+readonly SCHEDULE_FILE="schedule-${1:-pr}"
 readonly TEST_EXTENSION=".pl"
 
 # Export TESTLOGDIR for SpockTest.pm to use (absolute path)

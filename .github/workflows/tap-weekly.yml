@@ -1,0 +1,75 @@
+# TAP tests, weekly tier: tests/tap/schedule-weekly, which is every test in
+# the suite (pr, daily and the tests marked "# tier: weekly": upgrades,
+# mixed versions, clock changes, anything needing network or hours).  Runs
+# once a week against main.  See tests/tap/gen-schedules.
+
+name: TAP tests (weekly tier)
+run-name: TAP weekly tier
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 4 * * 6'  # Saturdays at 04:00 UTC
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tap-weekly-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tap-weekly:
+    strategy:
+      fail-fast: false
+      matrix:
+        pgver: [15, 16, 17, 18, 19]
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 600
+
+    steps:
+      - name: Checkout spock (main)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          ref: main
+
+      - name: Add permissions
+        run: |
+          sudo chown -R "$(whoami):$(id -gn)" "${GITHUB_WORKSPACE}"
+          chmod -R u+w "${GITHUB_WORKSPACE}"
+
+      - name: Set up Docker
+        uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3
+
+      - name: Build docker container
+        run: |
+          docker build \
+            --build-arg PGVER=${{ matrix.pgver }} \
+            -t spock -f tests/docker/Dockerfile-step-1.el9 .
+
+      - name: Run the weekly tier
+        run: |
+          TAP_CT_NAME="spock-tap-weekly-${{ matrix.pgver }}-${{ github.run_id }}-${{ github.run_attempt }}"
+          echo "TAP_CT_NAME=$TAP_CT_NAME" >> "$GITHUB_ENV"
+          docker run --name "$TAP_CT_NAME" -e PGVER=${{ matrix.pgver }} spock \
+            /home/pgedge/run-spock-tap.sh weekly 1
+        timeout-minutes: 570
+
+      - name: Collect TAP artifacts (from container)
+        if: ${{ always() }}
+        run: |
+          docker cp "$TAP_CT_NAME":/home/pgedge/spock/tests/tap/logs "$GITHUB_WORKSPACE/results" || true
+          docker cp "$TAP_CT_NAME":/home/pgedge/spock/out.txt "$GITHUB_WORKSPACE/results/" || true
+          docker cp "$TAP_CT_NAME":/home/pgedge/spock/err.txt "$GITHUB_WORKSPACE/results/" || true
+          docker rm -f "$TAP_CT_NAME" || true
+
+      - name: Upload TAP artifacts
+        if: ${{ always() }}
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        with:
+          name: tap-weekly-pg${{ matrix.pgver }}
+          path: ${{ github.workspace }}/results
+          if-no-files-found: ignore
+          retention-days: 14

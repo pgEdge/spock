@@ -37,7 +37,7 @@ run-name: Cross-major cluster upgrade (nightly)
 on:
   workflow_dispatch:          # manual: "Run workflow" button in the UI
   schedule:
-    # 04:00 UTC, two hours after nightly_tap.yml, so the two do not contend
+    # 04:00 UTC, two hours after tap-daily.yml, so the two do not contend
     # for runners.  Not hung off pushes: this builds two PostgreSQL majors
     # from source and takes hours.
     - cron: '0 4 * * *'

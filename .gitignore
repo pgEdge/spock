@@ -1,6 +1,7 @@
 results
 regression_output
 tmp_check
+tests/tap/logs/
 spock_create_subscriber
 .vimrc
 *.o

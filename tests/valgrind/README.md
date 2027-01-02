@@ -54,7 +54,7 @@ Useful options:
 
 ```sh
 --regress-tests "preseed init basic"   # a subset of the regression suite
---suite tap --tap-tests "001_basic 002_create_subscriber"
+--suite tap --tap-tests "001_core_extension_install 110_sub_create"
 --suite all
 --leak-check full          # off by default: backends never free everything
 --track-origins no         # faster, but no "where did this value come from"

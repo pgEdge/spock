@@ -164,8 +164,17 @@ remove-obsolete-scripts:
 # to postgresql_installdir/lib/pgxs/src/test/perl
 
 TESTLOGDIR := $(CURDIR)/tests/tap/logs
-SCHEDULE_FILE := $(srcdir)/tests/tap/schedule
-TAPS_REGRESS := $(shell awk '/^[[:space:]]*test:/ {print "t/" $$2 ".pl"}' $(SCHEDULE_FILE))
+
+# The TAP tests are grouped in tiers (see tests/tap/gen-schedules):
+#   check_prove          pr tier, runs on every pull request (SCHEDULE=pr)
+#   check_prove_daily    pr + daily tiers
+#   check_prove_weekly   every test
+# Every test owns its own ports and data directories, so PROVE_FLAGS=-j4
+# runs them in parallel.  PROVE_TESTS overrides the schedule with an
+# explicit list of t/*.pl files.
+SCHEDULE ?= pr
+SCHEDULE_FILE = $(srcdir)/tests/tap/schedule-$(SCHEDULE)
+TAPS_REGRESS = $(shell awk '/^[[:space:]]*test:/ {print "t/" $$2 ".pl"}' $(SCHEDULE_FILE))
 
 define prove_check
 rm -rf $(TESTLOGDIR)
@@ -174,18 +183,26 @@ cd $(srcdir)/tests/tap && \
     TESTDIR='$(CURDIR)' \
     TESTLOGDIR='$(TESTLOGDIR)' \
     PATH="$(shell $(PG_CONFIG) --bindir):$$PATH" \
-    PGPORT='6$(DEF_PGPORT)' \
     PG_REGRESS='$(top_builddir)/src/test/regress/pg_regress' \
-    $(PROVE) -I t -v --timer $(PG_PROVE_FLAGS) $(PROVE_FLAGS) \
+    $(PROVE) -I t --timer $(PG_PROVE_FLAGS) $(PROVE_FLAGS) \
     $(or $(PROVE_TESTS),$(TAPS_REGRESS))
 endef
 
 check_prove:
 	$(prove_check)
 
-check_prove_nightly:
-	$(eval TAPS_REGRESS := $(shell awk '/^[[:space:]]*test:/ {print "t/" $$2 ".pl"}' $(srcdir)/tests/tap/schedule-nightly))
-	$(prove_check)
+check_prove_daily:
+	$(MAKE) check_prove SCHEDULE=daily
+
+check_prove_weekly:
+	$(MAKE) check_prove SCHEDULE=weekly
+
+# Kept for scripts that still call the old name.
+check_prove_nightly: check_prove_daily
+
+# Fail if a test lacks a tier header or a schedule file is stale.
+check_schedules:
+	$(srcdir)/tests/tap/gen-schedules --check
 
 # -----------------------------------------------------------------------------
 # Dist packaging
