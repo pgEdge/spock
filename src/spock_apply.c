@@ -4460,8 +4460,18 @@ stream_replay:
 					if (last_received < end_lsn)
 						last_received = end_lsn;
 
-					/* Append the entry to the replay queue if from stream */
-					if (queue_append)
+					/*
+					 * The startup message precedes the first transaction and
+					 * carries no remote_insert_lsn.  Once handle_startup()
+					 * has set protocol 5, a replay would misread it, so keep
+					 * it out of the replay queue.
+					 */
+					if (queue_append &&
+						spock_apply_get_proto_version() < 5 &&
+						msg->cursor < msg->len &&
+						msg->data[msg->cursor] == 'S')
+						need_free = true;
+					else if (queue_append)
 						need_free = apply_replay_queue_append_entry(&entry,
 																	&msg);
 					else
