@@ -1028,10 +1028,14 @@ handle_begin(StringInfo s)
 				 MySubscription->name);
 
 			/*
-			 * If we unexpectedly terminate again with error during exception
-			 * handling, don't go into a fast error loop.
+			 * A worker that exits with an error during exception handling is
+			 * restarted after restart_delay_on_exception, but never sooner
+			 * than restart_delay_default, so that a replay that keeps failing
+			 * cannot become a fast error loop.  The transient-error paths in
+			 * apply_work() still lower this to restart_delay_default.
 			 */
-			MySpockWorker->restart_delay = restart_delay_default;
+			MySpockWorker->restart_delay = Max(restart_delay_default,
+											   restart_delay_on_exception);
 		}
 		else
 		{
@@ -4788,6 +4792,13 @@ stream_replay:
 				 MySubscription->name, edata->message);
 			elog(LOG, "SPOCK %s: exiting to allow worker restart",
 				 MySubscription->name);
+
+			/*
+			 * Set as in handle_begin(), which the replay may not have reached
+			 * yet.
+			 */
+			MySpockWorker->restart_delay = Max(restart_delay_default,
+											   restart_delay_on_exception);
 			PG_RE_THROW();
 		}
 

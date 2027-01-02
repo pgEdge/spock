@@ -365,6 +365,22 @@ example, `SELECT pg_reload_conf()`); a server restart is not required.
 spock.read_retry_count = 5
 ```
 
+### <a name="spock-restart_delay_default"></a>`spock.restart_delay_default`
+
+How long the Spock manager waits before it restarts an apply worker that
+exited with an error, such as a lost connection to the provider, a deadlock
+or a shortage of resources. Default: `5s`. Can only be set at server start.
+
+### `spock.restart_delay_on_exception`
+
+How long the Spock manager waits before it restarts an apply worker that
+exited with an error while handling an exception, for example when the
+commit of a transaction that is being discarded fails. Such a worker does
+not restart sooner than
+[`spock.restart_delay_default`](#spock-restart_delay_default), so this
+setting only takes effect when it is larger. Default: `0`. Can only be set
+at server start.
+
 ### Logical Slot Failover (HA Standby)
 
 Spock creates logical replication slots on each provider node. For high

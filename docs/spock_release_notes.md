@@ -85,6 +85,10 @@ since 6.0.0-beta.2 and will be removed at general availability.  The
   See *Logical Slot Failover* in the 6.0.0 notes.
 * The RPM packages also provide `pgedge-spock_<PG major>`, a name shared by
   every Spock release stream.
+* `spock.restart_delay_on_exception` did not set the restart delay of a
+  worker that exited with an error while handling an exception: the worker
+  restarted after `spock.restart_delay_default`, or at once in some cases.
+  It now restarts after the larger of the two settings.
 
 ## Spock 6.0.0
 
@@ -970,6 +974,9 @@ or `NOTHING` is also rejected.
 * `spock.restart_delay_default` now applies to every apply-worker restart,
   including after a lost connection or a temporary error, so a problem that
   does not clear cannot become a tight restart loop.
+* `spock.restart_delay_on_exception` now sets the restart delay of an
+  apply worker that exits with an error while handling an exception, when
+  it is larger than `spock.restart_delay_default`.  Before, it did not.
 
 ### Catalog changes
 
