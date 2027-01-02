@@ -26,6 +26,8 @@ since 6.0.0-beta.2 and will be removed at general availability.  The
 
 ### Changes since beta 2
 
+* Cancelling an apply worker (SQLSTATE 57014) now retries the transaction
+  instead of discarding changes or disabling the subscription.
 * Zodan `add_node` could skip changes the other nodes made during the copy,
   with only a warning, when the wait for the copy timed out.  It now stops
   with an error when it cannot tell where the new node must resume.  The
@@ -1168,7 +1170,7 @@ above under *Logical Slot Failover* and *Bug fixes specific to 6.0*.
   subscription: the resent transaction was mistaken for one that had failed
   to apply.
 * The apply worker retries after temporary errors — deadlocks,
-  `lock_timeout`, running out of a resource (SQLSTATE class 53), or a
+  `lock_timeout`, query cancellation (57014), running out of a resource (SQLSTATE class 53), or a
   provider that is restarting or in recovery (57P02, 57P03) — instead of
   treating them as data exceptions that disable the subscription or discard
   the transaction.  The worker exits without advancing the replication
